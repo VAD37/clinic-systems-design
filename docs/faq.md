@@ -104,6 +104,17 @@ For emergencies, please call [emergency number] or go to the nearest emergency r
 
 ---
 
+## System Administration
+
+| Field | Value |
+|-------|-------|
+| NocoDB URL | https://nocodb.\<DOMAIN\> |
+| Admin account | you@example.com (Google login) |
+| Admin role | Super Admin (first Google sign-in) |
+| Traefik dashboard | SSH tunnel: `ssh -L 8080:localhost:8080 pi@<rpi-ip>` → http://localhost:8080/dashboard/ |
+
+---
+
 ## Notes for Nurse
 
 - This FAQ is a reference document. Do not paste raw FAQ answers — adapt the tone to the specific patient.
