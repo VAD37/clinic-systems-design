@@ -14,6 +14,9 @@ This document collects all common patient questions and clinic information. It i
 | Primary phone/Hotline | 0968945045                                                |
 | Facebook Group        | https://www.facebook.com/share/p/1DGnRuV6vH/              |
 | Zalo OA               | https://zalo.me/0968945045                                |
+| Zalo Booking URL      | https://zalo.me/s/2201321192298415212/?oa_id=1341741548753187671 |
+
+> **Sync note:** If the booking URL changes, update it here, on the clinic website, and in the Zalo OA auto-response template.
 
 ---
 
@@ -26,7 +29,7 @@ This document collects all common patient questions and clinic information. It i
 | Wednesday | 16:30-19:30 |
 | Thursday  | 16:30-19:30 |
 | Friday    | 16:30-19:30 |
-| Saturday  | 9:00-11:30  |
+| Saturday  | 1PM-3PM  |
 | Sunday    | Closed      |
 
 Public holidays: Closed (nurse will post advance notice on Zalo OA)

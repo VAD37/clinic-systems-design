@@ -13,10 +13,23 @@
 .vscode/
 *.code-workspace
 
-# Node (if applicable)
+# Node
 node_modules/
 npm-debug.log
 yarn-error.log
+
+# TypeScript build output
+backend/dist/
+
+# Crawler outputs and saved sessions
+backend/exports/
+backend/.vietmis-session.json
+
+# Logs
+backend/logs/
+
+# Archives / binaries
+resources/*.zip
 
 # Python (if applicable)
 __pycache__/
@@ -33,3 +46,4 @@ venv/
 .idea/
 *.swp
 *.swo
+.claude/settings.local.json

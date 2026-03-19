@@ -1,0 +1,74 @@
+services:
+  db:
+    image: postgres:16.3-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-clinic}
+      POSTGRES_USER: ${DB_USER:-clinic_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-clinic_user} -d ${DB_NAME:-clinic}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Webhook server + cron scheduler — lean, no Playwright
+  backend:
+    build:
+      context: ./backend
+      target: dev
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file: .env
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgres://${DB_USER:-clinic_user}:${DB_PASSWORD}@db:5432/${DB_NAME:-clinic}
+      REDIS_URL: redis://redis:6379
+    volumes:
+      - ./backend/src:/app/src
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Crawler — separate container, has Playwright/Chromium
+  # Run manually:  docker compose run --rm crawler --action=debug
+  # Or on a schedule via cron on the host
+  crawler:
+    build:
+      context: ./backend
+      target: dev-crawler
+    profiles: ["crawler"]   # not started by default, opt-in only
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://${DB_USER:-clinic_user}:${DB_PASSWORD}@db:5432/${DB_NAME:-clinic}
+    volumes:
+      - ./backend/src:/app/src
+      - ./backend/exports:/app/exports
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:

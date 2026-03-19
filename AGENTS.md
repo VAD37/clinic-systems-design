@@ -1,100 +1,143 @@
 # AGENTS.md
 
-This file describes the purpose of this project, the current role of any AI agents involved, and the rules that govern their behavior.
+This file is the first thing any AI agent should read. It describes the project purpose,
+current build phase, where things live, and rules for working on this codebase.
 
 ---
 
 ## Project Purpose
 
-This project builds a backend system for a small clinic. The clinic receives patients via Zalo, phone, or walk-in. The goal is to:
-
-1. Reduce manual coordination burden on clinic nurses
-2. Give patients a reliable, friendly channel to book and manage appointments
-3. Keep patient data organized and accessible to clinic staff
-4. Introduce automation carefully, only when the human workflow is proven stable
+Backend system for a small Vietnamese musculoskeletal clinic (Phòng Khám Cơ Xương Khớp).
+Patients contact via Zalo. Nurses manage workflow. System handles reminders, data export, and automation.
 
 ---
 
-## What We Are Building in Stage 1
+## Current Phase: Phase 2 — Backend Service
 
-Stage 1 is documentation and planning only. No production code runs yet.
-
-The deliverables for Stage 1 are:
-
-- Scope definition
-- FAQ content for the clinic
-- Patient flow maps
-- Message templates for nurse use
-- Intake form field list
-- Launch checklist
+**Status: Active development.**
+Stage 1 (documentation) is complete and archived in `docs/archive/`.
+Phase 2 is building the backend service: webhook server, cron scheduler, and crawler.
 
 ---
 
-## Current Agent Role
+## Repo Layout
 
-In Stage 1, AI (Claude) is used for:
-
-- Writing and structuring documentation
-- Drafting message templates
-- Reviewing flow designs and pointing out edge cases
-- Identifying risks before build begins
-
-AI does **not** in Stage 1:
-
-- Access any patient data
-- Send any messages to patients
-- Write production application code
-- Make decisions about appointments
-
----
-
-## Future Direction
-
-**Phase 2** — AI may assist with:
-- Summarizing appointment logs
-- Flagging incomplete intake records
-- Generating daily nurse briefings from structured data
-
-**Phase 3** — AI may assist with:
-- Answering common FAQ questions via Zalo OA auto-reply
-- Drafting reminder messages for nurse review
-- Searching appointment history
-
-AI will **not** in any phase:
-- Provide medical advice or triage decisions
-- Directly modify patient records without a human review step
-- Operate as the primary operator of any admin database
+```
+/
+├── AGENTS.md                   ← you are here
+├── README.md
+├── Makefile                    ← dev and deploy shortcuts
+├── docker-compose.yml          ← postgres + redis + backend + crawler services
+├── .env.example                ← all env vars documented here
+├── backend/                    ← TypeScript backend (see below)
+├── docs/
+│   ├── faq.md                  ← clinic info, URLs, hours
+│   ├── chat-templates.md       ← Zalo message templates
+│   ├── client-flow.md          ← patient journey
+│   ├── intake-form-fields.md   ← intake form spec
+│   └── archive/                ← Stage 1 docs (read-only reference)
+└── resources/                  ← clinic images, assets
+```
 
 ---
 
-## Constraints and Non-Goals
+## Backend Service Layout
 
-- No medical advice automation at any phase
-- No fully autonomous booking without nurse confirmation in Phase 2
-- No direct DB write access from AI in Phase 2
-- Crawling third-party apps is not a reliable data source for core clinic workflow
-- Home-hosted RPi4 is acceptable for internal demo only, not for real patient-facing reminders
+```
+backend/
+├── Dockerfile                  ← targets: dev, dev-crawler, builder, production, production-crawler
+├── package.json
+├── tsconfig.json
+└── src/
+    ├── index.ts                ← entry point: HTTP server + starts cron
+    ├── shared/
+    │   ├── config.ts           ← ALL env vars read here — never use process.env elsewhere
+    │   ├── logger.ts           ← file logger + optional DB logger
+    │   └── runner.ts           ← runService() — try/catch wrapper for all jobs
+    └── services/
+        ├── zalo/
+        │   └── webhook.ts      ← Zalo OA webhook (GET verify + POST events + command dispatch)
+        ├── cron/
+        │   └── scheduler.ts    ← cron job scheduler (stub — jobs TBD)
+        └── crawler/
+            ├── index.ts        ← exported actions + CLI entry
+            ├── browser.ts      ← Playwright browser singleton
+            ├── auth.ts         ← vietmis login + session file cache
+            ├── intercept.ts    ← XHR interceptor + debug logger
+            └── export.ts       ← ExcelJS export
+```
 
 ---
 
-## Tone
+## Key Rules for AI Agents
 
-All communications and templates produced by or for this system must be:
-
-- **Care-focused** — the patient's comfort and clarity come first
-- **Human-first** — the nurse is always in the loop
-- **Calm and clear** — no jargon, no pressure, no urgency language unless medically warranted
-- **Honest** — if a question requires a doctor, say so; never guess
+1. **Config**: all env vars live in `backend/src/shared/config.ts`. Never read `process.env` directly in service files.
+2. **Error handling**: all service calls must go through `runService()` from `shared/runner.ts`. Services throw — runner catches and logs.
+3. **Logging**: use `logger` from `shared/logger.ts`. Writes to `backend/logs/app.log` + console. Never use `console.log` directly in service code (only in debug/CLI paths).
+4. **Zalo webhook never crashes**: `webhook.ts` responds 200 immediately, dispatches async. Any failure is caught by `runService`.
+5. **Crawler is a separate Docker service**: `profiles: [crawler]` — not started by default. Run with `docker compose run --rm crawler`.
+6. **No medical advice automation** at any phase.
 
 ---
 
-## Safety Rule: No Medical Advice Automation in Stage 1
+## Environment Variables
 
-No automated message, template, or flow in Stage 1 may:
+See `/.env.example` for all vars with descriptions. Key groups:
+- `DB_*` — Postgres connection
+- `REDIS_URL` — Redis
+- `PORT`, `NODE_ENV` — app server
+- `VIETMIS_BASE_URL`, `VIETMIS_USER`, `VIETMIS_PASS`, `VIETMIS_SESSION_FILE`, `CRAWLER_HEADLESS` — crawler
 
-- Suggest a diagnosis
-- Recommend a treatment or medication
-- Interpret symptoms
-- Replace the judgment of a trained clinician
+---
 
-If a patient message contains symptoms or medical questions, the nurse handles it directly and personally.
+## Docker Services
+
+| Service    | Image / Build target | Default? | Purpose                        |
+|------------|----------------------|----------|--------------------------------|
+| `db`       | postgres:16.3-alpine | yes      | Patient data, job logs         |
+| `redis`    | redis:7.4-alpine     | yes      | Caching, queues (future)       |
+| `backend`  | Dockerfile `dev`     | yes      | Webhook server + cron          |
+| `crawler`  | Dockerfile `dev-crawler` | **no** | Playwright crawler (opt-in)  |
+
+---
+
+## Common Commands
+
+```bash
+make dev                              # start db + redis + backend
+make crawl-debug                      # run crawler in debug/network-log mode
+make crawl-export                     # export patients to Excel
+make deploy RPI_HOST=pi@<ip>          # deploy to RPi5
+docker compose logs -f backend        # tail logs
+```
+
+---
+
+## Infrastructure
+
+- **Local dev**: Docker Compose on developer machine
+- **Server**: Raspberry Pi 5 (ARM64), running Docker
+- **Target prod**: Hetzner VPS (Phase 3+)
+
+---
+
+## What Is NOT Built Yet
+
+- Database schema / migrations
+- Zalo event handlers (beyond stub)
+- Cron jobs (scheduler stub only)
+- Crawler selectors for vietmis.vn (need browser inspection first)
+- Auth/security on webhook endpoint
+- DB logging (logger hook in `shared/logger.ts` — wire up when DB schema exists)
+
+---
+
+## Clinic Quick Reference
+
+| Field        | Value                                     |
+|--------------|-------------------------------------------|
+| Name         | Phòng Khám Cơ Xương Khớp                  |
+| Address      | 907/9 Trần Hưng Đạo, Q5, TP.HCM           |
+| Hotline      | 0968945045                                |
+| Zalo OA      | https://zalo.me/0968945045                |
+| Full clinic info | `docs/faq.md`                         |

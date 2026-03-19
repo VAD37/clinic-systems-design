@@ -11,9 +11,7 @@ Establish a working, human-operated patient intake and appointment flow using Za
 - Patient contact via Zalo OA (primary channel)
 - Fallback intake form for patients who do not use Zalo
 - Nurse-managed manual reply workflow using standard message templates
-- Appointment booking via nurse confirmation (no automated booking engine)
-- Manual appointment log (NocoDB table or shared spreadsheet)
-- Manual reminder messages sent by nurse 1 day before appointment
+- Appointment booking via nurse confirmation (zalo automated booking engine)
 - Standard message templates for all common scenarios
 - Basic FAQ document for clinic information
 

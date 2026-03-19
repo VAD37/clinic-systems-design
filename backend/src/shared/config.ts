@@ -1,0 +1,39 @@
+/**
+ * Central config — single place all services read from.
+ * All values come from environment variables (see /.env.example at repo root).
+ * Never import process.env directly outside this file.
+ */
+
+function required(key: string): string {
+  const val = process.env[key];
+  if (!val) throw new Error(`Missing required env var: ${key}`);
+  return val;
+}
+
+function optional(key: string, fallback: string): string {
+  return process.env[key] || fallback;
+}
+
+export const config = {
+  app: {
+    port:    Number(optional("PORT", "3000")),
+    nodeEnv: optional("NODE_ENV", "development"),
+    isDev:   optional("NODE_ENV", "development") === "development",
+  },
+
+  db: {
+    url: optional("DATABASE_URL", ""),
+  },
+
+  redis: {
+    url: optional("REDIS_URL", "redis://localhost:6379"),
+  },
+
+  vietmis: {
+    baseUrl:     optional("VIETMIS_BASE_URL", "https://clinic.vietmis.vn"),
+    username:    () => required("VIETMIS_USER"),   // lazy — only throws when crawler runs
+    password:    () => required("VIETMIS_PASS"),
+    sessionFile: optional("VIETMIS_SESSION_FILE", ".vietmis-session.json"),
+    headless:    optional("CRAWLER_HEADLESS", "true") !== "false",
+  },
+} as const;
