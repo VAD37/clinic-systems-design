@@ -1,0 +1,50 @@
+services:
+
+  # ── Database (backend only) ────────────────────────────────────────────────
+  # Backend owns the schema via migrations.
+  db:
+    container_name: clinic_db
+    image: postgres:16.3-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - devnet
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ── NocoDB ─────────────────────────────────────────────────────────────────
+  # Pre-connected to Postgres so backend tables are visible on first login.
+  nocodb:
+    container_name: clinic_nocodb
+    image: nocodb/nocodb:latest
+    environment:
+      NC_ADMIN_EMAIL: ${ADMIN_USER:?ADMIN_USER is required}
+      NC_ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
+      NC_AUTH_JWT_SECRET: ${NC_AUTH_JWT_SECRET}
+      NC_DISABLE_TELE: "true"
+      DATABASE_URL: "postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}"
+    ports:
+      - "8010:8080"
+    volumes:
+      - nocodb_data:/usr/app/data
+    networks:
+      - devnet
+
+networks:
+  devnet:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  nocodb_data:
