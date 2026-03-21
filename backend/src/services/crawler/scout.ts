@@ -1,463 +1,432 @@
 /**
  * @ai-generated
- * Author intent: explore vietmis.vn website structure, take screenshots of every view
- * of interest, and write a human-readable findings doc so the crawler spec can be written.
- * Run: npm run crawler -- --action=scout
- * Plan: Sub-project A — DB Infrastructure + Playwright Scout (2026-03-21)
+ * Author intent: explore vietmis.vn site structure by discovering stable URLs
+ * from the sidebar menu (hover → click → capture iframe src), then navigating
+ * each page directly to extract table columns, action URLs, and XHR endpoints.
  *
- * IMPORTANT: This runs headed (visible browser) so you can watch it work.
- * Set CRAWLER_HEADLESS=false in .env (or it defaults to headed for scout).
+ * Run: npm run crawler -- --action=scout
+ *
+ * Key discovery: the site uses an iframe (#dm_ifrm_main) for content.
+ * Menu items are li.menu_i inside ul.main-menu with CSS hover dropdowns.
+ * No onclick/href on menu items — navigation is handled by JS event delegation.
+ * All page.evaluate calls use `new Function(...)` to avoid esbuild __name injection.
  */
 
 import fs   from "fs/promises";
 import path from "path";
-import type { Page } from "playwright";
+import { fileURLToPath } from "url";
+import type { Page, Request as PwRequest } from "playwright";
 import { getBrowserContext, closeBrowser } from "./browser.js";
 import { getLoggedInPage }                 from "./auth.js";
 import { config }                          from "../../shared/config.js";
 
 // ── Output paths ────────────────────────────────────────────────────────────
-// Resolve from repo root (one level above backend/)
-const REPO_ROOT     = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../../../");
-const DOCS_AGENTS   = path.join(REPO_ROOT, "docs", "agents");
-const DATE_STR      = new Date().toISOString().slice(0, 10);
+
+const __filename     = fileURLToPath(import.meta.url);
+const REPO_ROOT      = path.resolve(path.dirname(__filename), "../../../..");
+const DOCS_AGENTS    = path.join(REPO_ROOT, "docs", "agents");
+const DATE_STR       = new Date().toISOString().slice(0, 10);
 const SCREENSHOT_DIR = path.join(DOCS_AGENTS, "screenshots", DATE_STR);
 const FINDINGS_PATH  = path.join(DOCS_AGENTS, "vietmis-site-findings.md");
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
-interface ViewFindings {
-  name:       string;
-  url:        string;
-  screenshot: string;           // relative path from DOCS_AGENTS
-  headings:   string[];
-  buttons:    string[];
-  tableHeaders: string[][];     // one array per table found
-  notes:      string[];
-  error?:     string;
+interface MenuItem {
+  group:    string;
+  item:     string;
+  url:      string;   // iframe path, e.g. /_a1_1-117_14-patient_2-1.html
+}
+
+interface PageAction {
+  tag:     string;
+  text:    string;
+  href:    string;
+  onclick: string;
+  method:  string;
+}
+
+interface XhrCall {
+  method:      string;
+  url:         string;
+  body:        string;
+  contentType: string;
+}
+
+interface PageFindings {
+  group:        string;
+  name:         string;
+  url:          string;
+  screenshot:   string;
+  headings:     string[];
+  tableHeaders: string[][];
+  actions:      PageAction[];
+  xhrCalls:     XhrCall[];
+  error?:       string;
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-async function screenshot(page: Page, name: string): Promise<string> {
+async function screenshotPage(page: Page, name: string): Promise<string> {
   await fs.mkdir(SCREENSHOT_DIR, { recursive: true });
   const filename = `${name.replace(/[^a-z0-9-]/gi, "_")}.png`;
   const fullPath = path.join(SCREENSHOT_DIR, filename);
   await page.screenshot({ path: fullPath, fullPage: false });
-  return path.join("screenshots", DATE_STR, filename);
+  return path.relative(DOCS_AGENTS, fullPath).replace(/\\/g, "/");
 }
 
-async function extractPageInfo(page: Page): Promise<{
-  headings: string[];
-  buttons: string[];
-  tableHeaders: string[][];
-}> {
-  return page.evaluate(() => {
-    const text = (el: Element) => el.textContent?.trim().replace(/\s+/g, " ") ?? "";
+// ── Step 1: Discover menu URLs via hover+click ───────────────────────────────
 
-    const headings = Array.from(document.querySelectorAll("h1,h2,h3,h4,.panel-title,.box-title"))
-      .map(text)
-      .filter(Boolean)
-      .slice(0, 20);
+async function discoverMenuUrls(page: Page): Promise<MenuItem[]> {
+  // Get menu structure
+  const menuGroups: Array<{
+    group: string;
+    nthChild: number;
+    subItems: Array<{ text: string; nthChild: number }>;
+  }> = await page.evaluate(new Function(`
+    var results = [];
+    var groups = document.querySelectorAll("ul.main-menu > li.menu_i");
+    for (var g = 0; g < groups.length; g++) {
+      var group = groups[g];
+      var label = "";
+      var divEl = group.querySelector(":scope > div");
+      if (divEl) label = divEl.textContent.trim();
 
-    const buttons = Array.from(document.querySelectorAll("button,a.btn,[class*='btn']"))
-      .map(text)
-      .filter((t) => t.length > 0 && t.length < 60)
-      .filter((v, i, a) => a.indexOf(v) === i)   // dedupe
-      .slice(0, 30);
-
-    const tableHeaders: string[][] = Array.from(document.querySelectorAll("table"))
-      .slice(0, 5)
-      .map((table) =>
-        Array.from(table.querySelectorAll("th,thead td"))
-          .map(text)
-          .filter(Boolean)
-      )
-      .filter((headers) => headers.length > 0);
-
-    return { headings, buttons, tableHeaders };
-  });
-}
-
-/** Navigate to a URL or click a selector, then wait for load. */
-async function navTo(page: Page, target: string | null, description: string): Promise<boolean> {
-  try {
-    if (target?.startsWith("http") || target?.startsWith("/")) {
-      const url = target.startsWith("/") ? `${config.vietmis.baseUrl}${target}` : target;
-      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
-    } else if (target) {
-      await page.locator(target).first().click({ timeout: 10_000 });
-      await page.waitForLoadState("domcontentloaded");
-    }
-    await page.waitForTimeout(1_000);   // let any JS settle
-    console.log(`[scout] navigated to: ${description} → ${page.url()}`);
-    return true;
-  } catch (err: unknown) {
-    console.warn(`[scout] could not navigate to ${description}:`, (err as Error).message);
-    return false;
-  }
-}
-
-// ── View explorers ───────────────────────────────────────────────────────────
-
-async function exploreDashboard(page: Page): Promise<ViewFindings> {
-  const findings: ViewFindings = {
-    name:         "Dashboard (home)",
-    url:          page.url(),
-    screenshot:   "",
-    headings:     [],
-    buttons:      [],
-    tableHeaders: [],
-    notes:        [],
-  };
-
-  try {
-    // capture the "Các hoạt động mới nhất" activity box
-    const activityBox = page.locator("text=Các hoạt động mới nhất").first();
-    const activityCount = await activityBox.count();
-    if (activityCount > 0) {
-      findings.notes.push("Found 'Các hoạt động mới nhất' activity box ✓");
-
-      // extract visible rows: patient names + timestamps
-      const rows = await page.evaluate(() => {
-        const box = Array.from(document.querySelectorAll("*")).find((el) =>
-          el.textContent?.includes("Các hoạt động mới nhất")
-        );
-        if (!box) return [];
-        return Array.from(box.querySelectorAll("tr, li, .activity-item, [class*='row']"))
-          .slice(0, 10)
-          .map((el) => el.textContent?.trim().replace(/\s+/g, " ").slice(0, 120) ?? "")
-          .filter(Boolean);
-      });
-      if (rows.length > 0) {
-        findings.notes.push(`Activity rows sample (${rows.length}):`);
-        rows.forEach((r) => findings.notes.push("  " + r));
-      } else {
-        findings.notes.push("Activity box found but could not extract rows — inspect selector manually");
+      var subItems = [];
+      var lis = group.querySelectorAll(":scope > ul > li");
+      for (var i = 0; i < lis.length; i++) {
+        var li = lis[i];
+        var text = li.textContent.trim().replace(/\\s+/g, " ");
+        var isSep = li.classList.contains("hr") || !text;
+        if (isSep) continue;
+        subItems.push({ text: text, nthChild: i + 1 });
       }
-    } else {
-      findings.notes.push("WARNING: 'Các hoạt động mới nhất' box NOT found — selector may differ");
+      results.push({ group: label, nthChild: g + 1, subItems: subItems });
+    }
+    return results;
+  `) as () => any);
+
+  const getIframeSrc = new Function(`
+    var iframe = document.querySelector("#dm_ifrm_main");
+    return iframe ? iframe.src : "";
+  `);
+
+  const results: MenuItem[] = [];
+
+  for (const group of menuGroups) {
+    if (group.subItems.length === 0) {
+      // Dashboard — no sub-items, click the group itself
+      try {
+        const sel = `ul.main-menu > li.menu_i:nth-child(${group.nthChild})`;
+        await page.click(sel, { timeout: 3000 });
+        await page.waitForTimeout(1500);
+        const src = await page.evaluate(getIframeSrc as () => any);
+        if (src) {
+          const urlPath = new URL(src).pathname;
+          results.push({ group: group.group, item: "(main)", url: urlPath });
+          console.log(`[scout]   ${group.group} → ${urlPath}`);
+        }
+      } catch {
+        console.log(`[scout]   ${group.group} → (click failed, skipping)`);
+      }
+      continue;
     }
 
-    const info = await extractPageInfo(page);
-    findings.headings     = info.headings;
-    findings.buttons      = info.buttons;
-    findings.tableHeaders = info.tableHeaders;
-    findings.screenshot   = await screenshot(page, "01-dashboard");
-    findings.url          = page.url();
-  } catch (err: unknown) {
-    findings.error = (err as Error).message;
+    for (const sub of group.subItems) {
+      try {
+        const groupSel = `ul.main-menu > li.menu_i:nth-child(${group.nthChild})`;
+        await page.hover(groupSel, { timeout: 3000 });
+        await page.waitForTimeout(400);
+
+        const subSel = `${groupSel} > ul > li:nth-child(${sub.nthChild})`;
+        await page.click(subSel, { timeout: 3000, force: true });
+        await page.waitForTimeout(1500);
+
+        const src = await page.evaluate(getIframeSrc as () => any);
+        if (src) {
+          const urlPath = new URL(src).pathname;
+          results.push({ group: group.group, item: sub.text, url: urlPath });
+          console.log(`[scout]   ${group.group} > ${sub.text} → ${urlPath}`);
+        }
+      } catch {
+        console.log(`[scout]   ${group.group} > ${sub.text} → (failed)`);
+      }
+    }
   }
 
-  return findings;
+  return results;
 }
 
-async function exploreMedicineOrders(page: Page): Promise<ViewFindings> {
-  const findings: ViewFindings = {
-    name:         "Medicine Orders (Khám Bệnh → Đơn Thuốc)",
-    url:          "",
+// ── Step 2: Explore a page by navigating directly to its URL ─────────────────
+
+async function explorePage(
+  page: Page,
+  menuItem: MenuItem,
+  screenshotIdx: number,
+): Promise<PageFindings> {
+  const findings: PageFindings = {
+    group:        menuItem.group,
+    name:         menuItem.item,
+    url:          menuItem.url,
     screenshot:   "",
     headings:     [],
-    buttons:      [],
     tableHeaders: [],
-    notes:        [],
+    actions:      [],
+    xhrCalls:     [],
   };
 
   try {
-    // Try known nav link text — DOM site uses Vietnamese menu text
-    const khamBenh = 'a:has-text("Khám Bệnh"), a:has-text("Khám bệnh")';
-    const clicked = await navTo(page, khamBenh, "Khám Bệnh menu");
-    if (!clicked) {
-      findings.notes.push("WARNING: Could not find 'Khám Bệnh' menu link");
-    }
+    // Set up XHR interceptor
+    const xhrCalls: XhrCall[] = [];
+    const xhrHandler = (req: PwRequest) => {
+      const type = req.resourceType();
+      if (type !== "xhr" && type !== "fetch") return;
+      try {
+        const urlObj = new URL(req.url());
+        xhrCalls.push({
+          method:      req.method(),
+          url:         urlObj.pathname + urlObj.search,
+          body:        req.postData()?.slice(0, 300) ?? "",
+          contentType: req.headers()["content-type"] ?? "",
+        });
+      } catch { /* skip malformed URLs */ }
+    };
 
-    // Look for Đơn Thuốc sub-menu
-    await page.waitForTimeout(500);
-    const donThuoc = 'a:has-text("Đơn Thuốc"), a:has-text("Đơn thuốc")';
-    await navTo(page, donThuoc, "Đơn Thuốc submenu");
+    page.on("request", xhrHandler);
 
-    findings.url = page.url();
-    const info = await extractPageInfo(page);
-    findings.headings     = info.headings;
-    findings.buttons      = info.buttons;
-    findings.tableHeaders = info.tableHeaders;
+    const fullUrl = `${config.vietmis.baseUrl}${menuItem.url}`;
+    await page.goto(fullUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
+    await page.waitForTimeout(2_000);
 
-    // Note Excel export and Xem buttons specifically
-    const hasExcel = findings.buttons.some((b) => b.toLowerCase().includes("excel") || b.toLowerCase().includes("xuất"));
-    const hasXem   = findings.buttons.some((b) => b.toLowerCase().includes("xem"));
-    findings.notes.push(`Excel export button: ${hasExcel ? "FOUND ✓" : "NOT found (check screenshot)"}`);
-    findings.notes.push(`'Xem' row detail button: ${hasXem ? "FOUND ✓" : "NOT found (check screenshot)"}`);
+    page.removeListener("request", xhrHandler);
+    findings.xhrCalls = xhrCalls;
 
-    // Try calendar/date filter selector
-    const calendarCount = await page.locator("input[type=date], .datepicker, [class*=calendar]").count();
-    findings.notes.push(`Calendar/date filter elements: ${calendarCount}`);
+    // Extract page structure
+    const structure = await page.evaluate(new Function(`
+      var text = function(el) { return (el.textContent || "").trim().replace(/\\s+/g, " "); };
 
-    findings.screenshot = await screenshot(page, "02-medicine-orders");
+      var headings = Array.from(document.querySelectorAll("h1,h2,h3,h4,.panel-title,.box-title,.a_title"))
+        .map(text).filter(Boolean).slice(0, 20);
+
+      var tableHeaders = Array.from(document.querySelectorAll("table"))
+        .slice(0, 5)
+        .map(function(table) {
+          return Array.from(table.querySelectorAll("th,thead td")).map(text).filter(Boolean);
+        })
+        .filter(function(h) { return h.length > 0; });
+
+      return { headings: headings, tableHeaders: tableHeaders };
+    `) as () => any);
+
+    findings.headings     = structure.headings;
+    findings.tableHeaders = structure.tableHeaders;
+
+    // Extract actions (links, buttons, forms)
+    findings.actions = await page.evaluate(new Function(`
+      var results = [];
+      var text = function(el) { return (el.textContent || "").trim().replace(/\\s+/g, " ").slice(0, 80); };
+
+      Array.from(document.querySelectorAll("a[href]")).forEach(function(el) {
+        var t = text(el);
+        if (!t) return;
+        results.push({
+          tag: "a", text: t,
+          href: el.getAttribute("href") || "",
+          onclick: el.getAttribute("onclick") || "",
+          method: el.getAttribute("onclick") ? "JS" : "GET",
+        });
+      });
+
+      Array.from(document.querySelectorAll("button, input[type=button], input[type=submit]")).forEach(function(el) {
+        var t = text(el) || el.value || "";
+        if (!t) return;
+        results.push({
+          tag: el.tagName.toLowerCase(), text: t,
+          href: "",
+          onclick: (el.getAttribute("onclick") || "").slice(0, 120),
+          method: "JS",
+        });
+      });
+
+      Array.from(document.querySelectorAll("form[action]")).forEach(function(el) {
+        results.push({
+          tag: "form",
+          text: "[form] " + (el.getAttribute("name") || el.getAttribute("id") || ""),
+          href: el.getAttribute("action") || "",
+          onclick: "",
+          method: (el.getAttribute("method") || "GET").toUpperCase(),
+        });
+      });
+
+      // Dedupe
+      var seen = {};
+      return results.filter(function(r) {
+        var key = r.tag + "|" + r.href + "|" + r.text;
+        if (seen[key]) return false;
+        seen[key] = true;
+        return true;
+      });
+    `) as () => any);
+
+    const ssName = `${String(screenshotIdx).padStart(2, "0")}-${menuItem.group}-${menuItem.item}`;
+    findings.screenshot = await screenshotPage(page, ssName);
   } catch (err: unknown) {
     findings.error = (err as Error).message;
-    findings.url   = page.url();
-    findings.screenshot = await screenshot(page, "02-medicine-orders-error").catch(() => "");
+    console.warn(`[scout]   ERROR: ${findings.error}`);
   }
 
   return findings;
 }
 
-async function exploreMedicineDetail(page: Page): Promise<ViewFindings> {
-  const findings: ViewFindings = {
-    name:         "Medicine Detail (click Xem on first row)",
-    url:          "",
-    screenshot:   "",
-    headings:     [],
-    buttons:      [],
-    tableHeaders: [],
-    notes:        [],
-  };
+// ── Step 3: Write findings ───────────────────────────────────────────────────
 
-  try {
-    const xemBtn = 'button:has-text("Xem"), a:has-text("Xem")';
-    const xemCount = await page.locator(xemBtn).count();
-    if (xemCount === 0) {
-      findings.notes.push("No 'Xem' button found on medicine orders page — skipping detail view");
-      return findings;
-    }
-
-    await page.locator(xemBtn).first().click({ timeout: 10_000 });
-    await page.waitForLoadState("domcontentloaded");
-    await page.waitForTimeout(1_000);
-
-    findings.url = page.url();
-    const info = await extractPageInfo(page);
-    findings.headings     = info.headings;
-    findings.buttons      = info.buttons;
-    findings.tableHeaders = info.tableHeaders;
-
-    // Extract all visible text fields to understand what's in a medicine order
-    const fields = await page.evaluate(() =>
-      Array.from(document.querySelectorAll("label, th, .field-label, [class*='label']"))
-        .map((el) => el.textContent?.trim().replace(/\s+/g, " ") ?? "")
-        .filter((t) => t.length > 1 && t.length < 80)
-        .filter((v, i, a) => a.indexOf(v) === i)
-        .slice(0, 40)
-    );
-    if (fields.length > 0) {
-      findings.notes.push("Fields found in medicine detail view:");
-      fields.forEach((f) => findings.notes.push("  " + f));
-    }
-
-    findings.screenshot = await screenshot(page, "03-medicine-detail");
-    await page.goBack();
-    await page.waitForLoadState("domcontentloaded");
-  } catch (err: unknown) {
-    findings.error = (err as Error).message;
-    findings.url   = page.url();
-    findings.screenshot = await screenshot(page, "03-medicine-detail-error").catch(() => "");
-  }
-
-  return findings;
-}
-
-async function explorePatientVisitReport(page: Page): Promise<ViewFindings> {
-  const findings: ViewFindings = {
-    name:         "Patient Visit Report (Báo Cáo → Danh sách Bệnh Nhân Khám)",
-    url:          "",
-    screenshot:   "",
-    headings:     [],
-    buttons:      [],
-    tableHeaders: [],
-    notes:        [],
-  };
-
-  try {
-    const baoLao = 'a:has-text("Báo Cáo"), a:has-text("Báo cáo")';
-    await navTo(page, baoLao, "Báo Cáo menu");
-    await page.waitForTimeout(500);
-
-    const dsBenhNhanKham = 'a:has-text("Danh sách Bệnh Nhân Khám"), a:has-text("Danh Sách Bệnh Nhân Khám")';
-    await navTo(page, dsBenhNhanKham, "Danh sách Bệnh Nhân Khám");
-
-    findings.url = page.url();
-    const info = await extractPageInfo(page);
-    findings.headings     = info.headings;
-    findings.buttons      = info.buttons;
-    findings.tableHeaders = info.tableHeaders;
-
-    // Date filter controls
-    const dateInputs = await page.locator("input[type=date], .datepicker, [class*=date]").count();
-    findings.notes.push(`Date filter controls found: ${dateInputs}`);
-
-    findings.screenshot = await screenshot(page, "04-patient-visit-report");
-  } catch (err: unknown) {
-    findings.error = (err as Error).message;
-    findings.url   = page.url();
-    findings.screenshot = await screenshot(page, "04-patient-visit-report-error").catch(() => "");
-  }
-
-  return findings;
-}
-
-async function explorePatientList(page: Page): Promise<ViewFindings> {
-  const findings: ViewFindings = {
-    name:         "Patient List — phone + patient ID (Danh sách Bệnh Nhân)",
-    url:          "",
-    screenshot:   "",
-    headings:     [],
-    buttons:      [],
-    tableHeaders: [],
-    notes:        [],
-  };
-
-  try {
-    const dsBtn = 'a:has-text("Danh sách Bệnh Nhân"), a:has-text("Danh Sách Bệnh Nhân"), a[href*="plist"]';
-    await navTo(page, dsBtn, "Danh sách Bệnh Nhân");
-
-    findings.url = page.url();
-    const info = await extractPageInfo(page);
-    findings.headings     = info.headings;
-    findings.buttons      = info.buttons;
-    findings.tableHeaders = info.tableHeaders;
-
-    // Key data: look for phone number and patient ID columns
-    const allHeaders = findings.tableHeaders.flat().map((h) => h.toLowerCase());
-    const hasPhone     = allHeaders.some((h) => h.includes("điện thoại") || h.includes("phone") || h.includes("sdt"));
-    const hasPatientId = allHeaders.some((h) => h.includes("mã") || h.includes("id") || h.includes("bệnh nhân"));
-    findings.notes.push(`Phone number column detected: ${hasPhone ? "YES ✓" : "NOT found — check screenshot"}`);
-    findings.notes.push(`Patient ID column detected: ${hasPatientId ? "YES ✓" : "NOT found — check screenshot"}`);
-
-    // Look for incremental crawl signals: any ID sequence or date columns
-    const hasDateCol = allHeaders.some((h) => h.includes("ngày") || h.includes("date") || h.includes("thời gian"));
-    findings.notes.push(`Date/time column for incremental crawl: ${hasDateCol ? "YES ✓" : "NOT found"}`);
-
-    // Sample first row to understand data shape
-    const firstRow = await page.evaluate(() => {
-      const row = document.querySelector("table tbody tr");
-      if (!row) return null;
-      return Array.from(row.querySelectorAll("td"))
-        .map((td) => td.textContent?.trim().replace(/\s+/g, " ").slice(0, 50) ?? "")
-        .filter(Boolean);
-    });
-    if (firstRow) {
-      findings.notes.push("First table row sample: " + firstRow.join(" | "));
-    }
-
-    findings.screenshot = await screenshot(page, "05-patient-list");
-  } catch (err: unknown) {
-    findings.error = (err as Error).message;
-    findings.url   = page.url();
-    findings.screenshot = await screenshot(page, "05-patient-list-error").catch(() => "");
-  }
-
-  return findings;
-}
-
-// ── Report writer ─────────────────────────────────────────────────────────────
-
-async function writeFindings(views: ViewFindings[]): Promise<void> {
+async function writeFindings(
+  menuItems: MenuItem[],
+  pages: PageFindings[],
+): Promise<void> {
   await fs.mkdir(DOCS_AGENTS, { recursive: true });
 
   const lines: string[] = [
     "# Vietmis Site Structure — Scout Findings",
     `Date: ${new Date().toISOString().slice(0, 16).replace("T", " ")} (UTC)`,
-    `Scout: headed Playwright, authenticated session`,
     `Target: ${config.vietmis.baseUrl}`,
+    "",
+    "> Site uses iframe (#dm_ifrm_main) for content. All URLs below are iframe paths",
+    "> that can also be loaded directly as standalone pages.",
     "",
     "---",
     "",
-    "## Summary",
-    "",
-    `${views.length} views explored. Screenshots in \`docs/agents/screenshots/${DATE_STR}/\`.`,
-    "",
   ];
 
-  for (const v of views) {
-    lines.push(`## ${v.name}`);
-    lines.push(`**URL**: \`${v.url}\``);
-    if (v.error) lines.push(`**ERROR**: ${v.error}`);
-    if (v.screenshot) lines.push(`**Screenshot**: \`${v.screenshot}\``);
+  // Site map
+  lines.push("## Complete Site Map", "");
+  lines.push("| Group | Item | URL |");
+  lines.push("|-------|------|-----|");
+  for (const m of menuItems) {
+    lines.push(`| ${m.group} | ${m.item} | \`${m.url}\` |`);
+  }
+  lines.push("");
+
+  // Per-page details (only explored pages)
+  for (const p of pages) {
+    lines.push(`## ${p.group} > ${p.name}`, "");
+    lines.push(`**URL**: \`${p.url}\``);
+    if (p.error) lines.push(`**ERROR**: ${p.error}`);
+    if (p.screenshot) lines.push(`**Screenshot**: \`${p.screenshot}\``);
     lines.push("");
 
-    if (v.headings.length > 0) {
-      lines.push("### Headings found");
-      v.headings.forEach((h) => lines.push(`- ${h}`));
+    if (p.headings.length > 0) {
+      lines.push("### Headings");
+      p.headings.forEach((h) => lines.push(`- ${h}`));
       lines.push("");
     }
 
-    if (v.tableHeaders.length > 0) {
-      lines.push("### Table columns found");
-      v.tableHeaders.forEach((headers, i) => {
+    if (p.tableHeaders.length > 0) {
+      lines.push("### Table Columns");
+      p.tableHeaders.forEach((headers, i) => {
         lines.push(`**Table ${i + 1}**: ${headers.join(" | ")}`);
       });
       lines.push("");
     }
 
-    if (v.buttons.length > 0) {
-      lines.push("### Buttons / actions");
-      lines.push(v.buttons.map((b) => `\`${b}\``).join(", "));
+    const urlActions = p.actions.filter((a) => a.href && a.href !== "#");
+    if (urlActions.length > 0) {
+      lines.push("### Actions with URLs");
+      lines.push("| Type | Method | Text | URL/Action |");
+      lines.push("|------|--------|------|------------|");
+      for (const a of urlActions.slice(0, 30)) {
+        lines.push(`| \`${a.tag}\` | ${a.method} | ${a.text.slice(0, 40)} | \`${a.href}\` |`);
+      }
       lines.push("");
     }
 
-    if (v.notes.length > 0) {
-      lines.push("### Notes");
-      v.notes.forEach((n) => lines.push(n));
+    const jsActions = p.actions.filter((a) => a.onclick && !a.href);
+    if (jsActions.length > 0) {
+      lines.push("### JS-triggered Actions");
+      lines.push("| Type | Text | onclick |");
+      lines.push("|------|------|---------|");
+      for (const a of jsActions.slice(0, 20)) {
+        lines.push(`| \`${a.tag}\` | ${a.text.slice(0, 40)} | \`${a.onclick.slice(0, 80)}\` |`);
+      }
+      lines.push("");
+    }
+
+    if (p.xhrCalls.length > 0) {
+      lines.push("### XHR Calls During Load");
+      lines.push("| Method | URL | Body |");
+      lines.push("|--------|-----|------|");
+      for (const x of p.xhrCalls) {
+        lines.push(`| ${x.method} | \`${x.url}\` | \`${x.body.slice(0, 80)}\` |`);
+      }
       lines.push("");
     }
 
     lines.push("---", "");
   }
 
-  lines.push(
-    "## Strategic Tables for Crawling",
-    "",
-    "### Table 1: Patient List (phone + patient ID)",
-    "→ Needed to link patients to Zalo contacts via phone number.",
-    "→ Patient ID (Mã bệnh nhân) is the join key for all other tables.",
-    "→ See findings above for exact column names.",
-    "",
-    "### Table 2: Medicine/Activity Table (Đơn Thuốc)",
-    "→ Contains: medicine orders, reappointment dates, doctor diagnostics.",
-    "→ 'Xem' button on each row opens the full order detail.",
-    "→ Excel export available for bulk download.",
-    "",
-    "## Recommended Crawl Strategy",
-    "",
-    "1. **Patient list first**: fetch all patients (phone + ID). Store in DB.",
-    "2. **Activities incremental**: crawl Đơn Thuốc by date — check if a date filter exists for daily crawl.",
-    "3. **New patient detection**: compare patient IDs — new IDs = new patients added.",
-    "4. **Change detection**: check if medicine orders have sequential IDs or a 'last modified' column.",
-    "",
-    "> Update this file after the crawler spec is written.",
-  );
+  // Aggregate XHR catalog
+  const allXhr = pages.flatMap((p) => p.xhrCalls);
+  if (allXhr.length > 0) {
+    lines.push("## XHR Endpoint Catalog (all pages)", "");
+    lines.push("| Method | URL | Body (sample) |");
+    lines.push("|--------|-----|---------------|");
+    const seen = new Set<string>();
+    for (const x of allXhr) {
+      const key = `${x.method} ${x.url}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      lines.push(`| ${x.method} | \`${x.url}\` | \`${x.body.slice(0, 100)}\` |`);
+    }
+    lines.push("");
+  }
 
   await fs.writeFile(FINDINGS_PATH, lines.join("\n"), "utf-8");
   console.log(`[scout] findings written to: ${FINDINGS_PATH}`);
 }
 
-// ── Main ──────────────────────────────────────────────────────────────────────
+// ── Main ─────────────────────────────────────────────────────────────────────
+
+/** Pages to explore in detail (the rest are just mapped in the site map). */
+const EXPLORE_GROUPS = new Set([
+  "Bệnh nhân",
+  "Lịch hẹn",
+  "Khám bệnh",
+  "Báo cáo",
+]);
 
 export async function crawlerScout(): Promise<void> {
-  console.log("[scout] starting website structure exploration...");
-  console.log("[scout] browser will open visibly — watch it navigate the site");
+  console.log("[scout] starting URL/endpoint discovery...");
 
   const context = await getBrowserContext();
   const page    = await getLoggedInPage(context);
 
-  const results: ViewFindings[] = [];
+  // Step 1: Discover all menu URLs
+  console.log("[scout] discovering menu URLs (hover+click)...");
+  const menuItems = await discoverMenuUrls(page);
+  console.log(`[scout] discovered ${menuItems.length} menu items\n`);
 
-  // Each explore function is independent — one failure doesn't stop the rest
-  results.push(await exploreDashboard(page));
-  results.push(await exploreMedicineOrders(page));
-  results.push(await exploreMedicineDetail(page));
-  results.push(await explorePatientVisitReport(page));
-  results.push(await explorePatientList(page));
+  // Step 2: Explore key pages in detail
+  const toExplore = menuItems.filter((m) => EXPLORE_GROUPS.has(m.group));
+  console.log(`[scout] exploring ${toExplore.length} key pages in detail...\n`);
+
+  const pages: PageFindings[] = [];
+  for (let i = 0; i < toExplore.length; i++) {
+    const item = toExplore[i];
+    console.log(`[scout] (${i + 1}/${toExplore.length}) ${item.group} > ${item.item}`);
+    const findings = await explorePage(page, item, i + 1);
+    pages.push(findings);
+    console.log(`[scout]   ${findings.actions.length} actions, ${findings.xhrCalls.length} XHR, ${findings.tableHeaders.length} tables`);
+  }
 
   await closeBrowser();
-  await writeFindings(results);
 
-  // Summary
-  const errored = results.filter((r) => r.error);
-  console.log(`\n[scout] Done. ${results.length} views explored, ${errored.length} errors.`);
+  // Step 3: Write findings
+  await writeFindings(menuItems, pages);
+
+  const errored = pages.filter((r) => r.error);
+  console.log(`\n[scout] Done. ${menuItems.length} URLs mapped, ${pages.length} pages explored, ${errored.length} errors.`);
   if (errored.length > 0) {
-    console.log("[scout] Views with errors (check screenshots):");
-    errored.forEach((r) => console.log(`  - ${r.name}: ${r.error}`));
+    console.log("[scout] Pages with errors:");
+    errored.forEach((r) => console.log(`  - ${r.group} > ${r.name}: ${r.error}`));
   }
   console.log(`[scout] findings: ${FINDINGS_PATH}`);
 }

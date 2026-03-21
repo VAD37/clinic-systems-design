@@ -47,3 +47,6 @@ venv/
 *.swp
 *.swo
 .claude/settings.local.json
+
+# Agents cache and tools bloat
+docs/agents/screenshots/

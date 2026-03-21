@@ -13,12 +13,14 @@
  *   snapshot-activities  → activities.ts   — scrape "Các hoạt động mới nhất" from home dashboard
  *   patient-list         → patients.ts     — open patient list page (/_a1_1-117_14-plist01_2-1.html)
  *   scout                → scout.ts        — explore site structure, screenshot all views, write findings doc
+ *   probe                → probe.ts        — deep endpoint discovery: REST URLs, XHR, form fields
  */
 
 import { crawlerDebug }              from "./debug";
 import { crawlerSnapshotActivities } from "./activities";
 import { crawlerPatientList }        from "./patients";
 import { crawlerScout }              from "./scout";
+import { crawlerProbe }              from "./probe";
 
 // ── Action dispatch ───────────────────────────────────────────────────────────
 
@@ -27,6 +29,7 @@ const actions: Record<string, () => Promise<void>> = {
   "snapshot-activities": crawlerSnapshotActivities,
   "patient-list":        crawlerPatientList,
   "scout":               crawlerScout,
+  "probe":               crawlerProbe,
 };
 
 // ── CLI entry (only runs when this file is executed directly) ─────────────────
