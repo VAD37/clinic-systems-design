@@ -14,6 +14,7 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./infra/db/init-noco-db.sh:/docker-entrypoint-initdb.d/init-noco-db.sh:ro
     networks:
       - devnet
     healthcheck:
@@ -24,16 +25,24 @@ services:
       start_period: 15s
 
   # ── NocoDB ─────────────────────────────────────────────────────────────────
-  # Pre-connected to Postgres so backend tables are visible on first login.
+  # NocoDB metadata lives in the 'noco' database (separate from 'clinic').
+  # Run `npm run noco:bootstrap` after first `docker compose up` to register
+  # the clinic database as an external datasource in NocoDB.
   nocodb:
     container_name: clinic_nocodb
-    image: nocodb/nocodb:latest
+    image: nocodb/nocodb:0.301.5 #latest # Use specific version for stability; update as needed
+    depends_on:
+      db:
+        condition: service_healthy
     environment:
       NC_ADMIN_EMAIL: ${ADMIN_USER:?ADMIN_USER is required}
       NC_ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
       NC_AUTH_JWT_SECRET: ${NC_AUTH_JWT_SECRET}
-      NC_DISABLE_TELE: "true"
-      DATABASE_URL: "postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}"
+      NC_DISABLE_TELE: "true"      
+      DATABASE_URL: "postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/noco"
+      DB_QUERY_LIMIT_DEFAULT: 100 #25 default
+      NC_ALLOW_LOCAL_HOOKS: true
+      NC_ALLOW_LOCAL_EXTERNAL_DBS: true
     ports:
       - "8010:8080"
     volumes:

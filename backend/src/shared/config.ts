@@ -22,7 +22,17 @@ export const config = {
   },
 
   db: {
-    url: optional("DATABASE_URL", ""),
+    host:     optional("DB_HOST", "localhost"),
+    port:     Number(optional("DB_PORT", "5432")),
+    name:     optional("DB_NAME", "clinic"),
+    user:     optional("DB_USER", "clinic_user"),
+    password: () => required("DB_PASSWORD"),  // lazy — throws only when DB is used
+  },
+
+  nocodb: {
+    url:           optional("NOCODB_URL", "http://localhost:8010"),
+    adminEmail:    () => required("ADMIN_USER"),
+    adminPassword: () => required("ADMIN_PASSWORD"),
   },
 
   redis: {

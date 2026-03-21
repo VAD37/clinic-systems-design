@@ -12,11 +12,13 @@
  *   debug                → debug.ts        — headed browser, live network log, interactive DOM commands
  *   snapshot-activities  → activities.ts   — scrape "Các hoạt động mới nhất" from home dashboard
  *   patient-list         → patients.ts     — open patient list page (/_a1_1-117_14-plist01_2-1.html)
+ *   scout                → scout.ts        — explore site structure, screenshot all views, write findings doc
  */
 
 import { crawlerDebug }              from "./debug";
 import { crawlerSnapshotActivities } from "./activities";
 import { crawlerPatientList }        from "./patients";
+import { crawlerScout }              from "./scout";
 
 // ── Action dispatch ───────────────────────────────────────────────────────────
 
@@ -24,6 +26,7 @@ const actions: Record<string, () => Promise<void>> = {
   "debug":               crawlerDebug,
   "snapshot-activities": crawlerSnapshotActivities,
   "patient-list":        crawlerPatientList,
+  "scout":               crawlerScout,
 };
 
 // ── CLI entry (only runs when this file is executed directly) ─────────────────

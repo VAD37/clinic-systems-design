@@ -7,18 +7,22 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "crawler": "tsx --env-file=../.env src/services/crawler/index.ts",
-    "crawl:debug": "tsx --env-file=../.env src/services/crawler/index.ts --action=debug"
+    "crawl:debug": "tsx --env-file=../.env src/services/crawler/index.ts --action=debug",
+    "db:init": "tsx --env-file=../.env src/db/init.ts",
+    "noco:bootstrap": "tsx --env-file=../.env src/db/noco-bootstrap.ts"
   },
   "dependencies": {
     "exceljs": "^4.4.0",
     "express": "^4.19.2",
     "node-cron": "^3.0.3",
+    "pg": "^8.13.0",
     "playwright": "^1.44.0"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^22.0.0",
     "@types/node-cron": "^3.0.11",
+    "@types/pg": "^8.11.0",
     "tsx": "^4.19.0",
     "typescript": "^5.5.0"
   }

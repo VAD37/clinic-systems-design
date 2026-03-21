@@ -1,51 +1,128 @@
 # Clinic Backend
 
-A phased backend system for a small clinic — starting human-first, evolving toward structured data and AI assistance.
+Backend system for **Phòng Khám Cơ Xương Khớp** (Musculoskeletal & Spine Clinic, Q5 HCMC).
+Phased build: crawler → data pipeline → Zalo integration → cron reminders → AI assistant.
 
-## Project Goal
+---
 
-Build a reliable, low-risk operations backbone for a small clinic. Patients can reach the clinic, book appointments, and receive reminders. Nurses manage workflow manually in Stage 1. Automation is introduced only after the human workflow is stable.
+## Prerequisites
 
-## Phases
+| Tool | Version | Purpose |
+|------|---------|---------|
+| Docker Desktop | latest | Runs Postgres + NocoDB |
+| Node.js | 22+ | Runs backend scripts locally |
+| npm | 10+ | Package manager |
 
-| Phase | Focus | Status |
-|-------|-------|--------|
-| 1 | Human-first intake and comms via Zalo | Planning |
-| 2 | Backend data layer — Postgres, NocoDB, cron reminders | Not started |
-| 3 | AI assistant layer — suggestions, summaries, search | Not started |
+---
 
-## Stage 1 Summary
+## First-time setup
 
-- Patients contact the clinic via Zalo OA
-- Nurses reply manually using standard message templates
-- Appointment data is logged manually in a simple view (NocoDB or sheet)
-- Reminders are sent manually by the nurse
-- Non-Zalo patients use a fallback form (Google Form or equivalent)
-- No automated medical responses in Stage 1
+**1. Copy and fill environment variables**
 
-## Repo Structure
+```bash
+cp .env.example .env
+# Edit .env — fill in: DB_PASSWORD, ADMIN_PASSWORD, NC_AUTH_JWT_SECRET
+# VIETMIS_USER and VIETMIS_PASS required to run the crawler/scout
+```
+
+**2. Install backend dependencies**
+
+```bash
+cd backend && npm install
+```
+
+**3. Start Postgres + NocoDB**
+
+```bash
+make dev
+# or: docker compose -f docker-compose.dev.yml up -d
+# Postgres → localhost:5432
+# NocoDB  → http://localhost:8010
+```
+
+**4. Initialize the database**
+
+```bash
+make db-init
+# Creates clinic_config table + seeds 4 rows.
+# Console output lists all tables and seed values — verify here.
+```
+
+**5. Register clinic DB in NocoDB** *(one time only)*
+
+> **Note:** NocoDB API for datasource registration is still unstable in v0.301.
+> Use the UI for now: open http://localhost:8010 → log in → Bases → New Base → Connect to existing database → Postgres → fill in credentials from .env.
+
+**6. Run the website scout** *(optional, requires VIETMIS_USER/PASS)*
+
+```bash
+make scout
+# Opens a real browser and explores https://clinic.vietmis.vn
+# Writes docs/agents/vietmis-site-findings.md + screenshots
+```
+
+---
+
+## Daily dev workflow
+
+```bash
+make dev          # start Postgres + NocoDB (detached)
+make logs         # tail backend logs
+make down         # stop everything
+```
+
+---
+
+## Project layout
 
 ```
 /
-├─ README.md
-├─ AGENTS.md
-├─ docs/
-│  ├─ stage1-scope.md
-│  ├─ faq.md
-│  ├─ client-flow.md
-│  ├─ chat-templates.md
-│  ├─ intake-form-fields.md
-│  └─ launch-checklist.md
+├── AGENTS.md                   ← AI agent rules + project map (read this first)
+├── Makefile                    ← all common commands
+├── docker-compose.dev.yml      ← Postgres + NocoDB (local dev)
+├── .env.example                ← all env vars documented
+├── backend/
+│   ├── package.json
+│   └── src/
+│       ├── db/
+│       │   ├── schema.sql      ← primary schema (minimal — grows with crawler)
+│       │   ├── init.ts         ← npm run db:init
+│       │   ├── client.ts       ← shared pg.Pool
+│       │   └── noco-bootstrap.ts ← (WIP) NocoDB API setup
+│       ├── shared/
+│       │   ├── config.ts       ← all env vars consumed here
+│       │   ├── logger.ts       ← file + console logger
+│       │   └── runner.ts       ← runService() wrapper
+│       └── services/
+│           ├── crawler/        ← Playwright crawler for vietmis.vn
+│           ├── zalo/           ← Zalo OA webhook (stub)
+│           └── cron/           ← cron scheduler (stub)
+├── docs/
+│   ├── clinic/                 ← clinic info, FAQs, templates
+│   └── agents/                 ← AI findings, screenshots, specs
+└── infra/db/init.sql           ← OUTDATED — use backend/src/db/schema.sql
 ```
 
-## Key Decisions
+---
 
-- **Zalo OA** is the primary patient communication channel
-- **Human review** is required for all appointment actions in Stage 1
-- **No AI automation** of patient records or medical context until Phase 3
-- **Crawling third-party apps** is marked as high-risk and avoided for critical paths
-- **Cloud VPS** target for Phase 2 (Hetzner or Linode, ~$10–35/month)
+## Backend npm scripts
 
-## Risk Register
+```bash
+npm run db:init          # create schema + print verification
+npm run noco:bootstrap   # (WIP) register clinic DB in NocoDB via API
+npm run crawler -- --action=scout              # explore vietmis.vn
+npm run crawler -- --action=snapshot-activities
+npm run crawler -- --action=debug
+```
 
-See [docs/stage1-scope.md](docs/stage1-scope.md) for full scope and known risks.
+---
+
+## Build phases
+
+| Phase | Status | Description |
+|-------|--------|-------------|
+| A | 🔨 active | DB init + Playwright scout → understand vietmis.vn structure |
+| B | pending | Crawler + data pipeline → extract patients, activities → Postgres |
+| C | pending | Zalo integration → user matching, chat commands |
+| D | pending | Cron + reminders → appointment notifications |
+| E | pending | AI chatbot → medicine notes, health follow-up |
