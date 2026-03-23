@@ -53,10 +53,14 @@ crawl-debug:
 crawl-activities:
 	$(BACKEND) npm run crawler -- --action=snapshot-activities
 
+# Deep XHR discovery — visit all pages, intercept all API calls, brute-force ajaxh.axd
+xhr-map:
+	$(BACKEND) npm run crawler -- --action=xhr-map
+
 # ── Maintenance ───────────────────────────────────────────────────────────────
 
 # Remove all containers AND volumes (destructive — deletes all DB data)
 clean:
 	$(COMPOSE) down -v --remove-orphans
 
-.PHONY: setup dev down logs db-init noco-bootstrap scout crawl-debug crawl-activities clean
+.PHONY: setup dev down logs db-init noco-bootstrap scout crawl-debug crawl-activities xhr-map clean

@@ -21,6 +21,7 @@ import { crawlerSnapshotActivities } from "./activities";
 import { crawlerPatientList }        from "./patients";
 import { crawlerScout }              from "./scout";
 import { crawlerProbe }              from "./probe";
+import { crawlerXhrMap }             from "./xhr-map";
 
 // ── Action dispatch ───────────────────────────────────────────────────────────
 
@@ -30,6 +31,7 @@ const actions: Record<string, () => Promise<void>> = {
   "patient-list":        crawlerPatientList,
   "scout":               crawlerScout,
   "probe":               crawlerProbe,
+  "xhr-map":             crawlerXhrMap,
 };
 
 // ── CLI entry (only runs when this file is executed directly) ─────────────────
