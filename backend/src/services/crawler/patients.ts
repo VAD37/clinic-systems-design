@@ -1,29 +1,38 @@
 /**
- * patients.ts — operations on the patient list page.
+ * patients.ts — Scrape the full patient registry (Danh sách bệnh nhân).
  *
- * Page URL: /_a1_1-117_14-plist01_2-1.html
+ * Page: /_a1_1-117_14-patient_2-1.html (124 pages × 20 rows → ~13 pages at 200/page)
+ * No Excel export available on this page — HTML scrape only.
  *
- * TODO: add list/search/export operations here.
+ * CLI: npm run crawler -- --action=scrape-patients
  */
 
 import { getBrowserContext, closeBrowser } from "./browser";
 import { getLoggedInPage } from "./auth";
 import { config } from "../../shared/config";
+import { logger } from "../../shared/logger";
+import { writeXlsx } from "./xlsx-writer";
+import { scrapeAllPages } from "./page-helpers";
 
-const PATIENT_LIST_PATH = "/_a1_1-117_14-plist01_2-1.html";
+const SVC = "patients";
+const PAGE_PATH = "/_a1_1-117_14-patient_2-1.html";
 
 export async function crawlerPatientList(): Promise<void> {
+  const start = Date.now();
   const context = await getBrowserContext();
   const page = await getLoggedInPage(context);
 
-  const url = config.vietmis.baseUrl + PATIENT_LIST_PATH;
-  console.log(`[patients] navigating to ${url}`);
-  await page.goto(url, { waitUntil: "networkidle" });
+  const url = config.vietmis.baseUrl + PAGE_PATH;
+  const { headers, rows } = await scrapeAllPages(page, url, SVC);
 
-  console.log(`[patients] landed at: ${page.url()}`);
-  console.log(`[patients] title:     ${await page.title()}`);
+  const durationMs = Date.now() - start;
+  const filepath = await writeXlsx("patients", headers, rows, {
+    sourceUrl: url,
+    rowCount: rows.length,
+    durationMs,
+    overwrite: true,
+  });
 
-  // TODO: add patient list operations here
-
+  logger.info(SVC, `Done: ${rows.length} rows → ${filepath}`, { durationMs });
   await closeBrowser();
 }
