@@ -41,6 +41,9 @@ db-init:
 noco-bootstrap:
 	$(BACKEND) npm run noco:bootstrap
 
+noco-sync:
+	$(BACKEND) npm run noco:sync
+
 # ── Crawler ───────────────────────────────────────────────────────────────────
 
 # Explore vietmis.vn structure, take screenshots, write docs/agents/vietmis-site-findings.md
@@ -84,6 +87,18 @@ crawl-test-pagination:
 # Pagination smoke test: 40 items across 2 pages, no max-page-size change
 crawl-test-paginate-40:
 	$(BACKEND) npm run test:crawler:paginate-40
+
+# Infrastructure health check: DB write/read/delete + MinIO upload/verify/delete
+test-infra:
+	$(BACKEND) npm run test:infra
+
+# Migration test: 40 patients in 2 batches, no cache cleanup (keeps files for inspection)
+migrate-test-40:
+	$(BACKEND) npm run migrate:test:40
+
+# Full patient migration to DB + MinIO (cleans up local cache after upload)
+migrate-patients:
+	$(BACKEND) npm run migrate:patients
 
 # ── Sprint 1: Excel Export + HTML Scraper ─────────────────────────────────────
 
@@ -138,9 +153,10 @@ crawl-test-paginate-40:
 clean:
 	$(COMPOSE) down -v --remove-orphans
 
-.PHONY: setup dev down logs db-init noco-bootstrap scout crawl-debug crawl-activities xhr-map \
+.PHONY: setup dev down logs db-init noco-bootstrap noco-sync scout crawl-debug crawl-activities xhr-map \
         crawl-patients-300 crawl-prescriptions-500 crawl-battle-test \
 	crawl-snapshot-patients crawl-snapshot-prescriptions crawl-test-pagination crawl-test-paginate-40 \
+        test-infra migrate-test-40 migrate-patients \
         export-excel export-excel-recent scrape-patients scrape-invoice-details scrape-presc-details \
         scrape-prescriptions scrape-examlist fresh-crawl fresh-crawl-days \
         clean

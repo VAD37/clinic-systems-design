@@ -28,6 +28,8 @@ import { config } from "../../shared/config";
 import { logger } from "../../shared/logger";
 import { writeXlsx } from "./xlsx-writer";
 import { scrapeAllPages } from "./page-helpers";
+import { parseUint } from "./parse-utils";
+import type { CrawlerPrescriptionDetail, CrawlerMedicineItem } from "../../shared/schema";
 
 const SVC = "presc-detail";
 const LIST_PATH = "/_a1_1-117_14-presc_2-1.html";
@@ -165,6 +167,7 @@ export async function scrapePrescDetail(page: Page, code: string): Promise<Presc
       }
 
       // Detect medicine table: has a header row containing "thuốc" or "Mã" or "SL"
+      // "Lý do khám" rows are in the info table, not medicine table — excluded here.
       var headerText = trs[0].textContent || "";
       if (/thuốc|Mã|SL|ĐVT|Cách dùng/i.test(headerText)) {
         medTable = allTables[t];
@@ -240,6 +243,56 @@ export async function scrapePrescDetail(page: Page, code: string): Promise<Presc
 
     return result;
   `) as (code: string) => PrescDetail, code);
+}
+
+/**
+ * Typed variant of scrapePrescDetail — returns CrawlerPrescriptionDetail.
+ *
+ * Data source rule (per plan):
+ *   This function provides: reasonForVisit, diagnosis, medicines.
+ *   The list page is authoritative for: revisitDate, doctorName, createdDate.
+ *
+ * Medicine fields:
+ *   medicineIdRaw — raw "mã thuốc" string
+ *   medicineId    — parsed uint via parseUint(), null if not a clean integer
+ *   quantity      — parsed uint, null if not parseable
+ */
+export async function scrapePrescDetailTyped(
+  page: Page,
+  code: string,
+): Promise<CrawlerPrescriptionDetail> {
+  const raw = await scrapePrescDetail(page, code);
+  const h = raw.header;
+
+  const get = (...keys: string[]): string => {
+    for (const k of keys) {
+      const found = Object.keys(h).find((hk) => hk.toLowerCase().includes(k.toLowerCase()));
+      if (found) return h[found] ?? "";
+    }
+    return "";
+  };
+
+  const reasonForVisit = get("lý do", "ly do", "lý do khám");
+  const diagnosis      = get("chẩn đoán", "chan doan", "diagnosis");
+
+  const medicines: CrawlerMedicineItem[] = raw.medicineRows.map((row) => {
+    // row: [idx/medIdRaw, name, qty, unit, usage]
+    const medIdRaw = row[0] ?? "";
+    const name     = row[1] ?? "";
+    const qtyRaw   = row[2] ?? "";
+    const unit     = row[3] ?? "";
+    const usage    = row[4] ?? "";
+    return {
+      medicineIdRaw: medIdRaw,
+      medicineId:    parseUint(medIdRaw),
+      name,
+      quantity:      parseUint(qtyRaw),
+      unit,
+      usage,
+    };
+  });
+
+  return { prescriptionCode: code, reasonForVisit, diagnosis, medicines };
 }
 
 /** Map a PrescDetail into flat output rows matching OUTPUT_HEADERS */

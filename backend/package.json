@@ -13,12 +13,17 @@
     "crawl:battle-test": "npm run crawl:patients:300 && npm run crawl:prescriptions:500",
     "test:crawler:pagination": "tsx --env-file=../.env src/services/crawler/integration/run-pagination-test.ts",
     "test:crawler:paginate-40": "tsx --env-file=../.env src/services/crawler/integration/run-paginate-40-test.ts",
+    "test:infra": "tsx --env-file=../.env src/services/crawler/integration/run-infra-test.ts",
+    "migrate:test:40": "tsx --env-file=../.env src/services/crawler/integration/run-migration-test.ts --limit=40 --batch-size=20",
+    "migrate:patients": "tsx --env-file=../.env src/services/crawler/index.ts --action=migrate-patients --cleanup",
     "db:init": "tsx --env-file=../.env src/db/init.ts",
-    "noco:bootstrap": "tsx --env-file=../.env src/db/noco-bootstrap.ts"
+    "noco:bootstrap": "tsx --env-file=../.env src/db/noco-bootstrap.ts",
+    "noco:sync": "tsx --env-file=../.env src/db/noco-sync.ts"
   },
   "dependencies": {
     "exceljs": "^4.4.0",
     "express": "^4.19.2",
+    "minio": "^8.0.7",
     "node-cron": "^3.0.3",
     "pg": "^8.13.0",
     "playwright": "^1.44.0"

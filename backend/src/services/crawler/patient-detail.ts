@@ -197,18 +197,28 @@ export function sanitizeProfile(profile: PatientProfile): PatientProfile {
 // ── BN code collection ─────────────────────────────────────────────────────────
 
 /**
- * Navigate to the patient list page, clear date filters, set max page size, scrape all pages.
+ * Navigate to the patient list page, clear date filters, set max page size, scrape pages.
+ *
+ * @param limit     Cap total BN codes returned.
+ * @param fromPage  First list page to include (1-based, default: 1).
+ * @param toPage    Last list page to include (inclusive, default: all).
  */
-export async function collectBnCodes(page: Page, limit?: number): Promise<string[]> {
+export async function collectBnCodes(
+  page: Page,
+  limit?: number,
+  fromPage?: number,
+  toPage?: number,
+): Promise<string[]> {
   const url = config.vietmis.baseUrl + LIST_PATH;
   logger.info(SVC, `Loading patient list: ${url}`);
   await page.goto(url, { waitUntil: "networkidle" });
-  // Clear date filters to show ALL patients (not just recent ones)
   await clearDateRange(page);
   await setMaxPageSize(page, SVC);
 
   const totalPages = await getPageCount(page);
-  logger.info(SVC, `Patient list: ${totalPages} page(s)`);
+  const from = Math.max(1, fromPage ?? 1);
+  const to   = Math.min(totalPages, toPage ?? totalPages);
+  logger.info(SVC, `Patient list: ${totalPages} total page(s), collecting pages ${from}–${to}`);
 
   const codes = new Set<string>();
 
@@ -218,48 +228,33 @@ export async function collectBnCodes(page: Page, limit?: number): Promise<string
       return m ? [m[1]] : [];
     }));
 
-  // Page 1 — already loaded
-  const firstRows = await extractTableRows(page);
-  extractBnFromRows(firstRows).forEach((c) => codes.add(c));
-  logger.info(SVC, `Page 1/${totalPages}: ${codes.size} BN codes`);
-  if (limit && codes.size >= limit) {
-    const early = Array.from(codes).slice(0, limit);
-    logger.info(SVC, `Reached limit ${limit} on page 1`);
-    return early;
-  }
-
-  for (let p = 2; p <= totalPages; p++) {
+  for (let p = from; p <= to; p++) {
     if (limit && codes.size >= limit) {
       logger.info(SVC, `Reached limit ${limit} at page ${p - 1}, stopping pagination`);
       break;
     }
 
     try {
-      // Navigate to the page and wait for network idle
-      await goToPage(page, p);
-      await page.waitForTimeout(100);
-      
-      // Verify page number updated
-      const pageInputVal = await page.locator('[name="ucDMDataManager2$Paging21$txt_PageIndex"]').inputValue().catch(() => "0");
-      const currentPageNum = parseInt(pageInputVal, 10) || 0;
+      if (p > 1) {
+        await goToPage(page, p);
+        await page.waitForTimeout(100);
+      }
 
-      const rows = await extractTableRows(page);
+      const rows      = await extractTableRows(page);
       const pageCodes = extractBnFromRows(rows);
-      const newCodes = pageCodes.filter((c) => !codes.has(c));
-      
-      // Debug: log first BN code seen on this page to detect if data is different
-      const firstCodeOnPage = pageCodes[0] || "(none)";
-      const pageDebug = currentPageNum !== p ? ` [indicator:${currentPageNum}]` : "";
-      
+      const before    = codes.size;
       pageCodes.forEach((c) => codes.add(c));
-      logger.info(SVC, `Page ${p}/${totalPages}${pageDebug}: ${pageCodes.length} rows, ${newCodes.length} new codes, first=${firstCodeOnPage} (total: ${codes.size})`);
+      const newCount  = codes.size - before;
+      const firstCode = pageCodes[0] || "(none)";
+
+      logger.info(SVC, `Page ${p}/${totalPages}: ${pageCodes.length} rows, ${newCount} new codes, first=${firstCode} (total: ${codes.size})`);
     } catch (err) {
       logger.warn(SVC, `Page ${p}/${totalPages}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
   const result = limit ? Array.from(codes).slice(0, limit) : Array.from(codes);
-  logger.info(SVC, `Total BN codes: ${result.length}`);
+  logger.info(SVC, `Total BN codes collected: ${result.length}`);
   return result;
 }
 

@@ -46,4 +46,12 @@ export const config = {
     sessionFile: optional("VIETMIS_SESSION_FILE", ".vietmis-session.json"),
     headless:    optional("CRAWLER_HEADLESS", "true") !== "false",
   },
+
+  minio: {
+    endpoint:   optional("MINIO_ENDPOINT",  "http://localhost:9000"),
+    accessKey:  optional("MINIO_ROOT_USER", "minioadmin"),
+    secretKey:  () => optional("MINIO_ROOT_PASSWORD", "minioadmin"),
+    bucket:     optional("MINIO_BUCKET",    "clinic"),
+    publicBase: optional("MINIO_PUBLIC_BASE", "http://localhost:9000/clinic"),
+  },
 } as const;

@@ -11,6 +11,7 @@ import { join } from "path";
 import { Client } from "pg";
 import { config } from "../shared/config.js";
 import { getPool, closePool } from "./client.js";
+import { nocoSync } from "./noco-sync.js";
 
 // ── 0. Ensure the 'clinic' database exists ────────────────────────────────────
 // Connects to the Postgres default admin DB so we can CREATE DATABASE if needed.
@@ -100,7 +101,10 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  console.log("\n[db:init] Done. Open NocoDB → run noco:bootstrap to see tables there.\n");
+  console.log("\n[db:init] Done.");
+
+  // ── 4. Auto-sync NocoDB schema ─────────────────────────────────────────────
+  await nocoSync();
 }
 
 main()

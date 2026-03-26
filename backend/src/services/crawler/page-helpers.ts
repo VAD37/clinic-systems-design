@@ -32,29 +32,20 @@ export async function setMaxPageSize(page: Page, svc = "page-helpers"): Promise<
   let selectedSize = 20;
   if (maxVal > 20) {
     try {
-      await sel.selectOption(String(maxVal));
-      selectedSize = maxVal;
-    } catch (selectErr) {
-      logger.warn(
-        svc,
-        `selectOption(${maxVal}) failed, trying JS change event fallback: ${selectErr instanceof Error ? selectErr.message : String(selectErr)}`,
-      );
-      try {
-        const fallbackValue = await page.evaluate((target) => {
-          const d = (globalThis as any).document;
-          const s = d
-            ? d.querySelector('[name="ucDMDataManager2$Paging21$ddl_PageSize"]')
-            : null;
-          if (!s) return 0;
-          s.value = String(target);
-          s.dispatchEvent(new (globalThis as any).Event("change", { bubbles: true }));
-          const parsed = Number.parseInt(String(s.value || "0"), 10);
-          return Number.isFinite(parsed) ? parsed : 0;
-        }, maxVal);
-        if (fallbackValue > 0) selectedSize = fallbackValue;
-      } catch (fallbackErr) {
-        logger.warn(svc, `Page size fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`);
-      }
+      const fallbackValue = await page.evaluate((target) => {
+        const d = (globalThis as any).document;
+        const s = d
+          ? d.querySelector('[name="ucDMDataManager2$Paging21$ddl_PageSize"]')
+          : null;
+        if (!s) return 0;
+        s.value = String(target);
+        s.dispatchEvent(new (globalThis as any).Event("change", { bubbles: true }));
+        const parsed = Number.parseInt(String(s.value || "0"), 10);
+        return Number.isFinite(parsed) ? parsed : 0;
+      }, maxVal);
+      if (fallbackValue > 0) selectedSize = fallbackValue;
+    } catch (err) {
+      logger.warn(svc, `Page size JS fallback failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   } else {
     logger.info(svc, `Page size ${maxVal} is ≤ 20, keeping current value`);

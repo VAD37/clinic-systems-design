@@ -32,6 +32,7 @@ import { crawlerXhrMap }             from "./xhr-map";
 import { crawlerPrescriptionDetail, crawlerPrescriptionDetailDebug } from "./prescription-detail";
 import { crawlerScrapePrescritions } from "./prescriptions";
 import { crawlerPatientDetail, crawlerPatientDetailDebug } from "./patient-detail";
+import { crawlerMigratePatients }    from "./migrate-patients";
 
 // ── Action dispatch ───────────────────────────────────────────────────────────
 
@@ -47,7 +48,8 @@ const actions: Record<string, () => Promise<void>> = {
   "scrape-patient-details": crawlerPatientDetail,
   "debug-patient-details":  crawlerPatientDetailDebug,
   "debug-inspect":          crawlerDebugInspect,
-  "snapshot-page":           crawlerSnapshotPage,
+  "snapshot-page":          crawlerSnapshotPage,
+  "migrate-patients":       crawlerMigratePatients,
 };
 
 // ── CLI entry (only runs when this file is executed directly) ─────────────────

@@ -1,8 +1,112 @@
 /**
- * Database schema types — mirrors infra/db/init.sql exactly.
- * Keep these in sync manually when the SQL schema changes.
- * No ORM: plain TypeScript types for query results and inserts.
+ * schema.ts — Single source of truth for all types in the clinic-backend monorepo.
+ *
+ * Two categories:
+ *   Crawler* types  — raw scraped data, never written to DB directly.
+ *   DB types        — mirror SQL column structure exactly.
+ *
+ * Data flow:
+ *   page.evaluate() → CrawlerType → transform() → DBInsertType → pg.Pool query
  */
+
+// ════════════════════════════════════════════════════════════════════════════════
+// CRAWLER TYPES — raw data from vietmis.vn pages
+// ════════════════════════════════════════════════════════════════════════════════
+
+// ── Shared quality issue marker ───────────────────────────────────────────────
+
+export type DataQualityIssue = {
+  field:     string;
+  issue:     string;    // "truncated:200" | "stripped_null_bytes" | "injection_chars_detected"
+  original?: string;    // first 80 chars of original value before sanitization
+};
+
+// ── Patient reference (embedded in prescription list rows) ────────────────────
+// From HTML: <b>Test tên ()!@</b> &nbsp; − Mã: BN260225002<br>(Nam - 103)
+
+export type CrawlerPatientRef = {
+  name:        string;  // text inside <b>…</b>
+  patientCode: string;  // BN260225002
+  genderRaw:   string;  // "Nam" | "Nữ" | ""
+  ageRaw:      string;  // "103" (age as raw string — may be absent or corrupt)
+};
+
+// ── Prescription list row (one row from /_a1_1-117_14-presc_2-1.html) ─────────
+
+export type CrawlerPrescriptionListRow = {
+  rowId:            string;  // data-v on <tr>, e.g. "8267"
+  prescriptionCode: string;  // DT260225004
+  patient:          CrawlerPatientRef;
+  diagnosis:        string;
+  revisitDateRaw:   string;  // "DD/MM/YYYY" or ""
+  doctorName:       string;
+  createdDateRaw:   string;  // "25/02/2026 12:52"
+  createdAtUnix:    number | null;  // parsed unix timestamp (seconds), null if unparseable
+};
+
+// ── Medicine item (one row in a prescription's drug table) ────────────────────
+
+export type CrawlerMedicineItem = {
+  medicineIdRaw: string;        // raw "mã thuốc" string from the site
+  medicineId:    number | null; // parsed uint, null if not a clean integer
+  name:          string;
+  quantity:      number | null; // uint
+  unit:          string;
+  usage:         string;
+};
+
+// ── Prescription detail page (/presc/{DT...}) ─────────────────────────────────
+// Only fields that MUST come from the detail page (not the list).
+
+export type CrawlerPrescriptionDetail = {
+  prescriptionCode: string;
+  reasonForVisit:   string;  // Lý do khám — only on detail page
+  diagnosis:        string;  // Chẩn đoán
+  medicines:        CrawlerMedicineItem[];
+};
+
+// ── Patient file attachment (File liên quan table on patient profile) ──────────
+
+export type CrawlerFileAttachment = {
+  date:         string;  // raw date string from table
+  title:        string;
+  group:        string;
+  note:         string;
+  downloadPath: string;  // /Pages/Download.aspx?f=<token>&open=1
+  fileType:     string;  // "pdf" | "doc" | "jpg" | etc. (from data-e attribute)
+};
+
+// ── Exam history row (Lịch sử khám bệnh table on patient profile) ─────────────
+
+export type CrawlerExamRow = {
+  date:           string;  // raw "DD/MM/YYYY"
+  prescriptionId: string;  // DT...
+  diagnosis:      string;
+  note:           string;
+  revisitDate:    string;
+};
+
+// ── Full patient profile (/patient/{BN...}) ───────────────────────────────────
+
+export type CrawlerPatientProfile = {
+  patientCode:     string;
+  name:            string;
+  ageBirthRaw:     string;        // "1996 (30T)" — original scraped string
+  genderRaw:       string;        // "Nam" | "Nữ" | ""
+  phoneRaw:        string;        // original scraped phone number
+  phoneNormalized: string | null; // E.164 e.g. "+84900000000", null if unparseable
+  address:         string;
+  job:             string;
+  notes:           string;        // Ghi chú — free-form textarea
+  imageUrl:        string;        // absolute URL on vietmis, "" if none
+  attachedFiles:   CrawlerFileAttachment[];
+  exams:           CrawlerExamRow[];
+  qualityIssues:   DataQualityIssue[];
+};
+
+// ════════════════════════════════════════════════════════════════════════════════
+// DB TYPES — mirror SQL column structure exactly
+// ════════════════════════════════════════════════════════════════════════════════
 
 // ── Clinic Config ─────────────────────────────────────────────────────────────
 
@@ -12,7 +116,6 @@ export type ClinicConfig = {
   updated_at: Date;
 };
 
-// Known config keys for type safety
 export type ClinicConfigKey =
   | "clinic_name"
   | "clinic_address"
@@ -36,45 +139,88 @@ export type OverrideClosedEntry = {
   reason: string;
 };
 
-// ── Vietmis Patients ──────────────────────────────────────────────────────────
-// Mã bệnh nhân: BN260318002
+// ── Vietmis Patients — vietmis_patients ───────────────────────────────────────
 
 export type VietmisPatient = {
-  id:                   number;
-  patient_code:         string;         // BN260318002
-  full_name:            string;
-  latest_diagnosis:     string | null;  // Chẩn đoán mới nhất
-  gender:               "male" | "female" | null;
-  date_of_birth:        Date   | null;
-  phone:                string | null;
-  first_visit_date:     Date   | null;  // Ngày tạo hồ sơ
-  last_treatment_date:  Date   | null;  // Ngày điều trị gần nhất
-  raw_data:             unknown;
-  synced_at:            Date;
+  id:               number;
+  patient_code:     string;          // BN260225002 — unique key
+  full_name:        string;
+  age_birth_raw:    string | null;   // "1996 (30T)" — original string
+  gender_raw:       string | null;   // "Nam" | "Nữ" — original site value
+  gender:           "male" | "female" | null;
+  phone_raw:        string | null;   // original scraped phone
+  phone_normalized: string | null;   // E.164 "+84..." — null if unparseable
+  address:          string | null;
+  job:              string | null;
+  notes:            string | null;   // Ghi chú (multi-line)
+  image_url:        string | null;   // MinIO public URL
+  image_minio_key:  string | null;   // MinIO object key (for deletion/update)
+  first_synced_at:  Date;            // when this record was first created
+  last_synced_at:   Date;            // when this record was last updated
+  raw_data:         unknown;         // full CrawlerPatientProfile JSON
 };
 
 export type VietmisPatientInsert = Omit<VietmisPatient, "id">;
 
-// ── Vietmis Prescriptions — Đơn thuốc ────────────────────────────────────────
-// Mã đơn thuốc: DT260318003
+// ── Vietmis Prescriptions — vietmis_prescriptions ────────────────────────────
 
 export type VietmisPrescription = {
   id:                 number;
-  prescription_code:  string;         // DT260318003
-  patient_code:       string;         // BN... (Bệnh nhân ID)
-  patient_name:       string | null;  // Bệnh nhân name
+  prescription_code:  string;         // DT260225004 — unique key
+  patient_code:       string;         // FK to vietmis_patients.patient_code
+  row_id:             string | null;  // data-v from list HTML (e.g. "8267")
+  reason_for_visit:   string | null;  // Lý do khám — from detail page
   diagnosis:          string | null;  // Chẩn đoán
-  next_exam_date:     Date   | null;  // Ngày tái khám
+  next_exam_date_raw: string | null;  // raw "DD/MM/YYYY" from list
+  next_exam_date:     number | null;  // unix_timestamp (BIGINT seconds)
   doctor_name:        string | null;  // Người lập
-  created_date:       Date   | null;  // Ngày tạo
-  raw_date_text:      string | null;  // e.g. "hôm qua 17:54"
-  raw_data:           unknown;
-  synced_at:          Date;
+  created_date_raw:   string | null;  // "25/02/2026 12:52" from list
+  created_at_unix:    number | null;  // unix_timestamp (BIGINT seconds)
+  first_synced_at:    Date;
+  last_synced_at:     Date;
+  raw_data:           unknown;        // CrawlerPrescriptionListRow + detail merged JSON
 };
 
 export type VietmisPrescriptionInsert = Omit<VietmisPrescription, "id">;
 
-// ── Vietmis Diagnostic Slips — Phiếu CĐ CLS ──────────────────────────────────
+// ── Vietmis Prescription Medicines — vietmis_prescription_medicines ───────────
+
+export type VietmisPrescriptionMedicine = {
+  id:               number;
+  prescription_code: string;         // FK to vietmis_prescriptions.prescription_code
+  sort_order:       number;          // row position in prescription (0-based)
+  medicine_id_raw:  string | null;   // raw "mã thuốc" string
+  medicine_id:      number | null;   // parsed uint, null if not a clean integer
+  name:             string;
+  quantity:         number | null;   // uint
+  unit:             string | null;
+  usage:            string | null;
+};
+
+export type VietmisPrescriptionMedicineInsert = Omit<VietmisPrescriptionMedicine, "id">;
+
+// ── Vietmis Patient Files — vietmis_patient_files ─────────────────────────────
+
+export type FileUploadStatus = "pending" | "uploaded" | "failed";
+
+export type VietmisPatientFile = {
+  id:              number;
+  patient_code:    string;                 // FK to vietmis_patients.patient_code
+  file_date_raw:   string | null;          // raw date from file table
+  title:           string | null;
+  file_group:      string | null;          // Nhóm
+  note:            string | null;
+  file_type:       string | null;          // "pdf" | "doc" | "jpg" | etc.
+  minio_key:       string | null;          // MinIO object key (e.g. "patients/BN.../files/01-xquang.pdf")
+  file_url:        string | null;          // MinIO public URL
+  upload_status:   FileUploadStatus;       // "pending" → "uploaded" | "failed"
+  first_synced_at: Date;
+  last_synced_at:  Date;
+};
+
+export type VietmisPatientFileInsert = Omit<VietmisPatientFile, "id">;
+
+// ── Vietmis Diagnostic Slips — vietmis_diagnostic_slips ──────────────────────
 
 export type VietmisDiagnosticSlip = {
   id:            number;
@@ -83,27 +229,29 @@ export type VietmisDiagnosticSlip = {
   patient_name:  string | null;
   diagnosis:     string | null;
   doctor_name:   string | null;
-  created_date:  Date   | null;
-  raw_date_text: string | null;
+  created_date_raw: string | null;
+  created_at_unix:  number | null;
   raw_data:      unknown;
-  synced_at:     Date;
+  first_synced_at: Date;
+  last_synced_at:  Date;
 };
 
 export type VietmisDiagnosticSlipInsert = Omit<VietmisDiagnosticSlip, "id">;
 
-// ── Vietmis Invoices — Hóa đơn ───────────────────────────────────────────────
+// ── Vietmis Invoices — vietmis_invoices ──────────────────────────────────────
 
 export type VietmisInvoice = {
-  id:            number;
-  invoice_code:  string;
-  patient_code:  string;
-  patient_name:  string | null;
-  total_amount:  number | null;  // VND
-  doctor_name:   string | null;
-  created_date:  Date   | null;
-  raw_date_text: string | null;
-  raw_data:      unknown;
-  synced_at:     Date;
+  id:              number;
+  invoice_code:    string;
+  patient_code:    string;
+  patient_name:    string | null;
+  total_amount:    number | null;   // VND, uint
+  doctor_name:     string | null;
+  created_date_raw: string | null;
+  created_at_unix:  number | null;
+  raw_data:        unknown;
+  first_synced_at: Date;
+  last_synced_at:  Date;
 };
 
 export type VietmisInvoiceInsert = Omit<VietmisInvoice, "id">;
@@ -123,7 +271,6 @@ export type ZaloContact = {
 export type ZaloContactInsert = Omit<ZaloContact, "id">;
 
 // ── Zalo Messages ─────────────────────────────────────────────────────────────
-// Rolling window — max 10 per contact. Cleanup cron trims daily.
 
 export type MessageDirection = "in" | "out";
 export type MessageType      = "text" | "image" | "file";
@@ -212,7 +359,6 @@ export type JobStatus = {
   updated_at:  Date;
 };
 
-// Known job names
 export type JobName =
   | "crawler-activities"
   | "crawler-patient-list"
