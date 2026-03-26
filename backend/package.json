@@ -8,6 +8,11 @@
     "start": "node dist/index.js",
     "crawler": "tsx --env-file=../.env src/services/crawler/index.ts",
     "crawl:debug": "tsx --env-file=../.env src/services/crawler/index.ts --action=debug",
+    "crawl:patients:300": "tsx --env-file=../.env src/services/crawler/index.ts --action=scrape-patient-details --limit=300",
+    "crawl:prescriptions:500": "tsx --env-file=../.env src/services/crawler/index.ts --action=scrape-presc-details --discover=html --limit=500",
+    "crawl:battle-test": "npm run crawl:patients:300 && npm run crawl:prescriptions:500",
+    "test:crawler:pagination": "tsx --env-file=../.env src/services/crawler/integration/run-pagination-test.ts",
+    "test:crawler:paginate-40": "tsx --env-file=../.env src/services/crawler/integration/run-paginate-40-test.ts",
     "db:init": "tsx --env-file=../.env src/db/init.ts",
     "noco:bootstrap": "tsx --env-file=../.env src/db/noco-bootstrap.ts"
   },

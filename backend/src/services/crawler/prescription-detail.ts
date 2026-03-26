@@ -27,8 +27,10 @@ import { getLoggedInPage } from "./auth";
 import { config } from "../../shared/config";
 import { logger } from "../../shared/logger";
 import { writeXlsx } from "./xlsx-writer";
+import { scrapeAllPages } from "./page-helpers";
 
 const SVC = "presc-detail";
+const LIST_PATH = "/_a1_1-117_14-presc_2-1.html";
 
 // Output columns (matches the XLS sample format)
 const OUTPUT_HEADERS = [
@@ -65,9 +67,61 @@ async function findLatestExport(prefix: string): Promise<string | null> {
   } catch { return null; }
 }
 
+function parseArgs(): Record<string, string> {
+  return Object.fromEntries(
+    process.argv.slice(2).map((a) => {
+      const [k, v] = a.replace(/^--/, "").split("=");
+      return [k, v ?? "true"];
+    }),
+  );
+}
+
+function parseLimit(args: Record<string, string>): number | null {
+  if (!args.limit) return null;
+  const value = Number.parseInt(args.limit, 10);
+  if (!Number.isInteger(value) || value <= 0) {
+    console.error("[scrape-presc-details] --limit must be a positive integer");
+    process.exit(1);
+  }
+  return value;
+}
+
+async function loadCodesFromLiveList(
+  page: Page,
+  limit?: number,
+): Promise<{ headers: string[]; rows: string[][]; codes: string[]; sourceUrl: string }> {
+  const sourceUrl = config.vietmis.baseUrl + LIST_PATH;
+  const { headers, rows } = await scrapeAllPages(page, sourceUrl, SVC);
+
+  const seen = new Set<string>();
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    const row = rows[rowIndex];
+    for (const cell of row) {
+      const match = cell.trim().match(/^(DT\d+)$/);
+      if (!match) continue;
+      seen.add(match[1]);
+      if (limit && seen.size >= limit) {
+        return {
+          headers,
+          rows: rows.slice(0, rowIndex + 1),
+          codes: Array.from(seen).slice(0, limit),
+          sourceUrl,
+        };
+      }
+    }
+  }
+
+  return {
+    headers,
+    rows,
+    codes: limit ? Array.from(seen).slice(0, limit) : Array.from(seen),
+    sourceUrl,
+  };
+}
+
 // ── Detail page scraper ────────────────────────────────────────────────────────
 
-interface PrescDetail {
+export interface PrescDetail {
   header: Record<string, string>;   // name → value pairs from the info section
   medicineRows: string[][];          // each medicine as a row of text cells
   medicineHeaders: string[];         // column headers for the medicine table
@@ -84,89 +138,103 @@ interface PrescDetail {
  * broad extraction that captures all visible text from labelled elements and
  * all table data.
  */
-async function scrapePrescDetail(page: Page, code: string): Promise<PrescDetail> {
+export async function scrapePrescDetail(page: Page, code: string): Promise<PrescDetail> {
   const url = `${config.vietmis.baseUrl}/presc/${code}`;
   await page.goto(url, { waitUntil: "networkidle" });
 
   return page.evaluate(new Function("prescCode", `
     var result = { header: {}, medicineRows: [], medicineHeaders: [] };
 
-    // ── 1. Extract header key-value info ──────────────────────────────────────
-    // Try common patterns: <label>Key</label><span>Value</span>, dt/dd, th/td pairs in info tables
-
-    // Pattern A: rows with exactly 2 cells where first cell is a label (ends with ':')
+    // ── 1. Extract header info using 3-column pattern (same as patient page) ──
+    // Row structure: <td>Label</td><td>:</td><td>Value</td>
+    // OR 6-column rows: label | : | val | label | : | val (two pairs per row)
     var allTables = document.querySelectorAll("table");
     var infoTable = null;
-    var dataTable = null;
-    var maxDataRows = 0;
+    var medTable = null;
 
     for (var t = 0; t < allTables.length; t++) {
       var trs = allTables[t].querySelectorAll("tr");
       if (trs.length === 0) continue;
-      var firstTds = trs[0].querySelectorAll("td, th");
-      if (firstTds.length === 2 && trs.length < 15) {
-        // Likely a 2-column info table
+
+      // Detect info table: rows with 3 or 6 columns where col[1] or col[4] is ":"
+      var firstRow = trs[0].querySelectorAll("td, th");
+      var colCount = firstRow.length;
+      if ((colCount === 3 || colCount === 6) && (firstRow[1] && (firstRow[1].textContent || "").trim() === ":")) {
         infoTable = allTables[t];
+        continue;
       }
-      if (trs.length > maxDataRows) {
-        maxDataRows = trs.length;
-        dataTable = allTables[t];
+
+      // Detect medicine table: has a header row containing "thuốc" or "Mã" or "SL"
+      var headerText = trs[0].textContent || "";
+      if (/thuốc|Mã|SL|ĐVT|Cách dùng/i.test(headerText)) {
+        medTable = allTables[t];
       }
     }
 
-    // Extract info from 2-column table (key/value pairs)
+    // Extract key-value pairs from info table
     if (infoTable) {
       var trs = infoTable.querySelectorAll("tr");
       for (var i = 0; i < trs.length; i++) {
-        var tds = trs[i].querySelectorAll("td, th");
-        if (tds.length >= 2) {
+        var tds = trs[i].querySelectorAll("td");
+        var len = tds.length;
+        // 3-column: label | : | value
+        if (len === 3) {
           var key = (tds[0].textContent || "").replace(/:/g, "").trim();
-          var val = (tds[1].textContent || "").trim();
+          var val = (tds[2].textContent || "").trim();
           if (key) result.header[key] = val;
         }
-      }
-    }
-
-    // Pattern B: look for phone in any element containing SĐT/ĐT/Điện thoại label
-    var allText = document.body.innerText || "";
-    var phonePatterns = [
-      /(?:SĐT|ĐT|Điện thoại|Phone|Tel)[:\\s]+([0-9][0-9\\s\\-\\.]{7,14})/i,
-      /\\b(0[3-9][0-9]{8})\\b/,
-    ];
-    for (var pi = 0; pi < phonePatterns.length; pi++) {
-      var m = allText.match(phonePatterns[pi]);
-      if (m && !result.header["Phone"]) {
-        result.header["Phone"] = m[1].replace(/\\s+/g, "").trim();
-        break;
-      }
-    }
-
-    // Pattern C: scan all visible label-like elements for key/value proximity
-    var labelEls = document.querySelectorAll("label, .lbl, [class*='label'], [class*='title'], strong, b");
-    for (var li = 0; li < labelEls.length; li++) {
-      var txt = (labelEls[li].textContent || "").replace(/:/g, "").trim();
-      var next = labelEls[li].nextElementSibling || labelEls[li].parentElement && labelEls[li].parentElement.nextElementSibling;
-      if (txt && next && !result.header[txt]) {
-        var val = (next.textContent || "").trim();
-        if (val && val !== txt) result.header[txt] = val;
+        // 6-column: label | : | value | label | : | value
+        if (len === 6) {
+          var k1 = (tds[0].textContent || "").replace(/:/g, "").trim();
+          var v1 = (tds[2].textContent || "").trim();
+          var k2 = (tds[3].textContent || "").replace(/:/g, "").trim();
+          var v2 = (tds[5].textContent || "").trim();
+          if (k1) result.header[k1] = v1;
+          if (k2) result.header[k2] = v2;
+        }
       }
     }
 
     // ── 2. Extract medicine table ─────────────────────────────────────────────
-    if (dataTable && dataTable !== infoTable) {
-      var trs = dataTable.querySelectorAll("tr");
-      if (trs.length >= 2) {
-        var headerCells = trs[0].querySelectorAll("th, td");
-        for (var hi = 0; hi < headerCells.length; hi++) {
-          result.medicineHeaders.push((headerCells[hi].textContent || "").trim());
+    // Medicine table has class "print_drugtable". Row format:
+    //   <td>1.</td>
+    //   <td><div><strong>Name</strong></div><div><strong>Qty</strong> Unit</div><div>Instructions</div></td>
+    result.medicineHeaders = ["STT", "Tên thuốc", "SL", "ĐVT", "Cách dùng"];
+
+    var drugTable = document.querySelector("table.print_drugtable");
+    if (!drugTable) {
+      // Fallback: first non-info table
+      for (var t = 0; t < allTables.length; t++) {
+        if (allTables[t] !== infoTable) { drugTable = allTables[t]; break; }
+      }
+    }
+
+    if (drugTable) {
+      var medTrs = drugTable.querySelectorAll("tr");
+      for (var ri = 0; ri < medTrs.length; ri++) {
+        var tds = medTrs[ri].querySelectorAll("td");
+        if (tds.length < 2) continue;
+        var idx = (tds[0].textContent || "").replace(/\.$/, "").trim();
+        var medCell = tds[1];
+        // Name: text of first <strong> in the cell
+        var strongs = medCell.querySelectorAll("strong");
+        var medName = strongs.length > 0 ? (strongs[0].textContent || "").trim() : "";
+        // Qty: text of second <strong>
+        var qty = strongs.length > 1 ? (strongs[1].textContent || "").trim() : "";
+        // Unit: text node immediately after second strong (within same div)
+        var unit = "";
+        if (strongs.length > 1 && strongs[1].parentNode) {
+          var unitText = "";
+          var nodes = strongs[1].parentNode.childNodes;
+          for (var ni = 0; ni < nodes.length; ni++) {
+            if (nodes[ni].nodeType === 3) unitText += nodes[ni].textContent || "";
+          }
+          unit = unitText.trim();
         }
-        for (var ri = 1; ri < trs.length; ri++) {
-          var tds = trs[ri].querySelectorAll("td");
-          if (tds.length < 2) continue;
-          var row = [];
-          for (var ci = 0; ci < tds.length; ci++) row.push((tds[ci].textContent || "").trim());
-          result.medicineRows.push(row);
-        }
+        // Instructions: text of divs after the first two (third div)
+        var divs = medCell.querySelectorAll("div");
+        var instructions = divs.length >= 3 ? (divs[divs.length - 1].textContent || "").trim() : "";
+        result.medicineRows.push([idx, medName, qty, unit, instructions]);
       }
     }
 
@@ -211,22 +279,93 @@ function flattenPrescDetail(code: string, detail: PrescDetail): string[][] {
   });
 }
 
+// ── Debug (console-only, no Excel) ─────────────────────────────────────────────
+
+/**
+ * Print prescription detail to console without writing any file.
+ * CLI: npm run crawler -- --action=debug-presc-details --codes=DT260225004
+ */
+export async function crawlerPrescriptionDetailDebug(): Promise<void> {
+  const args = parseArgs();
+
+  const codes: string[] = args.codes
+    ? (args.codes as string).split(",").map((c) => c.trim())
+    : [];
+
+  if (codes.length === 0) {
+    console.error("Usage: --action=debug-presc-details --codes=DT260225004");
+    return;
+  }
+
+  const context = await getBrowserContext();
+  const page = await getLoggedInPage(context);
+
+  for (const code of codes) {
+    console.log(`\n${"═".repeat(60)}`);
+    console.log(`  ${code}`);
+    console.log("═".repeat(60));
+
+    try {
+      const detail = await scrapePrescDetail(page, code);
+      const rows = flattenPrescDetail(code, detail);
+
+      console.log("\nHeader fields:");
+      for (const [k, v] of Object.entries(detail.header)) {
+        console.log(`  ${k.padEnd(20)}: ${v}`);
+      }
+
+      console.log(`\nMedicine table headers: [${detail.medicineHeaders.join(" | ")}]`);
+      console.log(`Medicine rows (${detail.medicineRows.length}):`);
+      for (const row of detail.medicineRows) {
+        console.log(`  ${row.join(" | ")}`);
+      }
+
+      console.log(`\nFlattened rows (${rows.length}):`);
+      console.log(`  Columns: ${OUTPUT_HEADERS.join(" | ")}`);
+      for (const row of rows) {
+        console.log(`  ${row.join(" | ")}`);
+      }
+    } catch (err) {
+      console.error(`  ✗ scrape failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  await closeBrowser();
+}
+
 // ── Main ───────────────────────────────────────────────────────────────────────
 
 export async function crawlerPrescriptionDetail(): Promise<void> {
   const start = Date.now();
-
-  const args = Object.fromEntries(
-    process.argv.slice(2).map((a) => {
-      const [k, v] = a.replace(/^--/, "").split("=");
-      return [k, v ?? "true"];
-    }),
-  );
+  const args = parseArgs();
+  const limit = parseLimit(args);
+  const discoverMode = (args.discover || "auto").toLowerCase();
 
   let codes: string[] = [];
+  let sourceUrlForList = "";
 
   if (args.codes) {
     codes = (args.codes as string).split(",").map((c) => c.trim());
+  } else if (discoverMode === "html" || discoverMode === "auto") {
+    const context = await getBrowserContext();
+    const page = await getLoggedInPage(context);
+    const discovered = await loadCodesFromLiveList(page, limit ?? undefined);
+    codes = discovered.codes;
+    sourceUrlForList = discovered.sourceUrl;
+
+    if (codes.length > 0) {
+      const listName = limit !== null ? `prescriptions-${limit}` : "prescriptions";
+      const durationMs = Date.now() - start;
+      const listRows = limit !== null ? discovered.rows.slice(0, Math.max(codes.length, 1)) : discovered.rows;
+      await writeXlsx(listName, discovered.headers, listRows, {
+        sourceUrl: discovered.sourceUrl,
+        rowCount: listRows.length,
+        durationMs,
+        overwrite: true,
+      });
+      logger.info(SVC, `Saved list snapshot for ID discovery → ${listName}.xlsx`);
+    }
+    await closeBrowser();
   } else if (args.source) {
     codes = await loadCodesFromExcel(args.source as string);
     logger.info(SVC, `Loaded ${codes.length} codes from ${args.source}`);
@@ -239,8 +378,13 @@ export async function crawlerPrescriptionDetail(): Promise<void> {
     }
   }
 
+  if (limit !== null && codes.length > limit) {
+    codes = codes.slice(0, limit);
+    logger.info(SVC, `Applied --limit=${limit}`);
+  }
+
   if (codes.length === 0) {
-    logger.warn(SVC, "No codes. Use --codes=DT... or --source=exports/prescriptions-*.xlsx");
+    logger.warn(SVC, "No codes. Use --codes=DT..., --source=exports/prescriptions*.xlsx, or --discover=html");
     return;
   }
 
@@ -276,8 +420,9 @@ export async function crawlerPrescriptionDetail(): Promise<void> {
   }
 
   const durationMs = Date.now() - start;
-  const filepath = await writeXlsx("prescription-items", OUTPUT_HEADERS, allRows, {
-    sourceUrl: `${config.vietmis.baseUrl}/presc/{code}`,
+  const outputName = limit !== null ? `prescription-items-${limit}` : "prescription-items";
+  const filepath = await writeXlsx(outputName, OUTPUT_HEADERS, allRows, {
+    sourceUrl: sourceUrlForList || `${config.vietmis.baseUrl}/presc/{code}`,
     rowCount: allRows.length,
     durationMs,
     overwrite: true,

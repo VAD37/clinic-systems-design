@@ -13,24 +13,61 @@ import { logger } from "../../shared/logger";
 /** Set the page-size dropdown to maximum available. Returns selected size. */
 export async function setMaxPageSize(page: Page, svc = "page-helpers"): Promise<number> {
   const sel = page.locator('[name="ucDMDataManager2$Paging21$ddl_PageSize"]');
-  if ((await sel.count()) === 0) return 20;
+  const count = await sel.count();
+  if (count === 0) {
+    logger.info(svc, `Page size dropdown not found (selector not present). Using default 20.`);
+    return 20;
+  }
 
-  // Skip if not visible (e.g. hidden when "Tất Cả" / all-records mode is active)
-  const isVisible = await sel.isVisible().catch(() => false);
-  if (!isVisible) return 0;
-
-  const options = await sel.locator("option").allTextContents();
+  const options = await sel.locator("option").evaluateAll((opts) =>
+    opts.map((o) => (o as any).value || ((o as any).textContent || "").trim()),
+  );
   const maxVal = options.reduce((max, o) => {
-    const n = parseInt(o);
+    const n = Number.parseInt(String(o).replace(/[^0-9]/g, ""), 10);
     return n > max ? n : max;
   }, 0);
 
+  logger.info(svc, `Page size dropdown options: ${options.join(", ")} (max: ${maxVal})`);
+
+  let selectedSize = 20;
   if (maxVal > 20) {
-    await sel.selectOption(String(maxVal));
-    await page.waitForLoadState("networkidle");
-    logger.info(svc, `Page size → ${maxVal}`);
+    try {
+      await sel.selectOption(String(maxVal));
+      selectedSize = maxVal;
+    } catch (selectErr) {
+      logger.warn(
+        svc,
+        `selectOption(${maxVal}) failed, trying JS change event fallback: ${selectErr instanceof Error ? selectErr.message : String(selectErr)}`,
+      );
+      try {
+        const fallbackValue = await page.evaluate((target) => {
+          const d = (globalThis as any).document;
+          const s = d
+            ? d.querySelector('[name="ucDMDataManager2$Paging21$ddl_PageSize"]')
+            : null;
+          if (!s) return 0;
+          s.value = String(target);
+          s.dispatchEvent(new (globalThis as any).Event("change", { bubbles: true }));
+          const parsed = Number.parseInt(String(s.value || "0"), 10);
+          return Number.isFinite(parsed) ? parsed : 0;
+        }, maxVal);
+        if (fallbackValue > 0) selectedSize = fallbackValue;
+      } catch (fallbackErr) {
+        logger.warn(svc, `Page size fallback failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`);
+      }
+    }
+  } else {
+    logger.info(svc, `Page size ${maxVal} is ≤ 20, keeping current value`);
+    selectedSize = maxVal || 20;
   }
-  return maxVal || 20;
+
+  await page.waitForLoadState("networkidle");
+
+  const selectedUi = Number.parseInt(await sel.inputValue().catch(() => String(selectedSize)), 10);
+  const rowCount = await page.locator("table tbody tr").count().catch(() => 0);
+  const finalSize = Number.isFinite(selectedUi) && selectedUi > 0 ? selectedUi : selectedSize || 20;
+  logger.info(svc, `Page size settled → ${finalSize}; visible rows now: ${rowCount}`);
+  return finalSize;
 }
 
 /** Return the highest page number visible in pagination buttons. */
@@ -46,30 +83,131 @@ export async function getPageCount(page: Page): Promise<number> {
   `) as () => number);
 }
 
-/** Navigate to page N via the page-index text box + Go button (or JS fallback). */
-export async function goToPage(page: Page, pageNum: number): Promise<void> {
-  const goBtn = page.locator('[name="ucDMDataManager2$Paging21$btn_Go"]');
-  const isBtnVisible = await goBtn.isVisible().catch(() => false);
+export interface PagingState {
+  activePage: number;
+  pageInput: number;
+  rowCount: number;
+  signature: string;
+}
 
-  if (isBtnVisible) {
-    await page.locator('[name="ucDMDataManager2$Paging21$txt_PageIndex"]').fill(String(pageNum));
-    await Promise.all([page.waitForLoadState("networkidle"), goBtn.click()]);
+/** Read a compact paging state so callers can verify page/data transitions. */
+export async function readPagingState(page: Page): Promise<PagingState> {
+  return page.evaluate(new Function(`
+    var tbody = document.querySelector("#dm_list_tbl tbody") || document.querySelector("table tbody");
+    var rows = tbody ? tbody.querySelectorAll("tr") : [];
+    var rowCount = rows.length;
+    var codes = [];
+    for (var i = 0; i < rows.length && i < 3; i++) {
+      var cell = rows[i].querySelector("td:nth-child(3)") || rows[i].querySelector("td:nth-child(2)");
+      codes.push(cell ? (cell.textContent || "").trim() : "");
+    }
+
+    var activeEl = document.querySelector(".dm_paging_active input[type=button]")
+      || document.querySelector(".dm_paging_active");
+    var activePage = parseInt((activeEl && (activeEl.value || activeEl.textContent)) || "0", 10) || 0;
+
+    var inputEl = document.querySelector('[name="ucDMDataManager2$Paging21$txt_PageIndex"]');
+    var pageInput = parseInt((inputEl && inputEl.value) || "0", 10) || 0;
+
+    if (activePage <= 0) activePage = pageInput > 0 ? pageInput : 1;
+
+    return {
+      activePage: activePage,
+      pageInput: pageInput,
+      rowCount: rowCount,
+      signature: codes.join("|")
+    };
+  `) as () => PagingState);
+}
+
+/** Navigate to page N via  the page-index text box + Go button (or JS fallback). */
+export async function goToPage(page: Page, pageNum: number): Promise<void> {
+  const before = await readPagingState(page);
+  const startedAt = Date.now();
+  
+  // Try clicking the direct page button first (pages 1-8 and last few)
+  const pageBtn = page.locator(`input[onclick*="goto_page"][value="${pageNum}"]`);
+  const btnCount = await pageBtn.count();
+
+  if (btnCount > 0) {
+    await pageBtn.first().click();
   } else {
-    // Pagination controls hidden (e.g. in "Tất Cả" mode) — use __doPostBack directly
-    await Promise.all([
-      page.waitForLoadState("networkidle"),
-      page.evaluate((n: number) => {
+    // Use txt_PageIndex + btn_Go submit for pages not directly visible in paginator
+    const txtPageIndex = page.locator('[name="ucDMDataManager2$Paging21$txt_PageIndex"]');
+    await txtPageIndex.fill(String(pageNum));
+
+    const goBtn = page.locator('[name="ucDMDataManager2$Paging21$btn_Go"]');
+    const isBtnVisible = await goBtn.isVisible().catch(() => false);
+
+    if (isBtnVisible) {
+      await goBtn.click();
+    } else {
+      // Fallback: trigger goto_page or __doPostBack via JS
+      await page.evaluate((n: number) => {
         const g = (globalThis as any);
-        const txt = g.document.querySelector('[name="ucDMDataManager2$Paging21$txt_PageIndex"]');
+        const doc = g.document;
+        // Try goto_page on a button with matching value
+        const btns = doc.querySelectorAll('input[onclick*="goto_page"]');
+        for (let i = 0; i < btns.length; i++) {
+          if (parseInt(btns[i].value, 10) === n) {
+            btns[i].click();
+            return;
+          }
+        }
+        // Set text input and use doPostBack
+        const txt = doc.querySelector('[name="ucDMDataManager2$Paging21$txt_PageIndex"]');
         if (txt) txt.value = String(n);
-        if (typeof g.goto_page === "function") {
-          g.goto_page(n);
-        } else if (typeof g.__doPostBack === "function") {
+        if (typeof g.__doPostBack === "function") {
           g.__doPostBack("ucDMDataManager2$Paging21$btn_Go", "");
         }
-      }, pageNum),
-    ]);
+      }, pageNum);
+    }
   }
+
+  // Wait until both page marker and table signature indicate the new page is active.
+  const beforeSigEscaped = JSON.stringify(before.signature || "");
+  await page.waitForFunction(
+    `(function() {
+      var activeEl = document.querySelector(".dm_paging_active input[type=button]") || document.querySelector(".dm_paging_active");
+      var activePage = parseInt((activeEl && (activeEl.value || activeEl.textContent)) || "0", 10) || 0;
+      var inputEl = document.querySelector('[name="ucDMDataManager2$Paging21$txt_PageIndex"]');
+      var pageInput = parseInt((inputEl && inputEl.value) || "0", 10) || 0;
+
+      var tbody = document.querySelector("#dm_list_tbl tbody") || document.querySelector("table tbody");
+      var rows = tbody ? tbody.querySelectorAll("tr") : [];
+      var rowCount = rows.length;
+      var codes = [];
+      for (var i = 0; i < rows.length && i < 3; i++) {
+        var cell = rows[i].querySelector("td:nth-child(3)") || rows[i].querySelector("td:nth-child(2)");
+        codes.push(cell ? (cell.textContent || "").trim() : "");
+      }
+      var signature = codes.join("|");
+
+      var pageOk = (activePage === ${pageNum}) || (pageInput === ${pageNum});
+      var dataChanged = (signature !== ${beforeSigEscaped}) || (rowCount !== ${before.rowCount});
+      return pageOk && dataChanged;
+    })()`,
+    { timeout: 12000 },
+  ).catch(() => {
+    // Fallback when DOM transition signal is weak.
+    return page.waitForLoadState("networkidle");
+  });
+
+  const after = await readPagingState(page);
+  const pageOk = after.activePage === pageNum || after.pageInput === pageNum;
+  const dataChanged = after.signature !== before.signature || after.rowCount !== before.rowCount;
+
+  if (!pageOk) {
+    logger.warn("page-helpers", `goToPage(${pageNum}) page marker mismatch: active=${after.activePage}, input=${after.pageInput}`);
+  }
+  if (!dataChanged) {
+    logger.warn("page-helpers", `goToPage(${pageNum}) table signature unchanged: ${after.signature || "(empty)"}`);
+  }
+
+  logger.info(
+    "page-helpers",
+    `goToPage(${pageNum}) done in ${Date.now() - startedAt}ms | before(page=${before.activePage}, rows=${before.rowCount}, sig=${before.signature || "-"}) -> after(page=${after.activePage}, rows=${after.rowCount}, sig=${after.signature || "-"})`,
+  );
 }
 
 // ── Table extraction ───────────────────────────────────────────────────────────
@@ -130,6 +268,8 @@ export async function extractTableRows(page: Page): Promise<string[][]> {
  *   3. Re-submit the search form
  */
 export async function clearDateRange(page: Page): Promise<void> {
+  let shouldSubmitSearch = false;
+
   // Prefer: check the "Tất Cả" checkbox (cbk_all_ucDMDataManager2_Search1)
   const cbkAll = page.locator('[name="cbk_all_ucDMDataManager2_Search1"]');
   const hasCbk = (await cbkAll.count()) > 0;
@@ -138,6 +278,7 @@ export async function clearDateRange(page: Page): Promise<void> {
     const isChecked = await cbkAll.isChecked().catch(() => false);
     if (!isChecked) {
       await cbkAll.check();
+      shouldSubmitSearch = true;
     }
   } else {
     // Fallback: clear date text inputs
@@ -150,12 +291,13 @@ export async function clearDateRange(page: Page): Promise<void> {
         if (s) s.value = "";
         if (e) e.value = "";
       });
+      shouldSubmitSearch = true;
     }
   }
 
-  // Resubmit search if button exists
+  // Resubmit search only when a date-related control was actually adjusted.
   const searchBtn = page.locator('[name="ucDMDataManager2$Search1$btn_Search"]');
-  if ((await searchBtn.count()) > 0) {
+  if (shouldSubmitSearch && (await searchBtn.count()) > 0) {
     await Promise.all([page.waitForLoadState("networkidle"), searchBtn.click()]);
   }
 }

@@ -1,22 +1,31 @@
 # docs/agents/
 
-This folder is for AI agents to read and write.
+This folder is now archive/research oriented.
 
-## Contents
+Canonical active AI instructions live in:
+
+- `AGENTS.md`
+- `.github/copilot-instructions.md`
+- `.github/skills/ts-backend-dev/SKILL.md`
+- `.github/agents/project-docs-maintainer.agent.md`
+
+## What stays here
 
 | Path | Purpose |
-|------|---------|
-| `vietmis-site-findings.md` | Written by the Playwright scout — site structure, views, columns, crawl strategy |
-| `screenshots/YYYY-MM-DD/` | Screenshots taken by the scout during exploration |
+|---|---|
+| `vietmis-site-findings.md` | Scout output and exploratory notes |
+| `vietmis-xhr-map.md` | Network discovery findings |
+| `screenshots/YYYY-MM-DD/` | Screenshots from crawler exploration |
+| `feedback_*.md` | Historical design preferences and feedback |
 
-## How agents use this folder
+## Migration status
 
-- **Scout** (`npm run crawler -- --action=scout`) writes `vietmis-site-findings.md` and drops screenshots here.
-- **Crawler spec** (future) will reference findings to define exact selectors and data structures.
-- **Plans** for each sub-project are stored in `~/.claude/plans/` (not committed). Significant decisions are summarized here.
+- Legacy skill file was moved to `.github/skills/ts-backend-dev/SKILL.md`.
+- `AGENTS.md` and `README.md` are canonical for current run instructions and structure.
+- Files in this folder may contain historical context that is no longer authoritative.
 
-## What NOT to put here
+## What not to put here
 
-- Clinic operational info → goes in `docs/clinic/`
-- Developer guides → goes in `docs/dev/`
-- Code → goes in `backend/src/`
+- Active runbook rules -> `README.md`
+- Active AI operating contract -> `AGENTS.md`
+- Active customization files -> `.github/`

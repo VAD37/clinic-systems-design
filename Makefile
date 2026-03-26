@@ -57,6 +57,34 @@ crawl-activities:
 xhr-map:
 	$(BACKEND) npm run crawler -- --action=xhr-map
 
+# Capped patient run: first 300 BN IDs from list HTML, then GET /patient/{BN...}
+crawl-patients-300:
+	$(BACKEND) npm run crawler -- --action=scrape-patient-details --limit=300
+
+# Capped prescription run: IDs from list HTML, then GET /presc/{DT...}
+crawl-prescriptions-500:
+	$(BACKEND) npm run crawler -- --action=scrape-presc-details --discover=html --limit=500
+
+# Full battle test requested by clinic workflow
+crawl-battle-test:
+	$(BACKEND) npm run crawler -- --action=scrape-patient-details --limit=300
+	$(BACKEND) npm run crawler -- --action=scrape-presc-details --discover=html --limit=500
+
+# MHTML snapshots — capture full page with all JS/CSS/images inlined
+crawl-snapshot-patients:
+	$(BACKEND) npm run crawler -- --action=snapshot-page --url=https://clinic.vietmis.vn/_a1_1-117_14-patient_2-1.html
+
+crawl-snapshot-prescriptions:
+	$(BACKEND) npm run crawler -- --action=snapshot-page --url=https://clinic.vietmis.vn/_a1_1-117_14-presc_2-1.html
+
+# Integration test for pagination + page-size behavior on live Vietmis lists
+crawl-test-pagination:
+	$(BACKEND) npm run test:crawler:pagination
+
+# Pagination smoke test: 40 items across 2 pages, no max-page-size change
+crawl-test-paginate-40:
+	$(BACKEND) npm run test:crawler:paginate-40
+
 # ── Sprint 1: Excel Export + HTML Scraper ─────────────────────────────────────
 
 # Deprecated: not all Excel or command is needed.
@@ -111,6 +139,8 @@ clean:
 	$(COMPOSE) down -v --remove-orphans
 
 .PHONY: setup dev down logs db-init noco-bootstrap scout crawl-debug crawl-activities xhr-map \
+        crawl-patients-300 crawl-prescriptions-500 crawl-battle-test \
+	crawl-snapshot-patients crawl-snapshot-prescriptions crawl-test-pagination crawl-test-paginate-40 \
         export-excel export-excel-recent scrape-patients scrape-invoice-details scrape-presc-details \
         scrape-prescriptions scrape-examlist fresh-crawl fresh-crawl-days \
         clean
