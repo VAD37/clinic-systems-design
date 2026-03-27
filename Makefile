@@ -100,6 +100,14 @@ migrate-test-40:
 migrate-patients:
 	$(BACKEND) npm run migrate:patients
 
+# Incremental refresh: detect new patients + re-sync recently updated (default --days=3)
+refresh-patients:
+	$(BACKEND) npm run refresh:patients
+
+# Refresh with custom window: make refresh-patients-days DAYS=7
+refresh-patients-days:
+	$(BACKEND) npm run crawler -- --action=refresh-patients --days=$(DAYS)
+
 # ── Sprint 1: Excel Export + HTML Scraper ─────────────────────────────────────
 
 # Deprecated: not all Excel or command is needed.

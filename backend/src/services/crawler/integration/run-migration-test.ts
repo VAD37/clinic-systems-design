@@ -154,11 +154,13 @@ async function migrateOne(
       address:          anyP.address || null,
       job:              anyP.job || null,
       notes:            anyP.notes || null,
-      image_url:        imageUrl,
-      image_minio_key:  imageMiniKey,
-      first_synced_at:  new Date(),
-      last_synced_at:   new Date(),
-      raw_data:         profile,
+      image_url:          imageUrl,
+      image_minio_key:    imageMiniKey,
+      created_date_raw:   null,
+      last_exam_date_raw: null,
+      first_synced_at:    new Date(),
+      last_synced_at:     new Date(),
+      raw_data:           profile,
     });
 
     // Files

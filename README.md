@@ -103,9 +103,23 @@ npm run crawler -- --action=scrape-patient-details --codes=BN990000005
 npm run crawler -- --action=scrape-patient-details --limit=300
 npm run crawler -- --action=debug-patient-details --codes=BN990000005
 npm run crawler -- --action=debug-inspect
+npm run crawler -- --action=migrate-patients [--limit=N] [--batch-size=N] [--cleanup]
+npm run crawler -- --action=refresh-patients [--days=N] [--dry-run]
 npm run crawl:patients:300
 npm run crawl:prescriptions:500
 npm run crawl:battle-test
+npm run migrate:patients
+npm run refresh:patients
+```
+
+### Integration tests
+
+```bash
+cd backend
+npm run test:infra                          # DB + MinIO reachable
+npm run test:crawler:pagination             # pagination counts
+npm run test:crawler:paginate-40            # collect 40 patient codes
+npm run migrate:test:40                     # migrate 40 patients end-to-end
 ```
 
 Battle-test output files:
@@ -115,42 +129,24 @@ Battle-test output files:
 
 ## Project Structure
 
-```text
-/
-|- AGENTS.md
-|- README.md
-|- Makefile
-|- docker-compose.dev.yml
-|- .env.example
-|- .github/
-|  |- copilot-instructions.md
-|  |- agents/
-|  |- instructions/
-|  |- skills/
-|- backend/
-|  |- package.json
-|  |- src/
-|     |- index.ts
-|     |- db/
-|     |- shared/
-|     |- services/crawler/
-|     |- services/zalo/
-|     |- services/cron/
-|- docs/
-|  |- clinic/
-|  |- dev/
-|  |- agents/
-```
-
-## Architecture Snapshot
-
-- `backend/src/index.ts`: Express server entrypoint + scheduler startup.
-- `backend/src/services/crawler/`: Playwright crawler CLI actions.
-- `backend/src/services/zalo/webhook.ts`: Zalo webhook scaffold.
-- `backend/src/services/cron/scheduler.ts`: cron scaffold.
-- `backend/src/shared/config.ts`: centralized env access.
-- `backend/src/shared/logger.ts`: logging.
-- `backend/src/shared/runner.ts`: async job wrapper.
+| Path | Purpose |
+|---|---|
+| [AGENTS.md](AGENTS.md) | AI operating contract |
+| [Makefile](Makefile) | All `make` shortcuts |
+| [docker-compose.dev.yml](docker-compose.dev.yml) | Dev stack: Postgres + NocoDB |
+| [.env.example](.env.example) | All env var definitions |
+| [backend/package.json](backend/package.json) | npm scripts |
+| [backend/src/index.ts](backend/src/index.ts) | Express entrypoint + cron startup |
+| [backend/src/db/](backend/src/db/) | DB client, schema SQL, init script |
+| [backend/src/shared/schema.ts](backend/src/shared/schema.ts) | Single source of truth for all types |
+| [backend/src/shared/config.ts](backend/src/shared/config.ts) | Centralized env access |
+| [backend/src/shared/logger.ts](backend/src/shared/logger.ts) | Logging |
+| [backend/src/shared/runner.ts](backend/src/shared/runner.ts) | Async job wrapper |
+| [backend/src/services/crawler/](backend/src/services/crawler/) | Playwright crawler — [AGENTS.md](backend/src/services/crawler/AGENTS.md) |
+| [backend/src/services/zalo/](backend/src/services/zalo/) | Zalo webhook — [AGENTS.md](backend/src/services/zalo/AGENTS.md) |
+| [backend/src/services/cron/](backend/src/services/cron/) | Cron scheduler — [AGENTS.md](backend/src/services/cron/AGENTS.md) |
+| [docs/clinic/](docs/clinic/) | Clinic info, FAQs |
+| [docs/dev/](docs/dev/) | Dev workflows |
 
 ## Known Gaps (Current Phase)
 
@@ -161,15 +157,17 @@ Battle-test output files:
 
 ## AI Customization Files
 
-- Canonical AI contract: `AGENTS.md`
-- Workspace instructions: `.github/copilot-instructions.md`
-- Backend coding skill: `.github/skills/ts-backend-dev/SKILL.md`
-- Docs maintenance agent: `.github/agents/project-docs-maintainer.agent.md`
+| File | Purpose |
+|---|---|
+| [AGENTS.md](AGENTS.md) | Canonical AI operating contract |
+| [.github/copilot-instructions.md](.github/copilot-instructions.md) | Workspace-level AI instructions |
+| [.github/skills/ts-backend-dev/SKILL.md](.github/skills/ts-backend-dev/SKILL.md) | TypeScript backend coding skill |
+| [.github/agents/project-docs-maintainer.agent.md](.github/agents/project-docs-maintainer.agent.md) | Docs maintenance agent |
 
 ## Command Maintenance Rule
 
 When command behavior changes, update in this order:
 
-1. source files (`Makefile`, `docker-compose.dev.yml`, `backend/package.json`),
-2. this `README.md`,
-3. then `AGENTS.md` if assumptions changed.
+1. [Makefile](Makefile), [docker-compose.dev.yml](docker-compose.dev.yml), [backend/package.json](backend/package.json)
+2. [README.md](README.md)
+3. [AGENTS.md](AGENTS.md) only if behavior assumptions changed

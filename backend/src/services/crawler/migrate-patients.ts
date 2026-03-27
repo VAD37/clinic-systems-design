@@ -25,7 +25,8 @@ import { getBrowserContext, closeBrowser } from "./browser";
 import { getLoggedInPage } from "./auth";
 import { query, closePool } from "../../db/client";
 import { logger } from "../../shared/logger";
-import { collectBnCodes, scrapePatientProfile, sanitizeProfile, downloadImage, downloadAttachedFile } from "./patient-detail";
+import { collectPatientListRows, scrapePatientProfile, sanitizeProfile, downloadImage, downloadAttachedFile } from "./patient-detail";
+import type { PatientListRow } from "./patient-detail";
 import {
   ensureBucket,
   uploadFile,
@@ -61,8 +62,9 @@ async function upsertPatient(p: VietmisPatientInsert): Promise<void> {
     `INSERT INTO vietmis_patients
        (patient_code, full_name, age_birth_raw, gender_raw, gender,
         phone_raw, phone_normalized, address, job, notes,
-        image_url, image_minio_key, first_synced_at, last_synced_at, raw_data)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW(),NOW(),$13)
+        image_url, image_minio_key, created_date_raw, last_exam_date_raw,
+        first_synced_at, last_synced_at, raw_data)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NOW(),NOW(),$15)
      ON CONFLICT (patient_code) DO UPDATE SET
        full_name        = EXCLUDED.full_name,
        age_birth_raw    = EXCLUDED.age_birth_raw,
@@ -73,14 +75,16 @@ async function upsertPatient(p: VietmisPatientInsert): Promise<void> {
        address          = EXCLUDED.address,
        job              = EXCLUDED.job,
        notes            = EXCLUDED.notes,
-       image_url        = COALESCE(EXCLUDED.image_url, vietmis_patients.image_url),
-       image_minio_key  = COALESCE(EXCLUDED.image_minio_key, vietmis_patients.image_minio_key),
-       last_synced_at   = NOW(),
-       raw_data         = EXCLUDED.raw_data`,
+       image_url           = COALESCE(EXCLUDED.image_url, vietmis_patients.image_url),
+       image_minio_key     = COALESCE(EXCLUDED.image_minio_key, vietmis_patients.image_minio_key),
+       created_date_raw    = COALESCE(EXCLUDED.created_date_raw, vietmis_patients.created_date_raw),
+       last_exam_date_raw  = COALESCE(EXCLUDED.last_exam_date_raw, vietmis_patients.last_exam_date_raw),
+       last_synced_at      = NOW(),
+       raw_data            = EXCLUDED.raw_data`,
     [
       p.patient_code, p.full_name, p.age_birth_raw, p.gender_raw, p.gender,
       p.phone_raw, p.phone_normalized, p.address, p.job, p.notes,
-      p.image_url, p.image_minio_key, p.raw_data,
+      p.image_url, p.image_minio_key, p.created_date_raw, p.last_exam_date_raw, p.raw_data,
     ],
   );
 }
@@ -122,6 +126,8 @@ async function migrateOnePatient(
   context: BrowserContext,
   patientCode: string,
   cleanup: boolean,
+  createdDateRaw:  string | null = null,
+  lastExamDateRaw: string | null = null,
 ): Promise<MigrateResult> {
   const result: MigrateResult = {
     patientCode,
@@ -139,10 +145,9 @@ async function migrateOnePatient(
     // 2. Download + upload image
     let imageUrl:      string | null = null;
     let imageMiniKey:  string | null = null;
-    const cacheDir = path.join(CACHE_DIR, patientCode);
-    await fs.mkdir(cacheDir, { recursive: true });
 
     if (profile.imageUrl) {
+      await fs.mkdir(path.join(CACHE_DIR, "images"), { recursive: true });
       const localFile = await downloadImage(context, profile.imageUrl, patientCode, CACHE_DIR);
       if (localFile) {
         const localPath  = path.join(CACHE_DIR, "images", localFile);
@@ -170,11 +175,13 @@ async function migrateOnePatient(
       address:          (profile as any).address || null,
       job:              (profile as any).job || null,
       notes:            (profile as any).notes || null,
-      image_url:        imageUrl,
-      image_minio_key:  imageMiniKey,
-      first_synced_at:  new Date(),
-      last_synced_at:   new Date(),
-      raw_data:         profile,
+      image_url:          imageUrl,
+      image_minio_key:    imageMiniKey,
+      created_date_raw:   createdDateRaw,
+      last_exam_date_raw: lastExamDateRaw,
+      first_synced_at:    new Date(),
+      last_synced_at:     new Date(),
+      raw_data:           profile,
     };
 
     await upsertPatient(insert);
@@ -264,32 +271,35 @@ export async function crawlerMigratePatients(): Promise<void> {
   const context = await getBrowserContext();
   const page    = await getLoggedInPage(context);
 
-  // Collect BN codes
-  const codes = args.codes
+  // Collect patient list rows (with date fields) or parse from --codes arg
+  const rows: PatientListRow[] = args.codes
     ? args.codes.split(",").map((c) => c.trim()).filter(Boolean)
-    : await collectBnCodes(page, limit ?? undefined, fromPage, toPage);
+        .map((code) => ({ code, createdDateRaw: "", lastExamDateRaw: "" }))
+    : await collectPatientListRows(page, limit ?? undefined, fromPage, toPage);
 
-  if (codes.length === 0) {
+  if (rows.length === 0) {
     logger.warn(SVC, "No BN codes found — nothing to migrate.");
     await closeBrowser();
     await closePool();
     return;
   }
 
-  logger.info(SVC, `Migrating ${codes.length} patient(s) in batches of ${batchSize}...`);
+  logger.info(SVC, `Migrating ${rows.length} patient(s) in batches of ${batchSize}...`);
 
-  const batches = chunk(codes, batchSize);
+  const batches = chunk(rows, batchSize);
   const allResults: MigrateResult[] = [];
 
   for (let bi = 0; bi < batches.length; bi++) {
     const batch    = batches[bi];
     const batchNum = bi + 1;
-    logger.info(SVC, `Batch ${batchNum}/${batches.length}: ${batch.join(", ")}`);
+    logger.info(SVC, `Batch ${batchNum}/${batches.length}: ${batch.map((r) => r.code).join(", ")}`);
 
     // Each patient in the batch scrapes sequentially on the same page
     // (Playwright page is not thread-safe — we serialize within each batch)
-    for (const code of batch) {
-      const r = await migrateOnePatient(page, context, code, cleanup);
+    for (const row of batch) {
+      const { code, createdDateRaw, lastExamDateRaw } = row;
+      const r = await migrateOnePatient(page, context, code, cleanup,
+        createdDateRaw || null, lastExamDateRaw || null);
       allResults.push(r);
       logger.info(
         SVC,
@@ -307,7 +317,7 @@ export async function crawlerMigratePatients(): Promise<void> {
   const durationMs = Date.now() - start;
   logger.info(SVC, `\n${"─".repeat(50)}`);
   logger.info(SVC, `Done in ${(durationMs / 1000).toFixed(1)}s`);
-  logger.info(SVC, `Patients : ${passed} ok, ${failed} failed / ${codes.length} total`);
+  logger.info(SVC, `Patients : ${passed} ok, ${failed} failed / ${rows.length} total`);
   logger.info(SVC, `Images   : ${imgOk} uploaded`);
   logger.info(SVC, `Files    : ${filesOk} uploaded`);
   logger.info(SVC, "─".repeat(50));

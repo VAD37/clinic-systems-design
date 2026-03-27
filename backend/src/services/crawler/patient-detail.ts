@@ -38,6 +38,7 @@ import {
   getPageCount,
   goToPage,
   extractTableRows,
+  extractTableHeaders,
   clearDateRange,
 } from "./page-helpers";
 
@@ -255,6 +256,79 @@ export async function collectBnCodes(
 
   const result = limit ? Array.from(codes).slice(0, limit) : Array.from(codes);
   logger.info(SVC, `Total BN codes collected: ${result.length}`);
+  return result;
+}
+
+// ── Structured patient list row ────────────────────────────────────────────────
+
+export type PatientListRow = {
+  code:             string;  // BN260225002
+  createdDateRaw:   string;  // "25/02/2026" — Ngày tạo, "" if unknown
+  lastExamDateRaw:  string;  // "25/02/2026" — Ngày khám gần nhất, "" if none
+};
+
+/**
+ * Like collectBnCodes but returns full structured rows including date columns.
+ * Uses extractTableHeaders to find "Ngày tạo" (col 7) and "Ngày khám" (col 8)
+ * by label — gracefully falls back to empty strings if headers shift.
+ */
+export async function collectPatientListRows(
+  page: Page,
+  limit?: number,
+  fromPage?: number,
+  toPage?: number,
+): Promise<PatientListRow[]> {
+  const url = config.vietmis.baseUrl + LIST_PATH;
+  logger.info(SVC, `Loading patient list (structured): ${url}`);
+  await page.goto(url, { waitUntil: "networkidle" });
+  await clearDateRange(page);
+  await setMaxPageSize(page, SVC);
+
+  const totalPages = await getPageCount(page);
+  const from = Math.max(1, fromPage ?? 1);
+  const to   = Math.min(totalPages, toPage ?? totalPages);
+  logger.info(SVC, `Patient list: ${totalPages} total page(s), collecting pages ${from}–${to}`);
+
+  // Detect column indices from headers once (they don't change across pages)
+  const headers    = await extractTableHeaders(page);
+  const createdIdx = headers.findIndex((h: string) => h.includes("Ngày tạo"));
+  const examIdx    = headers.findIndex((h: string) => h.includes("Ngày khám"));
+  logger.info(SVC, `Column indices — "Ngày tạo": ${createdIdx}, "Ngày khám": ${examIdx}`);
+
+  const seen = new Map<string, PatientListRow>();
+
+  for (let p = from; p <= to; p++) {
+    if (limit && seen.size >= limit) {
+      logger.info(SVC, `Reached limit ${limit} at page ${p - 1}, stopping`);
+      break;
+    }
+
+    try {
+      if (p > 1) {
+        await goToPage(page, p);
+        await page.waitForTimeout(100);
+      }
+
+      const rows = await extractTableRows(page);
+      let newCount = 0;
+      for (const row of rows) {
+        const code = row.find((c) => /^BN\d+$/.test(c.trim()))?.trim() ?? "";
+        if (!code || seen.has(code)) continue;
+        seen.set(code, {
+          code,
+          createdDateRaw:  createdIdx >= 0 ? (row[createdIdx] ?? "").trim() : "",
+          lastExamDateRaw: examIdx    >= 0 ? (row[examIdx]    ?? "").trim() : "",
+        });
+        newCount++;
+      }
+      logger.info(SVC, `Page ${p}/${totalPages}: ${rows.length} rows, ${newCount} new codes (total: ${seen.size})`);
+    } catch (err) {
+      logger.warn(SVC, `Page ${p} error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const result = limit ? Array.from(seen.values()).slice(0, limit) : Array.from(seen.values());
+  logger.info(SVC, `Total patient list rows collected: ${result.length}`);
   return result;
 }
 

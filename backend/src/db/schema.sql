@@ -105,3 +105,9 @@ CREATE TABLE IF NOT EXISTS vietmis_patient_files (
   last_synced_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (patient_code, title, file_date_raw)
 );
+
+-- ── Schema migrations (idempotent ADD COLUMN) ─────────────────────────────────
+
+ALTER TABLE vietmis_patients
+  ADD COLUMN IF NOT EXISTS created_date_raw   TEXT,   -- "Ngày tạo" from patient list HTML
+  ADD COLUMN IF NOT EXISTS last_exam_date_raw TEXT;   -- "Ngày khám gần nhất" from patient list HTML

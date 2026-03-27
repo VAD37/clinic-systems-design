@@ -33,6 +33,7 @@ import { crawlerPrescriptionDetail, crawlerPrescriptionDetailDebug } from "./pre
 import { crawlerScrapePrescritions } from "./prescriptions";
 import { crawlerPatientDetail, crawlerPatientDetailDebug } from "./patient-detail";
 import { crawlerMigratePatients }    from "./migrate-patients";
+import { crawlerRefreshPatients }    from "./refresh-patients";
 
 // ── Action dispatch ───────────────────────────────────────────────────────────
 
@@ -50,6 +51,7 @@ const actions: Record<string, () => Promise<void>> = {
   "debug-inspect":          crawlerDebugInspect,
   "snapshot-page":          crawlerSnapshotPage,
   "migrate-patients":       crawlerMigratePatients,
+  "refresh-patients":       crawlerRefreshPatients,
 };
 
 // ── CLI entry (only runs when this file is executed directly) ─────────────────

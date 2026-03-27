@@ -102,6 +102,8 @@ export type CrawlerPatientProfile = {
   attachedFiles:   CrawlerFileAttachment[];
   exams:           CrawlerExamRow[];
   qualityIssues:   DataQualityIssue[];
+  createdDateRaw:   string;       // "Ngày tạo" from patient list e.g. "25/02/2026", "" if unknown
+  lastExamDateRaw:  string;       // "Ngày khám gần nhất" from patient list, "" if none
 };
 
 // ════════════════════════════════════════════════════════════════════════════════
@@ -154,10 +156,12 @@ export type VietmisPatient = {
   job:              string | null;
   notes:            string | null;   // Ghi chú (multi-line)
   image_url:        string | null;   // MinIO public URL
-  image_minio_key:  string | null;   // MinIO object key (for deletion/update)
-  first_synced_at:  Date;            // when this record was first created
-  last_synced_at:   Date;            // when this record was last updated
-  raw_data:         unknown;         // full CrawlerPatientProfile JSON
+  image_minio_key:    string | null;   // MinIO object key (for deletion/update)
+  created_date_raw:   string | null;   // "Ngày tạo" from patient list e.g. "25/02/2026"
+  last_exam_date_raw: string | null;   // "Ngày khám gần nhất" from patient list
+  first_synced_at:    Date;            // when this record was first created
+  last_synced_at:     Date;            // when this record was last updated
+  raw_data:           unknown;         // full CrawlerPatientProfile JSON
 };
 
 export type VietmisPatientInsert = Omit<VietmisPatient, "id">;

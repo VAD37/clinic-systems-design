@@ -1,0 +1,278 @@
+# Crawler Service — Agent Instructions
+
+Playwright-based scraper for `clinic.vietmis.vn` — a paid Vietnamese clinic SaaS.
+Runs as a standalone CLI process. Does **not** share runtime code with the backend service.
+
+**Up:** [AGENTS.md](../../../../AGENTS.md) · [README.md](../../../../README.md)
+**Siblings:** [zalo/AGENTS.md](../zalo/AGENTS.md) · [cron/AGENTS.md](../cron/AGENTS.md)
+**Shared contracts:** [shared/schema.ts](../../../shared/schema.ts) · [shared/config.ts](../../../shared/config.ts) · [shared/logger.ts](../../../shared/logger.ts) · [shared/runner.ts](../../../shared/runner.ts)
+
+---
+
+## File map
+
+### Core infrastructure
+
+| File | Purpose |
+|---|---|
+| [index.ts](index.ts) | CLI entry point — parses `--action=`, dispatches to action modules |
+| [browser.ts](browser.ts) | Playwright `Browser` + `BrowserContext` singleton (headless or headed) |
+| [auth.ts](auth.ts) | Session restore from cookie file → fallback login → cookie persistence |
+
+### Reusable utilities (no Playwright dependency)
+
+| File | Purpose |
+|---|---|
+| [parse-utils.ts](parse-utils.ts) | **Pure functions:** date parsing, phone normalization, gender/age, string sanitization |
+| [page-helpers.ts](page-helpers.ts) | ASP.NET `ucDMDataManager2` controls: pagination, page-size dropdown, date filter |
+| [intercept.ts](intercept.ts) | XHR/fetch response capture — waits for a URL pattern during a trigger action |
+| [xlsx-writer.ts](xlsx-writer.ts) | Writes `exports/{name}.xlsx` with a Data sheet + Metadata sheet |
+| [minio-client.ts](minio-client.ts) | MinIO S3-compatible upload singleton — upload files, buffers, check existence |
+
+### Data scrapers
+
+| File | Purpose |
+|---|---|
+| [patient-detail.ts](patient-detail.ts) | Scrape `/patient/{BN...}` — profile header, exam history, image download, attachments |
+| [prescriptions.ts](prescriptions.ts) | Scrape Đơn thuốc list pages → Excel export |
+| [prescription-detail.ts](prescription-detail.ts) | Scrape `/presc/{DT...}` — line items, drugs, diagnosis |
+| [activities.ts](activities.ts) | Snapshot dashboard activity feed (new-patient detection) |
+
+### Migration pipeline
+
+| File | Purpose |
+|---|---|
+| [migrate-patients.ts](migrate-patients.ts) | Full pipeline: scrape → MinIO upload → Postgres upsert (parallel batches) |
+| [refresh-patients.ts](refresh-patients.ts) | Incremental sync: detect new patients + re-check recent N days |
+
+### Discovery tools (run once, not in production)
+
+| File | Purpose |
+|---|---|
+| [scout.ts](scout.ts) | Explore site nav structure and link map |
+| [probe.ts](probe.ts) | Deep endpoint discovery — form targets, POST actions |
+| [xhr-map.ts](xhr-map.ts) | Automated XHR/API endpoint discovery via network interception |
+
+### Debug tools
+
+| File | Purpose |
+|---|---|
+| [debug.ts](debug.ts) | Headed browser with live XHR log — for human-assisted exploration |
+| [debug-inspect.ts](debug-inspect.ts) | Save screenshot + full HTML + network JSON for any page path |
+
+### Integration tests
+
+| File | Purpose |
+|---|---|
+| [integration/patient-detail.expected.ts](integration/patient-detail.expected.ts) | Typed expected values for patient scraper assertions |
+| [integration/prescription-detail.expected.ts](integration/prescription-detail.expected.ts) | Typed expected values for prescription scraper assertions |
+| [integration/pagination.expected.ts](integration/pagination.expected.ts) | Expected pagination row counts |
+| [integration/run-patient-test.ts](integration/run-patient-test.ts) | Login + scrape + assert patient fields |
+| [integration/run-prescription-test.ts](integration/run-prescription-test.ts) | Login + scrape + assert prescription fields |
+| [integration/run-pagination-test.ts](integration/run-pagination-test.ts) | Paginate list + count rows |
+| [integration/run-paginate-40-test.ts](integration/run-paginate-40-test.ts) | Collect 40 patient codes from list |
+| [integration/run-migration-test.ts](integration/run-migration-test.ts) | Migrate 40 patients → MinIO + Postgres (end-to-end) |
+| [integration/run-infra-test.ts](integration/run-infra-test.ts) | Assert DB + MinIO are reachable |
+| [integration/run-sort-test.ts](integration/run-sort-test.ts) | Assert patient list sortable by create date |
+| [integration/BN260225002.html](integration/BN260225002.html) | Saved HTML fixture — patient detail page |
+| [integration/DT260225004.html](integration/DT260225004.html) | Saved HTML fixture — prescription detail page |
+
+---
+
+## File details
+
+### [index.ts](index.ts) — CLI dispatch
+
+Entry point only. Parses `--action=` flag, looks up function in the action map, calls it. No business logic here.
+
+| Action flag | Module |
+|---|---|
+| `debug` | [debug.ts](debug.ts) |
+| `snapshot-activities` | [activities.ts](activities.ts) |
+| `scout` / `probe` / `xhr-map` | [scout.ts](scout.ts) / [probe.ts](probe.ts) / [xhr-map.ts](xhr-map.ts) |
+| `scrape-patient-details` / `debug-patient-details` | [patient-detail.ts](patient-detail.ts) |
+| `scrape-prescriptions` | [prescriptions.ts](prescriptions.ts) |
+| `scrape-presc-details` / `debug-presc-details` | [prescription-detail.ts](prescription-detail.ts) |
+| `debug-inspect` / `snapshot-page` | [debug-inspect.ts](debug-inspect.ts) |
+| `migrate-patients` | [migrate-patients.ts](migrate-patients.ts) |
+| `refresh-patients` | [refresh-patients.ts](refresh-patients.ts) |
+
+### [browser.ts](browser.ts) — Browser singleton
+
+`getBrowserContext()` creates one `Browser` + `BrowserContext` per process. All scrapers use this.
+Configured for RPi5 (`--no-sandbox`). Always call `closeBrowser()` at the end of every action.
+
+### [auth.ts](auth.ts) — Session management
+
+1. Reads cookies from `backend/.vietmis-session.json` (path from [shared/config.ts](../../../shared/config.ts))
+2. If session is invalid (no `#mmenu_profile_link`) → fills login form → saves fresh cookies
+3. Returns a logged-in `Page` ready for navigation
+
+### [parse-utils.ts](parse-utils.ts) — Pure parsing helpers
+
+Stateless. No imports except built-ins. **Every function must have a unit test.**
+
+| Function | Input | Output |
+|---|---|---|
+| `parseViDateToUnix(raw)` | `"DD/MM/YYYY HH:mm"` | unix seconds or `null` |
+| `normalizePhone(raw)` | `"0900000000"` | `"+84900000000"` or `null` |
+| `parseGenderAge(raw)` | `"(Nam - 45)"` | `{ genderRaw, age }` |
+| `parseGender(raw)` | `"Nam"` / `"Nữ"` | `"male"` / `"female"` / `null` |
+| `parseUint(raw)` | `"42"` | `42` or `null` |
+| `sanitizeName(raw)` | raw string | stripped of null bytes + control chars, max 200 chars |
+| `sanitizeText(raw)` | raw string | like above but preserves newlines, max 2000 chars |
+
+### [page-helpers.ts](page-helpers.ts) — WebForms pagination
+
+All list pages share the `ucDMDataManager2` ASP.NET control.
+
+| Function | Purpose |
+|---|---|
+| `setMaxPageSize(page)` | Sets page-size dropdown to max (200) |
+| `getPageCount(page)` | Reads total page count from pager UI |
+| `goToPage(page, n)` | Navigates to page N |
+| `extractTableRows(page)` | Returns all `<tr>` cell text arrays |
+| `extractTableHeaders(page)` | Returns column header names |
+| `clearDateRange(page)` | Clears date-from/date-to filter |
+
+### [minio-client.ts](minio-client.ts) — Object storage
+
+Singleton MinIO client. Config from [shared/config.ts](../../../shared/config.ts).
+
+Object key conventions:
+- Patient profile image: `patients/{BN...}/profile.jpg`
+- Patient attached files: `patients/{BN...}/files/{02d}-{safeTitle}.{ext}`
+
+### [patient-detail.ts](patient-detail.ts) — Patient scraper
+
+Exported functions (used by CLI action and by [migrate-patients.ts](migrate-patients.ts)):
+
+| Export | Returns | Notes |
+|---|---|---|
+| `collectPatientListRows(page, opts)` | `PatientListRow[]` | All BN codes from list pages |
+| `collectBnCodes(page, opts)` | `string[]` | Code-only shorthand |
+| `scrapePatientProfile(page, bnCode)` | `PatientProfile` | Full profile: header + exams + image URL + file list |
+| `sanitizeProfile(profile)` | `PatientProfile` | Applies [parse-utils.ts](parse-utils.ts) to all text fields |
+| `downloadImage(page, profile)` | `void` | Downloads to `exports/images/{BN...}.jpg` |
+| `downloadAttachedFile(page, file, destDir)` | `void` | Downloads one attachment |
+
+`PatientProfile` and `PatientListRow` are internal crawler types — defined locally, not in [shared/schema.ts](../../../shared/schema.ts).
+The DB insert type `VietmisPatientInsert` lives in [shared/schema.ts](../../../shared/schema.ts).
+
+### [migrate-patients.ts](migrate-patients.ts) — Migration pipeline
+
+Per patient:
+1. Collect BN codes via [patient-detail.ts](patient-detail.ts) `collectPatientListRows()`
+2. Split into `--batch-size` chunks (default 5), run `Promise.allSettled` per chunk
+3. Scrape → sanitize → upload image+files to MinIO → upsert `vietmis_patients` + `vietmis_patient_files` via [db/client.ts](../../../db/client.ts)
+4. One failure never aborts the batch
+
+### [refresh-patients.ts](refresh-patients.ts) — Incremental sync
+
+1. Queries `MAX(patient_code)` from Postgres
+2. Opens patient list sorted by create date descending
+3. Stops early when all rows predate DB max and the refresh window
+4. New patients → full scrape + upload; recent patients → scrape + upsert only (skips re-upload if already in MinIO)
+
+---
+
+## Data flow
+
+```
+vietmis.vn
+  │
+  ├─ browser.ts          getBrowserContext()
+  ├─ auth.ts             getLoggedInPage()
+  ├─ page-helpers.ts     pagination / page-size
+  │
+  ├─ patient-detail.ts   scrapePatientProfile() → PatientProfile  [internal type]
+  │    └─ parse-utils.ts sanitizeProfile()
+  │
+  ├─ migrate-patients.ts toDbInsert() → VietmisPatientInsert  [shared/schema.ts]
+  │    ├─ minio-client.ts   uploadFile() / uploadBuffer()
+  │    └─ db/client.ts      upsertPatient() → Postgres
+  │
+  └─ xlsx-writer.ts      writeXlsx() → exports/*.xlsx  (testing/validation only)
+```
+
+---
+
+## Testing
+
+### Level 1 — Unit tests (vitest, no infra)
+
+Targets: [parse-utils.ts](parse-utils.ts) and any `toDbInsert()` transform function.
+
+Setup: `npm install -D vitest` + add `"test": "vitest run"` to [package.json](../../../../backend/package.json).
+Test files: `__tests__/{module}.test.ts` next to the source file.
+
+Rule: write the test **before** writing or changing the function.
+
+```typescript
+import { describe, it, expect } from "vitest";
+import { normalizePhone } from "../parse-utils";
+
+describe("normalizePhone", () => {
+  it("converts 0x format to E.164", () => {
+    expect(normalizePhone("0900000000")).toBe("+84900000000");
+  });
+  it("returns null for invalid input", () => {
+    expect(normalizePhone("123")).toBeNull();
+  });
+});
+```
+
+### Level 2 — Integration tests (requires live infra)
+
+Files: `integration/run-*.ts` + `integration/*.expected.ts`
+
+- `.expected.ts` files use `Partial<T>` typed against [shared/schema.ts](../../../shared/schema.ts) — compile error if a field is renamed
+- Test runner prints `PASS ✓` / `FAIL ✗` per field; exits 1 on any failure
+
+```bash
+cd backend
+npm run test:infra                  # DB + MinIO reachable
+npm run test:crawler:pagination     # pagination counts
+npm run migrate:test:40             # 40 patients end-to-end
+```
+
+### Test coverage matrix
+
+| Target | Level | Test file |
+|---|---|---|
+| `parseViDateToUnix` | Unit | `__tests__/parse-utils.test.ts` _(create)_ |
+| `normalizePhone` | Unit | `__tests__/parse-utils.test.ts` _(create)_ |
+| `sanitizeName` / `sanitizeText` | Unit | `__tests__/parse-utils.test.ts` _(create)_ |
+| `toDbInsert()` transforms | Unit | `__tests__/migrate-patients.test.ts` _(create)_ |
+| `scrapePatientProfile()` | Integration | [integration/run-patient-test.ts](integration/run-patient-test.ts) |
+| `upsertPatient()` + MinIO | Integration | [integration/run-migration-test.ts](integration/run-migration-test.ts) |
+| Pagination + list collect | Integration | [integration/run-pagination-test.ts](integration/run-pagination-test.ts) |
+| DB + MinIO reachable | Integration | [integration/run-infra-test.ts](integration/run-infra-test.ts) |
+
+---
+
+## CLI reference
+
+```bash
+# From backend/
+npm run crawler -- --action=debug
+npm run crawler -- --action=scrape-patient-details [--codes=BN990000005] [--limit=N]
+npm run crawler -- --action=debug-patient-details --codes=BN990000005
+npm run crawler -- --action=scrape-presc-details --codes=DT260323001
+npm run crawler -- --action=scrape-prescriptions [--limit=N]
+npm run crawler -- --action=migrate-patients [--limit=N] [--batch-size=N] [--cleanup]
+npm run crawler -- --action=refresh-patients [--days=N] [--dry-run]
+npm run crawler -- --action=debug-inspect [--path=/_a1_...]
+```
+
+---
+
+## Adding a new scraper — checklist
+
+1. Define crawler type in [shared/schema.ts](../../../shared/schema.ts) with `Crawler` prefix
+2. Define DB insert type in [shared/schema.ts](../../../shared/schema.ts)
+3. Write unit tests for any pure transform functions
+4. Write scraper in new `{name}.ts` file
+5. Add [integration/run-{name}-test.ts](integration/) + [integration/{name}.expected.ts](integration/)
+6. Register action in [index.ts](index.ts)
+7. Add `npm run` script to [package.json](../../../../backend/package.json) and `make` target to [Makefile](../../../../Makefile)
