@@ -9,9 +9,15 @@
  * fileCount            → attachedFiles.length
  * firstFileDownloadPath → attachedFiles[0]?.downloadPath  (token is file-ID-based, not session)
  *
+ * ── Test scratch space ────────────────────────────────────────────────────────
+ * BN260225002 is the designated test patient for ALL integration and DB unit tests.
+ * It is safe to insert, overwrite, update, and delete this patient's data at any time.
+ * Do NOT use real patient codes (BN990000005, etc.) as primary test targets — use
+ * BN260225002 first, then verify against real patients only for smoke-test confirmation.
+ *
  * CLI:
- *   npx ts-node src/services/crawler/integration/run-patient-test.ts --id=BN260225002
- *   npx ts-node src/services/crawler/integration/run-patient-test.ts
+ *   npx tsx --env-file=../.env src/services/crawler/integration/run-patient-test.ts --id=BN260225002
+ *   npx tsx --env-file=../.env src/services/crawler/integration/run-patient-test.ts
  */
 
 import type { PatientProfile } from "../patient-detail";

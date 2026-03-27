@@ -35,7 +35,7 @@ function assertCheck(label: string, pass: boolean, detail = ""): boolean {
 
 function extractCodesByPrefix(rows: string[][], prefix: "BN" | "DT"): string[] {
   const seen = new Set<string>();
-  const regex = new RegExp(`^${prefix}[0-9]{9}$`);
+  const regex = new RegExp(`^${prefix}[0-9]{9,}$`);  // 9+ digits: YYMMDD(6) + seq(3+, grows past 999)
 
   for (const row of rows) {
     for (const cell of row) {

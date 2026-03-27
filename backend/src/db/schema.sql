@@ -27,23 +27,29 @@ ON CONFLICT (key) DO NOTHING;
 -- Images stored in MinIO; image_url is the public URL.
 
 CREATE TABLE IF NOT EXISTS vietmis_patients (
-  id               BIGSERIAL    PRIMARY KEY,
-  patient_code     TEXT         NOT NULL UNIQUE,       -- BN260225002
-  full_name        TEXT         NOT NULL DEFAULT '',
-  age_birth_raw    TEXT,                               -- "1996 (30T)" original string
-  gender_raw       TEXT,                               -- "Nam" | "Nữ"
-  gender           TEXT         CHECK (gender IN ('male', 'female')),
-  phone_raw        TEXT,                               -- original scraped phone
-  phone_normalized TEXT,                               -- E.164 "+84900000000"
-  address          TEXT,
-  job              TEXT,
-  notes            TEXT,                               -- Ghi chú (multi-line)
-  image_url        TEXT,                               -- MinIO public URL
-  image_minio_key  TEXT,                               -- MinIO object key
-  first_synced_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
-  last_synced_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
-  raw_data         JSONB                               -- full CrawlerPatientProfile
+  id                 BIGSERIAL    PRIMARY KEY,
+  patient_code       TEXT         NOT NULL UNIQUE,       -- BN260225002
+  full_name          TEXT         NOT NULL DEFAULT '',
+  age_birth_raw      TEXT,                               -- "1996 (30T)" original string
+  gender_raw         TEXT,                               -- "Nam" | "Nữ"
+  gender             TEXT         CHECK (gender IN ('male', 'female')),
+  phone_raw          TEXT,                               -- original scraped phone
+  phone_normalized   TEXT,                               -- E.164 "+84900000000"
+  address            TEXT,
+  job                TEXT,
+  notes              TEXT,                               -- Ghi chú (multi-line)
+  image_url          TEXT,                               -- MinIO public URL
+  image_minio_key    TEXT,                               -- MinIO object key
+  created_date_raw   TEXT,                               -- "Ngày tạo" from patient list e.g. "25/02/2026"
+  last_exam_date_raw TEXT,                               -- "Ngày khám gần nhất" from patient list
+  first_synced_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  last_synced_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  raw_data           JSONB                               -- full CrawlerPatientProfile
 );
+
+-- Add date columns to existing tables (safe if already present)
+ALTER TABLE vietmis_patients ADD COLUMN IF NOT EXISTS created_date_raw   TEXT;
+ALTER TABLE vietmis_patients ADD COLUMN IF NOT EXISTS last_exam_date_raw TEXT;
 
 -- ── 3. Vietmis Prescriptions ─────────────────────────────────────────────────
 -- One row per prescription (DT...) from the list page + detail page merge.

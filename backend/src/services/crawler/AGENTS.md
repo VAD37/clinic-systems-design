@@ -9,6 +9,46 @@ Runs as a standalone CLI process. Does **not** share runtime code with the backe
 
 ---
 
+## ID format — BN / DT codes
+
+Patient codes (`BN...`) and prescription codes (`DT...`) share the same structure:
+
+```
+BN + YYMMDD(6 digits) + sequential(3+ digits)
+DT + YYMMDD(6 digits) + sequential(3+ digits)
+```
+
+Examples: `BN260225002`, `DT260225004`
+
+The sequential suffix is **currently 3 digits** (001–999 per day), giving **9 digits total** after the prefix. It will grow to 4 digits (1000+) or more when a single day exceeds 999 registrations.
+
+**Regex rule:** always use `\d{9,}` or `\d+` — never hardcode `\d{9}`.
+
+```typescript
+// Correct — flexible
+/^BN\d{9,}$/   // 9 or more digits after BN
+/^DT\d{9,}$/
+
+// Wrong — breaks when sequential part exceeds 999
+/^BN\d{9}$/    // ← do not use
+```
+
+---
+
+## Test scratch space — BN260225002 / DT260225004
+
+**`BN260225002` is the designated test patient for all integration and DB unit tests.**
+**`DT260225004` is the designated test prescription (linked to `BN260225002`).**
+
+- Safe to insert, overwrite, update, and delete at any time
+- Use `BN260225002` / `DT260225004` as default targets before running on live data
+- Data on the site: test name `"Test tên ()!@"`, 1 exam, 4 attached files, no real PII
+- DB tests that use these codes clean up after themselves (DELETE at end of each test run)
+- Prescription 40-bulk tests do NOT clean up — rows stay for inspection in NocoDB
+- Never use real patient/prescription codes as primary test targets — smoke-test only
+
+---
+
 ## File map
 
 ### Core infrastructure
@@ -44,6 +84,7 @@ Runs as a standalone CLI process. Does **not** share runtime code with the backe
 |---|---|
 | [migrate-patients.ts](migrate-patients.ts) | Full pipeline: scrape → MinIO upload → Postgres upsert (parallel batches) |
 | [refresh-patients.ts](refresh-patients.ts) | Incremental sync: detect new patients + re-check recent N days |
+| [migrate-prescriptions.ts](migrate-prescriptions.ts) | Prescription pipeline: list + detail scrape → upsert `vietmis_prescriptions` + `vietmis_prescription_medicines` |
 
 ### Discovery tools (run once, not in production)
 
@@ -68,12 +109,15 @@ Runs as a standalone CLI process. Does **not** share runtime code with the backe
 | [integration/prescription-detail.expected.ts](integration/prescription-detail.expected.ts) | Typed expected values for prescription scraper assertions |
 | [integration/pagination.expected.ts](integration/pagination.expected.ts) | Expected pagination row counts |
 | [integration/run-patient-test.ts](integration/run-patient-test.ts) | Login + scrape + assert patient fields |
-| [integration/run-prescription-test.ts](integration/run-prescription-test.ts) | Login + scrape + assert prescription fields |
+| [integration/run-prescription-test.ts](integration/run-prescription-test.ts) | Scrape + assert DT260225004 fields; write to DB + verify + cleanup |
+| [integration/run-prescription-40-test.ts](integration/run-prescription-40-test.ts) | Migrate 40 prescriptions list+detail → DB; assert counts (no cleanup) |
 | [integration/run-pagination-test.ts](integration/run-pagination-test.ts) | Paginate list + count rows |
-| [integration/run-paginate-40-test.ts](integration/run-paginate-40-test.ts) | Collect 40 patient codes from list |
+| [integration/run-paginate-40-test.ts](integration/run-paginate-40-test.ts) | Smoke test: 40 items across 2 pages without changing page size |
 | [integration/run-migration-test.ts](integration/run-migration-test.ts) | Migrate 40 patients → MinIO + Postgres (end-to-end) |
 | [integration/run-infra-test.ts](integration/run-infra-test.ts) | Assert DB + MinIO are reachable |
-| [integration/run-sort-test.ts](integration/run-sort-test.ts) | Assert patient list sortable by create date |
+| [integration/run-sort-test.ts](integration/run-sort-test.ts) | Assert patient list sortable by create date, logs date columns |
+| [integration/run-fields-log-test.ts](integration/run-fields-log-test.ts) | Log `createdDateRaw` + `lastExamDateRaw` for BN260225002, no DB |
+| [integration/run-db-refresh-test.ts](integration/run-db-refresh-test.ts) | DB upsert test: insert → update → COALESCE null-keep → cleanup BN260225002 |
 | [integration/BN260225002.html](integration/BN260225002.html) | Saved HTML fixture — patient detail page |
 | [integration/DT260225004.html](integration/DT260225004.html) | Saved HTML fixture — prescription detail page |
 
@@ -96,6 +140,7 @@ Entry point only. Parses `--action=` flag, looks up function in the action map, 
 | `debug-inspect` / `snapshot-page` | [debug-inspect.ts](debug-inspect.ts) |
 | `migrate-patients` | [migrate-patients.ts](migrate-patients.ts) |
 | `refresh-patients` | [refresh-patients.ts](refresh-patients.ts) |
+| `migrate-prescriptions` | [migrate-prescriptions.ts](migrate-prescriptions.ts) |
 
 ### [browser.ts](browser.ts) — Browser singleton
 
@@ -174,6 +219,19 @@ Per patient:
 3. Stops early when all rows predate DB max and the refresh window
 4. New patients → full scrape + upload; recent patients → scrape + upsert only (skips re-upload if already in MinIO)
 
+### [migrate-prescriptions.ts](migrate-prescriptions.ts) — Prescription pipeline
+
+Per prescription:
+1. `collectPrescListRows(page, limit)` — page-by-page with early stop; validates patient code in TypeScript (`/^BN\d{9,}$/`); skips rows with missing or ambiguous patient codes
+2. `scrapePrescDetailTyped(page, dtCode)` — scrapes `/presc/{DT...}` for reason, diagnosis, medicines
+3. `upsertPrescription(listRow, detail)` — merges both sources into `vietmis_prescriptions`
+   - `diagnosis`: detail page is authoritative; falls back to list page value
+   - `patient_code`, dates, doctor: from list page
+   - `reason_for_visit`: detail page only
+4. `upsertPrescriptionMedicines(code, medicines)` — delete + re-insert to `vietmis_prescription_medicines` (sort_order 0-based)
+
+**Architecture rule:** `page.evaluate()` browser code only extracts raw data — no validation, no filtering. All format checks and business logic run in TypeScript after extraction.
+
 ---
 
 ## Data flow
@@ -231,23 +289,33 @@ Files: `integration/run-*.ts` + `integration/*.expected.ts`
 
 ```bash
 cd backend
-npm run test:infra                  # DB + MinIO reachable
-npm run test:crawler:pagination     # pagination counts
-npm run migrate:test:40             # 40 patients end-to-end
+npm run test:infra                      # DB + MinIO reachable
+npm run test:crawler:fields             # log createdDateRaw + lastExamDateRaw for BN260225002 (no DB)
+npm run test:crawler:sort               # patient list sort by Ngày tạo
+npm run test:crawler:pagination         # pagination counts
+npm run test:db:refresh                 # DB upsert COALESCE behavior for BN260225002
+npm run migrate:test:40                 # 40 patients end-to-end
+npm run test:crawler:prescription       # scrape + DB write for DT260225004 (cleans up)
+npm run test:crawler:prescriptions:40   # 40 prescriptions → DB (keeps rows)
 ```
 
 ### Test coverage matrix
 
-| Target | Level | Test file |
-|---|---|---|
-| `parseViDateToUnix` | Unit | `__tests__/parse-utils.test.ts` _(create)_ |
-| `normalizePhone` | Unit | `__tests__/parse-utils.test.ts` _(create)_ |
-| `sanitizeName` / `sanitizeText` | Unit | `__tests__/parse-utils.test.ts` _(create)_ |
-| `toDbInsert()` transforms | Unit | `__tests__/migrate-patients.test.ts` _(create)_ |
-| `scrapePatientProfile()` | Integration | [integration/run-patient-test.ts](integration/run-patient-test.ts) |
-| `upsertPatient()` + MinIO | Integration | [integration/run-migration-test.ts](integration/run-migration-test.ts) |
-| Pagination + list collect | Integration | [integration/run-pagination-test.ts](integration/run-pagination-test.ts) |
-| DB + MinIO reachable | Integration | [integration/run-infra-test.ts](integration/run-infra-test.ts) |
+| Target | Level | Test file | Default patient |
+|---|---|---|---|
+| `parseViDateToUnix` | Unit | `__tests__/parse-utils.test.ts` _(create)_ | n/a |
+| `normalizePhone` | Unit | `__tests__/parse-utils.test.ts` _(create)_ | n/a |
+| `sanitizeName` / `sanitizeText` | Unit | `__tests__/parse-utils.test.ts` _(create)_ | n/a |
+| `toDbInsert()` transforms | Unit | `__tests__/migrate-patients.test.ts` _(create)_ | n/a |
+| `createdDateRaw` + `lastExamDateRaw` from list | Integration (log only) | [integration/run-fields-log-test.ts](integration/run-fields-log-test.ts) | BN260225002 |
+| List sort by `Ngày tạo` | Integration (log only) | [integration/run-sort-test.ts](integration/run-sort-test.ts) | first 3 rows |
+| `upsertPatient()` COALESCE behavior | Integration (DB) | [integration/run-db-refresh-test.ts](integration/run-db-refresh-test.ts) | BN260225002 |
+| `scrapePatientProfile()` | Integration (browser) | [integration/run-patient-test.ts](integration/run-patient-test.ts) | BN260225002 |
+| Full migrate pipeline | Integration (DB + MinIO) | [integration/run-migration-test.ts](integration/run-migration-test.ts) | BN260225002 |
+| Pagination + list collect | Integration (browser) | [integration/run-pagination-test.ts](integration/run-pagination-test.ts) | first N rows |
+| DB + MinIO reachable | Integration (infra) | [integration/run-infra-test.ts](integration/run-infra-test.ts) | n/a |
+| `scrapePrescDetailTyped()` + `upsertPrescription()` | Integration (DB) | [integration/run-prescription-test.ts](integration/run-prescription-test.ts) | DT260225004 |
+| Prescription bulk migrate (list+detail→DB) | Integration (DB) | [integration/run-prescription-40-test.ts](integration/run-prescription-40-test.ts) | first 40 DT codes |
 
 ---
 
@@ -262,6 +330,7 @@ npm run crawler -- --action=scrape-presc-details --codes=DT260323001
 npm run crawler -- --action=scrape-prescriptions [--limit=N]
 npm run crawler -- --action=migrate-patients [--limit=N] [--batch-size=N] [--cleanup]
 npm run crawler -- --action=refresh-patients [--days=N] [--dry-run]
+npm run crawler -- --action=migrate-prescriptions [--limit=N]
 npm run crawler -- --action=debug-inspect [--path=/_a1_...]
 ```
 

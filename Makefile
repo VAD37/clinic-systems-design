@@ -92,6 +92,18 @@ crawl-test-paginate-40:
 test-infra:
 	$(BACKEND) npm run test:infra
 
+# Unit test: scrape DT260225004 + write to DB + verify (uses test prescription)
+test-prescription:
+	$(BACKEND) npm run test:crawler:prescription
+
+# Migration test: 40 prescriptions scraped from list → DB (keeps rows for inspection)
+test-prescriptions-40:
+	$(BACKEND) npm run test:crawler:prescriptions:40
+
+# Full prescription migration to DB (all prescriptions)
+migrate-prescriptions:
+	$(BACKEND) npm run migrate:prescriptions
+
 # Migration test: 40 patients in 2 batches, no cache cleanup (keeps files for inspection)
 migrate-test-40:
 	$(BACKEND) npm run migrate:test:40
@@ -164,7 +176,7 @@ clean:
 .PHONY: setup dev down logs db-init noco-bootstrap noco-sync scout crawl-debug crawl-activities xhr-map \
         crawl-patients-300 crawl-prescriptions-500 crawl-battle-test \
 	crawl-snapshot-patients crawl-snapshot-prescriptions crawl-test-pagination crawl-test-paginate-40 \
-        test-infra migrate-test-40 migrate-patients \
+        test-infra test-prescription test-prescriptions-40 migrate-prescriptions migrate-test-40 migrate-patients \
         export-excel export-excel-recent scrape-patients scrape-invoice-details scrape-presc-details \
         scrape-prescriptions scrape-examlist fresh-crawl fresh-crawl-days \
         clean

@@ -32,8 +32,9 @@ import { crawlerXhrMap }             from "./xhr-map";
 import { crawlerPrescriptionDetail, crawlerPrescriptionDetailDebug } from "./prescription-detail";
 import { crawlerScrapePrescritions } from "./prescriptions";
 import { crawlerPatientDetail, crawlerPatientDetailDebug } from "./patient-detail";
-import { crawlerMigratePatients }    from "./migrate-patients";
-import { crawlerRefreshPatients }    from "./refresh-patients";
+import { crawlerMigratePatients }      from "./migrate-patients";
+import { crawlerMigratePrescriptions } from "./migrate-prescriptions";
+import { crawlerRefreshPatients }      from "./refresh-patients";
 
 // ── Action dispatch ───────────────────────────────────────────────────────────
 
@@ -51,6 +52,7 @@ const actions: Record<string, () => Promise<void>> = {
   "debug-inspect":          crawlerDebugInspect,
   "snapshot-page":          crawlerSnapshotPage,
   "migrate-patients":       crawlerMigratePatients,
+  "migrate-prescriptions":  crawlerMigratePrescriptions,
   "refresh-patients":       crawlerRefreshPatients,
 };
 

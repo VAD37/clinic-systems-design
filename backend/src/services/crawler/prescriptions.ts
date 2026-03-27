@@ -6,6 +6,13 @@
  * Bệnh nhân cell HTML (confirmed from live data):
  *   <b>Test tên ()!@</b> &nbsp; − Mã: BN260225002<br>(Nam - 103)
  *
+ * Patient code format: BN + YYMMDD(6 digits) + sequential ID(3+ digits).
+ *   BN260225002 = BN + 26(year) + 02(month) + 25(day) + 002(ID)
+ *   Total: BN\d{9,} — 9+ digits. May grow when sequential ID exceeds 999.
+ *
+ * page.evaluate() only EXTRACTS raw data — no validation or filtering.
+ * Validation (format check, ambiguity detection) happens in TypeScript callers.
+ *
  * The raw text extractor loses the structure. This file uses Playwright's
  * page.evaluate() to parse the Bệnh nhân cell as HTML, extracting:
  *   name, patientCode, genderRaw, ageRaw
@@ -42,8 +49,10 @@ const OUTPUT_HEADERS = [
  * Runs inside the browser via page.evaluate so no Playwright imports are needed.
  * The Bệnh nhân cell is parsed as HTML to extract name / code / gender / age.
  */
-async function extractPrescriptionListRows(page: Page): Promise<CrawlerPrescriptionListRow[]> {
-  return page.evaluate(new Function(`
+export async function extractPrescriptionListRows(page: Page): Promise<CrawlerPrescriptionListRow[]> {
+  // String.raw prevents template escape processing (\n, \s, \d, \u2013 etc.
+  // stay as literal two-char sequences, so new Function() gets valid JS source.
+  return page.evaluate(new Function(String.raw`
     var rows = [];
     var trs = document.querySelectorAll("table tbody tr[data-v]");
     for (var i = 0; i < trs.length; i++) {
@@ -83,7 +92,9 @@ async function extractPrescriptionListRows(page: Page): Promise<CrawlerPrescript
         // 2. Full cell text (innerText flattens <br> to newlines)
         var cellText = (bCell.innerText || bCell.textContent || "");
 
-        // 3. Patient code: "Mã: BN260225002"
+        // 3. Patient code — extracted via the structured "Mã:" label in the HTML.
+        // Format: <b>Name</b> &nbsp; − Mã: BN260225002<br>
+        // The "Mã:" anchor is never part of a patient name, so this is safe.
         var codeMatch = cellText.match(/Mã:\s*(BN\d+)/);
         if (codeMatch) patientCode = codeMatch[1];
 

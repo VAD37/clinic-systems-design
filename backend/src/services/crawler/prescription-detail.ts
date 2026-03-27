@@ -27,7 +27,7 @@ import { getLoggedInPage } from "./auth";
 import { config } from "../../shared/config";
 import { logger } from "../../shared/logger";
 import { writeXlsx } from "./xlsx-writer";
-import { scrapeAllPages } from "./page-helpers";
+import { clearDateRange, setMaxPageSize, goToPage, getPageCount, extractTableHeaders, extractTableRows } from "./page-helpers";
 import { parseUint } from "./parse-utils";
 import type { CrawlerPrescriptionDetail, CrawlerMedicineItem } from "../../shared/schema";
 
@@ -93,29 +93,47 @@ async function loadCodesFromLiveList(
   limit?: number,
 ): Promise<{ headers: string[]; rows: string[][]; codes: string[]; sourceUrl: string }> {
   const sourceUrl = config.vietmis.baseUrl + LIST_PATH;
-  const { headers, rows } = await scrapeAllPages(page, sourceUrl, SVC);
+  await page.goto(sourceUrl, { waitUntil: "networkidle" });
+  await clearDateRange(page);
+  await page
+    .waitForFunction(
+      `(function(){var t=document.querySelector("table tbody");return t&&t.querySelectorAll("tr").length>0;})()`,
+      { timeout: 10_000 },
+    )
+    .catch(() => undefined);
+  await setMaxPageSize(page, SVC);
 
+  const totalPages = await getPageCount(page);
+  const headers = await extractTableHeaders(page);
+  logger.info(SVC, `${totalPages} page(s) to scan | headers: ${headers.join(" | ")}`);
+
+  const allRows: string[][] = [];
   const seen = new Set<string>();
-  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
-    const row = rows[rowIndex];
-    for (const cell of row) {
-      const match = cell.trim().match(/^(DT\d+)$/);
-      if (!match) continue;
-      seen.add(match[1]);
-      if (limit && seen.size >= limit) {
-        return {
-          headers,
-          rows: rows.slice(0, rowIndex + 1),
-          codes: Array.from(seen).slice(0, limit),
-          sourceUrl,
-        };
+
+  for (let p = 1; p <= totalPages; p++) {
+    const t0 = Date.now();
+    if (p > 1) await goToPage(page, p);
+    const pageRows = await extractTableRows(page);
+    let done = false;
+
+    for (const row of pageRows) {
+      allRows.push(row);
+      for (const cell of row) {
+        const match = cell.trim().match(/^(DT\d{9,})$/);  // 9+ digits: YYMMDD(6) + seq(3+)
+        if (!match) continue;
+        seen.add(match[1]);
+        if (limit !== undefined && seen.size >= limit) { done = true; break; }
       }
+      if (done) break;
     }
+
+    logger.info(SVC, `Page ${p}/${totalPages}: ${pageRows.length} rows (${Date.now() - t0}ms)`);
+    if (done) break;
   }
 
   return {
     headers,
-    rows,
+    rows: allRows,
     codes: limit ? Array.from(seen).slice(0, limit) : Array.from(seen),
     sourceUrl,
   };
