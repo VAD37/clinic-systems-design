@@ -54,4 +54,8 @@ export const config = {
     bucket:     optional("MINIO_BUCKET",    "clinic"),
     publicBase: optional("MINIO_PUBLIC_BASE", "http://localhost:9000/clinic"),
   },
+
+  cache: {
+    dir: optional("CACHE_DIR", ".cache"),  // mount as Docker volume for persistence
+  },
 } as const;

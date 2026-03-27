@@ -94,6 +94,36 @@ export async function collectPrescListRows(
 
 // ── DB upserts ────────────────────────────────────────────────────────────────
 
+/** Low-level upsert accepting an already-constructed VietmisPrescriptionInsert.
+ *  Used by the cron light job which builds rows from ActivityItem without a detail scrape. */
+export async function upsertPrescriptionRow(p: VietmisPrescriptionInsert): Promise<void> {
+  await query(
+    `INSERT INTO vietmis_prescriptions
+       (prescription_code, patient_code, row_id, reason_for_visit, diagnosis,
+        next_exam_date_raw, next_exam_date, doctor_name,
+        created_date_raw, created_at_unix, first_synced_at, last_synced_at, raw_data)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW(),NOW(),$11)
+     ON CONFLICT (prescription_code) DO UPDATE SET
+       patient_code       = EXCLUDED.patient_code,
+       row_id             = COALESCE(EXCLUDED.row_id,             vietmis_prescriptions.row_id),
+       reason_for_visit   = COALESCE(EXCLUDED.reason_for_visit,   vietmis_prescriptions.reason_for_visit),
+       diagnosis          = COALESCE(EXCLUDED.diagnosis,          vietmis_prescriptions.diagnosis),
+       next_exam_date_raw = COALESCE(EXCLUDED.next_exam_date_raw, vietmis_prescriptions.next_exam_date_raw),
+       next_exam_date     = COALESCE(EXCLUDED.next_exam_date,     vietmis_prescriptions.next_exam_date),
+       doctor_name        = COALESCE(EXCLUDED.doctor_name,        vietmis_prescriptions.doctor_name),
+       created_date_raw   = COALESCE(EXCLUDED.created_date_raw,   vietmis_prescriptions.created_date_raw),
+       created_at_unix    = COALESCE(EXCLUDED.created_at_unix,    vietmis_prescriptions.created_at_unix),
+       raw_data           = EXCLUDED.raw_data,
+       last_synced_at     = NOW()`,
+    [
+      p.prescription_code, p.patient_code, p.row_id,
+      p.reason_for_visit, p.diagnosis,
+      p.next_exam_date_raw, p.next_exam_date, p.doctor_name,
+      p.created_date_raw, p.created_at_unix, p.raw_data,
+    ],
+  );
+}
+
 export async function upsertPrescription(
   listRow: CrawlerPrescriptionListRow,
   detail: CrawlerPrescriptionDetail,

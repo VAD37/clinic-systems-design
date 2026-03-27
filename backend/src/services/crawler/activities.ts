@@ -32,6 +32,47 @@ const TABS = [
   { t: "3", name: "Hóa đơn" },
 ];
 
+/**
+ * Fetch prescription activities (tab t=1) and return as structured data.
+ * Called by the cron light job — does NOT print and does NOT close the browser.
+ * Caller is responsible for managing browser context lifecycle.
+ */
+export async function fetchPrescriptionActivities(): Promise<ActivityItem[]> {
+  const context = await getBrowserContext();
+  const page    = await getLoggedInPage(context);
+
+  const items: ActivityItem[] = await page.evaluate(async () => {
+    const g = globalThis as any;
+    const res = await g.fetch("/ajaxh.axd", {
+      method:  "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body:    "action=activity&t=1",
+    });
+    if (!res.ok) throw new Error(`ajaxh.axd returned ${res.status}`);
+    const html: string = await res.text();
+    const doc = new g.DOMParser().parseFromString(html, "text/html");
+    const results: any[] = [];
+    doc.querySelectorAll("li.item").forEach((li: any) => {
+      const code    = li.querySelector(".code")?.textContent?.trim() ?? "";
+      const nameEl  = li.querySelector(".name");
+      const nameRaw = nameEl?.childNodes[0]?.textContent?.trim() ?? "";
+      const match   = nameRaw.match(/^(.+?)\s*\(#(BN\S+)\)$/);
+      results.push({
+        code,
+        patientName: match ? match[1].trim() : nameRaw,
+        patientId:   match ? match[2] : "",
+        diagnosis:   nameEl?.querySelector("div")?.textContent?.trim().replace(/^-\s*/, "") ?? "",
+        date:        li.querySelector(".date")?.textContent?.trim() ?? "",
+        doctor:      li.querySelector(".status")?.textContent?.trim() ?? "",
+      });
+    });
+    return results;
+  });
+
+  await closeBrowser();
+  return items;
+}
+
 export async function crawlerSnapshotActivities(): Promise<void> {
   const context = await getBrowserContext();
   const page    = await getLoggedInPage(context);

@@ -124,16 +124,29 @@ export type ClinicConfigKey =
   | "clinic_phone"
   | "clinic_admin"
   | "working_hours"
-  | "override_closed";
+  | "override_closed"
+  | "clinic_holidays"
+  | "cron_heavy_schedule"          // cron expr, default "0 19 * * *" (02:00 VN)
+  | "cron_heavy_days_lookback"     // integer, default 3
+  | "cron_light_interval_minutes"; // integer, default 5
+
+export type DayHours = { open: string; close: string } | null;  // null = closed that day
 
 export type WorkingHours = {
-  mon: string | null;  // "16:30-19:30" or null = closed
-  tue: string | null;
-  wed: string | null;
-  thu: string | null;
-  fri: string | null;
-  sat: string | null;
-  sun: string | null;
+  mon: DayHours;
+  tue: DayHours;
+  wed: DayHours;
+  thu: DayHours;
+  fri: DayHours;
+  sat: DayHours;
+  sun: DayHours;
+};
+
+// ClinicHoliday supports date ranges so Tet (2+ weeks) is a single entry
+export type ClinicHoliday = {
+  start:  string;   // "YYYY-MM-DD" — first closed day
+  end:    string;   // "YYYY-MM-DD" — last closed day (same as start for single day)
+  reason: string;   // "Tết Nguyên Đán 2026"
 };
 
 export type OverrideClosedEntry = {
@@ -292,104 +305,86 @@ export type ZaloMessage = {
 
 export type ZaloMessageInsert = Omit<ZaloMessage, "id">;
 
-// ── Clients — Main Doctor Table ───────────────────────────────────────────────
-
-export type ClientStatus = "active" | "inactive" | "archived";
+// ── Clients — Core patient/client table ───────────────────────────────────────
+// Demographics (sourced from vietmis) + operational state (managed by cron/zalo).
+// vietmis sync overwrites demographics but NEVER touches tags or agent_notes.
 
 export type Client = {
-  id:                   number;
-  vietmis_patient_id:   number | null;
-  zalo_contact_id:      number | null;
-  phone:                string | null;
-  full_name:            string | null;
-  tags:                 string[];
-  notes:                string | null;
-  extra_info:           Record<string, unknown>;
-  next_appointment:     Date   | null;
-  reminder_at:          Date   | null;
-  reminder_note:        string | null;
-  status:               ClientStatus;
-  created_at:           Date;
-  updated_at:           Date;
+  id:                       string;          // UUIDv7 — generated in app code
+  vietmis_patient_id:       number | null;   // FK → vietmis_patients.id
+  zalo_contact_id:          number | null;   // FK → zalo_contacts.id (future)
+  full_name:                string | null;
+  birth_year:               number | null;   // parsed from "1996 (30T)" → 1996
+  gender:                   "male" | "female" | "unknown" | null;
+  phone_normalized:         string | null;   // E.164 "+84..."
+  address:                  string | null;
+  job:                      string | null;
+  profile_image_url:        string | null;   // MinIO public URL
+  latest_prescription_code: string | null;   // most recent DT... code
+  next_appointment:         Date   | null;   // from vietmis, source-of-truth backup
+  // ── Operational state — managed by cron/zalo, NOT overwritten by vietmis sync ──
+  tags:                     string[];        // operational state markers (see convention below)
+  agent_notes:              string | null;   // AI agent memory / patient context
+  created_at:               Date;
+  updated_at:               Date;
 };
 
-export type ClientInsert = Omit<Client, "id" | "created_at" | "updated_at">;
+// id included — app generates UUIDv7 before insert
+export type ClientInsert = Omit<Client, "created_at" | "updated_at">;
 
-// ── Client Operations ─────────────────────────────────────────────────────────
+// Tag naming convention:
+//   *_init  = operation triggered, waiting to be picked up (do not re-trigger)
+//   *_done  = operation fully completed (do not re-trigger unless new exam arrives)
+//
+// Known tags (not exhaustive — new operations add new tags):
+//   "zalo_reminder_init"    waiting for reminder pipeline to start
+//   "zalo_reminder_done"    reminder sent and confirmed
+//   "zalo_sent_meds_init"   prescription send triggered, queued
+//   "zalo_sent_meds_done"   prescription/meds sent via Zalo
+//   "zalo_review_done"      review/follow-up complete
+//   "needs_followup"        flag: manual or automated follow-up required
+//
+// Gate rule: if tags contains X_done → skip re-triggering X unless
+//   latest_prescription_code has changed since that tag was written (new exam = gate reopens).
 
-export type OperationStatus = "pending" | "running" | "done" | "failed";
+// ── Client Operation Runs — one row per pipeline execution ────────────────────
+// Each Zalo/cron pipeline run on a patient gets its own row.
+// No UNIQUE constraint — multiple concurrent runs on same patient are valid.
 
-export type ClientOperation = {
-  id:          number;
-  client_id:   number;
-  tag:         string;
-  action:      string;
-  status:      OperationStatus;
-  payload:     Record<string, unknown>;
-  result:      unknown;
-  created_at:  Date;
-  executed_at: Date | null;
+export type OperationRunStatus = "pending" | "running" | "done" | "failed" | "cancelled";
+
+export type OperationStageEntry = {
+  stage:   number;                    // 1, 2, 3...
+  label:   string;                    // "prescription_sent", "read_confirmed", etc.
+  done_at: string;                    // ISO timestamp
+  data:    Record<string, unknown>;   // stage output / metadata
 };
 
-export type ClientOperationInsert = Omit<ClientOperation, "id" | "created_at" | "executed_at" | "result">;
-
-// ── Operation Logs ────────────────────────────────────────────────────────────
-
-export type LogLevel  = "info" | "warn" | "error";
-export type LogSource = "crawler" | "zalo-webhook" | "cron" | "sync" | "api";
-
-export type OperationLog = {
-  id:          number;
-  level:       LogLevel;
-  source:      LogSource;
-  operation:   string | null;
-  message:     string;
-  details:     unknown;
-  error_stack: string | null;
-  created_at:  Date;
+export type ClientOperationRun = {
+  id:             string;                   // UUIDv7
+  client_id:      string;                   // FK → clients.id
+  operation_code: string;                   // "zalo-prescription-send", "zalo-reminder", etc.
+  status:         OperationRunStatus;
+  current_stage:  number;                   // 0 = not started, N = currently at stage N
+  stages_done:    OperationStageEntry[];    // append-only history of completed stages
+  context:        Record<string, unknown>;  // immutable input for this run: { prescription_code, ... }
+  created_at:     Date;
+  updated_at:     Date;
 };
 
-export type OperationLogInsert = Omit<OperationLog, "id" | "created_at">;
+export type ClientOperationRunInsert = Omit<ClientOperationRun, "created_at" | "updated_at">;
 
-// ── Job Status ────────────────────────────────────────────────────────────────
-
-export type JobStatusValue = "ok" | "error" | "skipped";
-
-export type JobStatus = {
-  job_name:    string;
-  last_run_at: Date;
-  last_status: JobStatusValue;
-  last_result: unknown;
-  updated_at:  Date;
-};
+// ── Job Names — known background jobs ─────────────────────────────────────────
 
 export type JobName =
   | "crawler-activities"
   | "crawler-patient-list"
   | "cron-zalo-reminders"
-  | "cron-appointment-summary";
+  | "cron-appointment-summary"
+  | "cron-heavy-patient-refresh"
+  | "cron-light-activities";
 
-// ── View types (read-only) ────────────────────────────────────────────────────
+// ── Log types (used by shared/logger.ts) ──────────────────────────────────────
 
-export type TodayScheduleRow = {
-  id:               number;
-  full_name:        string | null;
-  phone:            string | null;
-  tags:             string[];
-  next_appointment: Date   | null;
-  notes:            string | null;
-  reminder_note:    string | null;
-  latest_diagnosis: string | null;
-  patient_code:     string | null;
-};
-
-export type ReminderRow = {
-  id:               number;
-  full_name:        string | null;
-  phone:            string | null;
-  tags:             string[];
-  reminder_at:      Date   | null;
-  reminder_note:    string | null;
-  next_appointment: Date   | null;
-  zalo_id:          string | null;
-};
+export type LogLevel  = "info" | "warn" | "error";
+export type LogSource = "crawler" | "zalo-webhook" | "cron" | "sync" | "api";

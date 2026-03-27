@@ -12,8 +12,14 @@ app.get("/health", (_req, res) => {
 });
 
 registerZaloWebhook(app);
-startCronScheduler();
 
 app.listen(port, () => {
   console.log(`Server running on port ${port}`);
+});
+
+// Start cron scheduler after server is listening.
+// startCronScheduler() is async — it loads appCache (file + DB) before registering jobs.
+startCronScheduler().catch((err) => {
+  console.error("[cron] Failed to start scheduler:", err);
+  process.exit(1);
 });

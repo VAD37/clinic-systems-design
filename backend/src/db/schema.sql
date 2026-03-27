@@ -117,3 +117,58 @@ CREATE TABLE IF NOT EXISTS vietmis_patient_files (
 ALTER TABLE vietmis_patients
   ADD COLUMN IF NOT EXISTS created_date_raw   TEXT,   -- "Ngày tạo" from patient list HTML
   ADD COLUMN IF NOT EXISTS last_exam_date_raw TEXT;   -- "Ngày khám gần nhất" from patient list HTML
+
+-- ── 6. Clients ────────────────────────────────────────────────────────────────
+-- App-level patient/client table. Demographics sourced from vietmis.
+-- Operational state (tags, agent_notes) is managed by cron/zalo — never overwritten by vietmis sync.
+
+CREATE TABLE IF NOT EXISTS clients (
+  id                       UUID         PRIMARY KEY,           -- UUIDv7, generated in app code
+  vietmis_patient_id       BIGINT       REFERENCES vietmis_patients(id),
+  zalo_contact_id          BIGINT,                             -- future FK to zalo_contacts
+  full_name                TEXT,
+  birth_year               INTEGER,
+  gender                   TEXT         CHECK (gender IN ('male', 'female', 'unknown')),
+  phone_normalized         TEXT,                               -- E.164 "+84..."
+  address                  TEXT,
+  job                      TEXT,
+  profile_image_url        TEXT,                               -- MinIO public URL
+  latest_prescription_code TEXT,                               -- most recent DT... code
+  next_appointment         TIMESTAMPTZ,                        -- from vietmis
+  -- Operational state — managed by cron/zalo, NOT touched by vietmis sync
+  tags                     TEXT[]       NOT NULL DEFAULT '{}', -- e.g. ["zalo_reminder_done","needs_followup"]
+  agent_notes              TEXT,                               -- AI agent memory for this patient
+  created_at               TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  updated_at               TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS clients_vietmis_idx
+  ON clients (vietmis_patient_id) WHERE vietmis_patient_id IS NOT NULL;
+
+-- ── 7. Client Operation Runs ──────────────────────────────────────────────────
+-- One row per pipeline execution (Zalo send, reminder, etc.).
+-- No UNIQUE constraint — multiple concurrent runs on same patient are valid.
+-- stages_done is append-only: each stage completion appends an OperationStageEntry object.
+
+CREATE TABLE IF NOT EXISTS client_operation_runs (
+  id             UUID         PRIMARY KEY,            -- UUIDv7, generated in app code
+  client_id      UUID         NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  operation_code TEXT         NOT NULL,               -- "zalo-prescription-send", "zalo-reminder"
+  status         TEXT         NOT NULL DEFAULT 'pending'
+                 CHECK (status IN ('pending','running','done','failed','cancelled')),
+  current_stage  INTEGER      NOT NULL DEFAULT 0,     -- 0=not started, N=at stage N
+  stages_done    JSONB        NOT NULL DEFAULT '[]',  -- append-only OperationStageEntry[]
+  context        JSONB        NOT NULL DEFAULT '{}',  -- immutable input params for this run
+  created_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  updated_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS cor_client_id_idx ON client_operation_runs (client_id);
+CREATE INDEX IF NOT EXISTS cor_code_idx      ON client_operation_runs (operation_code);
+CREATE INDEX IF NOT EXISTS cor_status_idx    ON client_operation_runs (status)
+  WHERE status IN ('pending', 'running');
+
+-- ── Version bump ──────────────────────────────────────────────────────────────
+
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '"0.3.0"')
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

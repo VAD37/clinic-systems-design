@@ -357,7 +357,62 @@ async function refreshOne(
   return result;
 }
 
-// ── Main export ───────────────────────────────────────────────────────────────
+// ── Programmatic export (called from cron scheduler) ─────────────────────────
+// Unlike crawlerRefreshPatients(), this does NOT close the DB pool or call process.exit.
+
+export interface RefreshSummary {
+  newCount:    number;
+  recentCount: number;
+  passed:      number;
+  failed:      number;
+}
+
+export async function crawlerRefreshPatientsForDays(days: number): Promise<RefreshSummary> {
+  logger.info(SVC, `Starting refresh | days=${days}`);
+
+  const maxRes = await query<{ max_code: string | null }>(
+    "SELECT MAX(patient_code) AS max_code FROM vietmis_patients",
+  );
+  const maxCode = maxRes.rows[0]?.max_code ?? "";
+
+  const cutoffDate = new Date();
+  cutoffDate.setDate(cutoffDate.getDate() - days);
+  const cutoffPrefix = dateToBnPrefix(cutoffDate);
+  logger.info(SVC, `Max code: ${maxCode || "(none)"} | cutoff: ${cutoffPrefix}`);
+
+  await fs.mkdir(CACHE_DIR, { recursive: true });
+  await ensureBucket();
+
+  const context = await getBrowserContext();
+  const page    = await getLoggedInPage(context);
+
+  const allRows    = await collectRefreshRows(page, maxCode, cutoffPrefix);
+  const newRows    = allRows.filter((r) => r.code > maxCode);
+  const recentRows = allRows.filter((r) => r.code <= maxCode);
+
+  logger.info(SVC, `${newRows.length} new, ${recentRows.length} to refresh`);
+
+  const results: RefreshResult[] = [];
+  for (const row of [...newRows, ...recentRows]) {
+    const r = await refreshOne(page, context, row, row.code > maxCode, false);
+    results.push(r);
+    logger.info(SVC,
+      `  ${r.ok ? "✓" : "✗"} [${r.isNew ? "NEW" : "REFRESH"}] ${r.code}` +
+      (r.error ? ` ERR: ${r.error.slice(0, 80)}` : ""),
+    );
+  }
+
+  await closeBrowser();
+
+  return {
+    newCount:    newRows.length,
+    recentCount: recentRows.length,
+    passed:      results.filter((r) => r.ok).length,
+    failed:      results.filter((r) => !r.ok).length,
+  };
+}
+
+// ── CLI export ────────────────────────────────────────────────────────────────
 
 export async function crawlerRefreshPatients(): Promise<void> {
   const args   = parseArgs();
