@@ -25,7 +25,9 @@
     "refresh:patients": "tsx --env-file=../.env src/services/crawler/index.ts --action=refresh-patients",
     "db:init": "tsx --env-file=../.env src/db/init.ts",
     "noco:bootstrap": "tsx --env-file=../.env src/db/noco-bootstrap.ts",
-    "noco:sync": "tsx --env-file=../.env src/db/noco-sync.ts"
+    "noco:sync": "tsx --env-file=../.env src/db/noco-sync.ts",
+    "report:patient": "tsx --env-file=../.env src/services/crawler/integration/run-patient-report.ts",
+    "report:db": "tsx --env-file=../.env src/services/crawler/integration/run-db-report.ts"
   },
   "dependencies": {
     "exceljs": "^4.4.0",

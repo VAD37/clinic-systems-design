@@ -120,6 +120,17 @@ refresh-patients:
 refresh-patients-days:
 	$(BACKEND) npm run crawler -- --action=refresh-patients --days=$(DAYS)
 
+# Live scrape: full patient profile + all prescriptions + medicines (Playwright)
+# Usage: make report-patient BN=BN260225002
+report-patient:
+	$(BACKEND) npm run report:patient -- --patient=$(BN)
+
+# DB hot load: patients + prescriptions + medicines from Postgres (fallback only)
+# Usage: make report-db               (all, up to 50)
+#        make report-db BN=BN260225002 (single patient)
+report-db:
+	$(BACKEND) npm run report:db -- $(if $(BN),--patient=$(BN),)
+
 # ── Sprint 1: Excel Export + HTML Scraper ─────────────────────────────────────
 
 # Deprecated: not all Excel or command is needed.

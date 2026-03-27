@@ -336,6 +336,57 @@ npm run crawler -- --action=debug-inspect [--path=/_a1_...]
 
 ---
 
+## Zalo message rules — data freshness
+
+These rules apply to any code that prepares or sends Zalo messages based on patient/prescription data.
+
+**30-minute safety window:**
+Nurses may update prescription notes, diagnosis, or medicines for up to 30 minutes after an examination.
+Never send Zalo messages based on data written less than 30 minutes ago. Use `last_synced_at` or `created_at_unix` to check age before scheduling a message.
+
+**Primary source — always Playwright:**
+Before preparing any outbound Zalo message (single or batch), re-scrape the patient via:
+```bash
+make report-patient BN=BN...        # live Playwright scrape — profile + all prescriptions
+```
+or call `scrapePatientProfile()` + `scrapePrescDetailTyped()` programmatically.
+This guarantees the freshest diagnosis, medicines, and doctor notes.
+
+**DB is fallback only:**
+`vietmis_patients` / `vietmis_prescriptions` are cached copies. Use them when:
+- The crawler service is unavailable
+- Building a preview / dry-run
+- Quick lookup (phone, name) where stale data is acceptable
+
+Never use DB data as the sole source for a real outbound Zalo message.
+
+**Batch send pattern:**
+1. Collect patient codes for the batch
+2. For each: re-run Playwright scrape (above)
+3. Check `created_at_unix` of each prescription — skip if < 30 min old
+4. Send only after freshness check passes
+
+---
+
+## Report commands
+
+```bash
+# From backend/ — or use make shortcuts
+npm run report:patient -- --patient=BN260225002   # Playwright live scrape
+npm run report:db                                  # DB read all (default limit 50)
+npm run report:db -- --patient=BN260225002        # DB read single patient
+npm run report:db -- --limit=10                   # DB read first 10 patients
+```
+
+Make shortcuts:
+```bash
+make report-patient BN=BN260225002    # live Playwright
+make report-db                         # all patients from DB
+make report-db BN=BN260225002         # single patient from DB
+```
+
+---
+
 ## Adding a new scraper — checklist
 
 1. Define crawler type in [shared/schema.ts](../../../shared/schema.ts) with `Crawler` prefix
