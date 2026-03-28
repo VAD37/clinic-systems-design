@@ -131,9 +131,48 @@ site change before updating the expected values. Expected values are ground trut
 
 ## Current Service Status
 
-- `backend/src/services/crawler/`: active and used for site exploration/scraping.
+- `backend/src/services/crawler/`: active. Patient + prescription migration complete. FK columns added in v0.5.0.
 - `backend/src/services/zalo/webhook.ts`: endpoint scaffold exists; command handlers are still partial.
-- `backend/src/services/cron/scheduler.ts`: scaffold exists; production jobs are not finalized.
+- `backend/src/services/cron/scheduler.ts`: 5 jobs registered (sync-patients, poll-new-patients, reminder-check, post-exam-check, admin-digest). reminder/post-exam/admin are stubs.
+- `backend/src/services/sync/clients.ts`: active. Syncs vietmis_patients → clients after each crawl.
+- Schema: v0.5.0 — `patient_workflows` replaces `client_operation_runs`; `clients` is primary record.
+
+## Cron Jobs (v0.5.0)
+
+| Job | Cadence | Status | Toggle key |
+|-----|---------|--------|------------|
+| `cron-sync-patients` | Daily (02:00 VN) | Active | `cron_sync_patients_enabled` |
+| `cron-poll-new-patients` | Every 5 min | Active | `cron_poll_new_patients_enabled` |
+| `cron-reminder-check` | Daily (15:00 VN) | Stub | `cron_reminder_check_enabled` |
+| `cron-post-exam-check` | Daily (16:00 VN) | Stub | `cron_post_exam_check_enabled` |
+| `cron-admin-digest` | Daily (14:00 VN) | Stub | `cron_admin_digest_enabled` |
+
+Toggle any job without restart: `UPDATE clinic_config SET value='false' WHERE key='cron_..._enabled';`
+
+## Workflow Architecture (v0.5.0)
+
+- **`patient_workflows`** table = source of truth for all patient pipeline state
+- **`clients.tags`** = derived cache of `patient_workflows` statuses (for fast cron index scans)
+- Each workflow row: `patient_id → clients.id`, `workflow` (checkin/post_exam/reminder), `stage`, `status`
+- Admin controls via plain SQL or NocoDB grid — no deploy needed
+- NocoDB: link `patient_workflows.patient_id → clients` for inline patient display
+
+## Test Database
+
+A separate `clinic_test` Postgres database is used for integration tests.
+Same host/user/password as main DB. Schema initialized via `npm run db:init:test`.
+
+Setup (one-time):
+```bash
+psql -U $DB_USER -h $DB_HOST -c "CREATE DATABASE clinic_test;"
+cd backend && npm run db:init:test
+```
+
+Test scripts use `cross-env DB_NAME=clinic_test` prefix. All test seed data uses
+`BN99...` / `DT99...` codes — never clashes with real vietmis data.
+
+**TODO**: Migrate existing `integration/run-*.ts` tests from live vietmis crawls to
+`clinic_test` with static seed data. Priority: run-migration-test, run-db-refresh-test.
 
 ## Source Of Truth For Commands
 

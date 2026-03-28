@@ -126,9 +126,20 @@ export type ClinicConfigKey =
   | "working_hours"
   | "override_closed"
   | "clinic_holidays"
-  | "cron_heavy_schedule"          // cron expr, default "0 19 * * *" (02:00 VN)
-  | "cron_heavy_days_lookback"     // integer, default 3
-  | "cron_light_interval_minutes"; // integer, default 5
+  // ── Cron schedule overrides (loaded into AppCache at startup) ──────────────
+  | "cron_sync_patients_schedule"       // cron expr, default "0 19 * * *" (02:00 VN)
+  | "cron_poll_interval_minutes"        // integer, default 5
+  | "cron_reminder_check_schedule"      // cron expr, default "0 8 * * *"
+  | "cron_post_exam_check_schedule"     // cron expr, default "0 9 * * *"
+  | "cron_admin_digest_schedule"        // cron expr, default "0 7 * * *"
+  // ── Per-job enabled toggles (checked on each tick, no restart needed) ──────
+  | "cron_sync_patients_enabled"
+  | "cron_poll_new_patients_enabled"
+  | "cron_reminder_check_enabled"
+  | "cron_post_exam_check_enabled"
+  | "cron_admin_digest_enabled"
+  // ── Poll cursor ─────────────────────────────────────────────────────────────
+  | "cron_last_seen_activity_code";     // string | null — latest DT... code seen by poll job
 
 export type DayHours = { open: string; close: string } | null;  // null = closed that day
 
@@ -159,6 +170,7 @@ export type OverrideClosedEntry = {
 export type VietmisPatient = {
   id:               number;
   patient_code:     string;          // BN260225002 — unique key
+  client_id:        string | null;   // FK → clients.id (UUID) — set on first sync
   full_name:        string;
   age_birth_raw:    string | null;   // "1996 (30T)" — original string
   gender_raw:       string | null;   // "Nam" | "Nữ" — original site value
@@ -177,7 +189,7 @@ export type VietmisPatient = {
   raw_data:           unknown;         // full CrawlerPatientProfile JSON
 };
 
-export type VietmisPatientInsert = Omit<VietmisPatient, "id">;
+export type VietmisPatientInsert = Omit<VietmisPatient, "id" | "client_id"> & { client_id?: string | null };
 
 // ── Vietmis Prescriptions — vietmis_prescriptions ────────────────────────────
 
@@ -305,13 +317,13 @@ export type ZaloMessage = {
 
 export type ZaloMessageInsert = Omit<ZaloMessage, "id">;
 
-// ── Clients — Core patient/client table ───────────────────────────────────────
-// Demographics (sourced from vietmis) + operational state (managed by cron/zalo).
+// ── Clients — PRIMARY patient record ──────────────────────────────────────────
+// Created on first vietmis import. vietmis_patients.client_id FKs back to this.
 // vietmis sync overwrites demographics but NEVER touches tags or agent_notes.
+// Tags are a DERIVED CACHE from patient_workflows — source of truth is that table.
 
 export type Client = {
   id:                       string;          // UUIDv7 — generated in app code
-  vietmis_patient_id:       number | null;   // FK → vietmis_patients.id
   zalo_contact_id:          number | null;   // FK → zalo_contacts.id (future)
   full_name:                string | null;
   birth_year:               number | null;   // parsed from "1996 (30T)" → 1996
@@ -321,9 +333,9 @@ export type Client = {
   job:                      string | null;
   profile_image_url:        string | null;   // MinIO public URL
   latest_prescription_code: string | null;   // most recent DT... code
-  next_appointment:         Date   | null;   // from vietmis, source-of-truth backup
+  next_appointment:         Date   | null;   // from vietmis, backup
   // ── Operational state — managed by cron/zalo, NOT overwritten by vietmis sync ──
-  tags:                     string[];        // operational state markers (see convention below)
+  tags:                     string[];        // derived cache of patient_workflows status
   agent_notes:              string | null;   // AI agent memory / patient context
   created_at:               Date;
   updated_at:               Date;
@@ -332,57 +344,42 @@ export type Client = {
 // id included — app generates UUIDv7 before insert
 export type ClientInsert = Omit<Client, "created_at" | "updated_at">;
 
-// Tag naming convention:
-//   *_init  = operation triggered, waiting to be picked up (do not re-trigger)
-//   *_done  = operation fully completed (do not re-trigger unless new exam arrives)
-//
-// Known tags (not exhaustive — new operations add new tags):
-//   "zalo_reminder_init"    waiting for reminder pipeline to start
-//   "zalo_reminder_done"    reminder sent and confirmed
-//   "zalo_sent_meds_init"   prescription send triggered, queued
-//   "zalo_sent_meds_done"   prescription/meds sent via Zalo
-//   "zalo_review_done"      review/follow-up complete
-//   "needs_followup"        flag: manual or automated follow-up required
-//
-// Gate rule: if tags contains X_done → skip re-triggering X unless
-//   latest_prescription_code has changed since that tag was written (new exam = gate reopens).
+// Tag naming convention (cache of patient_workflows, not source of truth):
+//   Format: '{workflow}_{stage}_{status}' — e.g. "checkin_medicine_sms_pending"
+//   Tags refreshed whenever a patient_workflows row changes status.
+//   Reconcile if out of sync: re-derive from patient_workflows WHERE patient_id = client.id
 
-// ── Client Operation Runs — one row per pipeline execution ────────────────────
-// Each Zalo/cron pipeline run on a patient gets its own row.
-// No UNIQUE constraint — multiple concurrent runs on same patient are valid.
+// ── Patient Workflows — source of truth for all workflow state ────────────────
+// One row per active operation. Multiple rows per patient are valid.
+// NocoDB: link patient_id → clients for inline display (name, phone, etc.).
+// Admin controls: UPDATE patient_workflows SET status='paused' WHERE status='pending'
 
-export type OperationRunStatus = "pending" | "running" | "done" | "failed" | "cancelled";
+export type WorkflowStatus = "pending" | "running" | "paused" | "done" | "failed";
 
-export type OperationStageEntry = {
-  stage:   number;                    // 1, 2, 3...
-  label:   string;                    // "prescription_sent", "read_confirmed", etc.
-  done_at: string;                    // ISO timestamp
-  data:    Record<string, unknown>;   // stage output / metadata
+export type PatientWorkflow = {
+  id:           string;                    // UUIDv7
+  patient_id:   string;                    // FK → clients.id
+  workflow:     string;                    // 'checkin' | 'post_exam' | 'reminder'
+  stage:        string;                    // 'new_import' | 'medicine_sms' | 'checkup_reminder' | 'post_exam_followup'
+  status:       WorkflowStatus;
+  scheduled_at: Date | null;               // when to act (null = immediately)
+  metadata:     Record<string, unknown>;   // next_exam_date, retry_count, zalo_msg_id, etc.
+  created_at:   Date;
+  updated_at:   Date;
 };
 
-export type ClientOperationRun = {
-  id:             string;                   // UUIDv7
-  client_id:      string;                   // FK → clients.id
-  operation_code: string;                   // "zalo-prescription-send", "zalo-reminder", etc.
-  status:         OperationRunStatus;
-  current_stage:  number;                   // 0 = not started, N = currently at stage N
-  stages_done:    OperationStageEntry[];    // append-only history of completed stages
-  context:        Record<string, unknown>;  // immutable input for this run: { prescription_code, ... }
-  created_at:     Date;
-  updated_at:     Date;
-};
-
-export type ClientOperationRunInsert = Omit<ClientOperationRun, "created_at" | "updated_at">;
+export type PatientWorkflowInsert = Omit<PatientWorkflow, "created_at" | "updated_at">;
 
 // ── Job Names — known background jobs ─────────────────────────────────────────
 
 export type JobName =
   | "crawler-activities"
   | "crawler-patient-list"
-  | "cron-zalo-reminders"
-  | "cron-appointment-summary"
-  | "cron-heavy-patient-refresh"
-  | "cron-light-activities";
+  | "cron-sync-patients"
+  | "cron-poll-new-patients"
+  | "cron-reminder-check"
+  | "cron-post-exam-check"
+  | "cron-admin-digest";
 
 // ── Log types (used by shared/logger.ts) ──────────────────────────────────────
 

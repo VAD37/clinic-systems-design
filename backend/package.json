@@ -22,8 +22,14 @@
     "migrate:prescriptions": "tsx --env-file=../.env src/services/crawler/index.ts --action=migrate-prescriptions",
     "migrate:test:40": "tsx --env-file=../.env src/services/crawler/integration/run-migration-test.ts --limit=40 --batch-size=20",
     "migrate:patients": "tsx --env-file=../.env src/services/crawler/index.ts --action=migrate-patients --cleanup",
+    "migrate:test:patients": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/services/crawler/index.ts --action=migrate-patients --limit=100 --batch-size=5",
+    "migrate:test:prescriptions": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/services/crawler/integration/run-test-prescriptions.ts",
     "refresh:patients": "tsx --env-file=../.env src/services/crawler/index.ts --action=refresh-patients",
     "db:init": "tsx --env-file=../.env src/db/init.ts",
+    "db:init:test": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/db/init.ts",
+    "test:parse-utils": "tsx src/services/crawler/__tests__/run-parse-utils-test.ts",
+    "test:transforms": "tsx src/services/sync/__tests__/run-transforms-test.ts",
+    "test:sync:db": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/services/sync/__tests__/run-sync-db-test.ts",
     "noco:bootstrap": "tsx --env-file=../.env src/db/noco-bootstrap.ts",
     "noco:sync": "tsx --env-file=../.env src/db/noco-sync.ts",
     "report:patient": "tsx --env-file=../.env src/services/crawler/integration/run-patient-report.ts",
@@ -44,6 +50,7 @@
     "@types/node-cron": "^3.0.11",
     "@types/pg": "^8.11.0",
     "@types/uuid": "^10.0.0",
+    "cross-env": "^10.1.0",
     "tsx": "^4.19.0",
     "typescript": "^5.5.0"
   }

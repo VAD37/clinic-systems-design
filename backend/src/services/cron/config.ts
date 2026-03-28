@@ -19,14 +19,14 @@ export type CronJobDef = {
 
 export const CRON_JOBS: CronJobDef[] = [
   {
-    name:              "cron-heavy-patient-refresh",
+    name:              "cron-sync-patients",
     kind:              "heavy",
     defaultSchedule:   "0 19 * * *",    // 02:00 Vietnam time (UTC+7 = UTC 19:00 prev day)
     defaultIntervalMs: 0,
     description:       "Recheck last N days of patients from vietmis + sync to clients table",
   },
   {
-    name:              "cron-light-activities",
+    name:              "cron-poll-new-patients",
     kind:              "light",
     defaultSchedule:   "",
     defaultIntervalMs: 5 * 60 * 1000,   // 5 minutes

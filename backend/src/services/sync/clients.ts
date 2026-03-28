@@ -1,37 +1,37 @@
 /**
- * sync/clients.ts — Transform vietmis_patients → clients table.
+ * sync/clients.ts — Sync vietmis_patients → clients table.
  *
- * Reads all rows from vietmis_patients, maps demographics to the clients schema,
- * and upserts using vietmis_patient_id as the conflict key.
+ * FK direction (v0.5.0): vietmis_patients.client_id → clients.id
+ * Client rows are created by migrate-patients.ts on first import.
+ * This module refreshes demographics on existing clients and creates
+ * clients for any vietmis_patients rows that were imported without one.
  *
  * IMPORTANT: tags and agent_notes are NEVER touched by this sync.
- * They are managed by the cron/zalo operation system.
+ * They are managed by the cron/zalo operation system (patient_workflows).
  *
  * Called by:
- *   - cron heavy job: after crawlerRefreshPatientsForDays() completes
- *   - cron light job: syncSingleClient() for targeted per-patient refresh
+ *   - cron sync-patients job: after crawlerRefreshPatientsForDays() completes
+ *   - cron poll-new-patients job: syncSingleClient() for targeted per-patient refresh
  */
 
 import { v7 as uuidv7 } from "uuid";
 import { query } from "../../db/client";
 import { logger } from "../../shared/logger";
-import type { VietmisPatient, ClientInsert } from "../../shared/schema";
+import type { VietmisPatient } from "../../shared/schema";
 
 const SVC = "sync-clients";
 
-// ── Parsing helpers ───────────────────────────────────────────────────────────
+// ── Parsing helpers (exported for unit tests) ─────────────────────────────────
 
-/** "1996 (30T)" → 1996  |  "2003" → 2003  |  null/unparseable → null */
-function parseBirthYear(ageBirthRaw: string | null): number | null {
+/** Extract 4-digit year from age_birth_raw. No range validation — raw data as-is. */
+export function parseBirthYear(ageBirthRaw: string | null): number | null {
   if (!ageBirthRaw) return null;
-  const m = ageBirthRaw.match(/\b(19|20)\d{2}\b/);
-  if (!m) return null;
-  const year = Number.parseInt(m[0], 10);
-  return year >= 1900 && year <= 2100 ? year : null;
+  const m = ageBirthRaw.match(/\b\d{4}\b/);
+  return m ? Number.parseInt(m[0], 10) : null;
 }
 
-/** "Nam" → "male"  |  "Nữ" → "female"  |  else → "unknown" */
-function mapGender(genderRaw: string | null): "male" | "female" | "unknown" {
+/** "Nam" → "male"  |  "Nữ"/"nu" → "female"  |  else → "unknown" */
+export function mapGender(genderRaw: string | null): "male" | "female" | "unknown" {
   if (!genderRaw) return "unknown";
   const g = genderRaw.trim().toLowerCase();
   if (g === "nam") return "male";
@@ -39,34 +39,9 @@ function mapGender(genderRaw: string | null): "male" | "female" | "unknown" {
   return "unknown";
 }
 
-// ── Transform ─────────────────────────────────────────────────────────────────
-
-function toClientInsert(
-  p: VietmisPatient,
-  latestPrescCode: string | null,
-  nextAppointmentUnix: number | null,
-): ClientInsert {
-  return {
-    id:                       uuidv7(),   // always generate; ON CONFLICT path ignores this value
-    vietmis_patient_id:       p.id,
-    zalo_contact_id:          null,
-    full_name:                p.full_name || null,
-    birth_year:               parseBirthYear(p.age_birth_raw),
-    gender:                   mapGender(p.gender_raw),
-    phone_normalized:         p.phone_normalized,
-    address:                  p.address,
-    job:                      p.job,
-    profile_image_url:        p.image_url,
-    latest_prescription_code: latestPrescCode,
-    next_appointment:         nextAppointmentUnix ? new Date(nextAppointmentUnix * 1000) : null,
-    tags:                     [],         // preserved on conflict — only used for new rows
-    agent_notes:              null,       // preserved on conflict — only used for new rows
-  };
-}
-
 // ── DB queries ────────────────────────────────────────────────────────────────
 
-/** Batch-fetch latest prescription code per patient_code */
+/** Latest prescription code per patient_code */
 async function fetchLatestPrescCodes(): Promise<Map<string, string>> {
   const res = await query<{ patient_code: string; prescription_code: string }>(
     `SELECT DISTINCT ON (patient_code)
@@ -77,7 +52,7 @@ async function fetchLatestPrescCodes(): Promise<Map<string, string>> {
   return new Map(res.rows.map((r) => [r.patient_code, r.prescription_code]));
 }
 
-/** Batch-fetch next appointment unix timestamp per patient_code (future dates only) */
+/** Next future appointment unix timestamp per patient_code */
 async function fetchNextAppointments(): Promise<Map<string, number>> {
   const nowUnix = Math.floor(Date.now() / 1000);
   const res = await query<{ patient_code: string; next_exam_date: number }>(
@@ -91,43 +66,71 @@ async function fetchNextAppointments(): Promise<Map<string, number>> {
   return new Map(res.rows.map((r) => [r.patient_code, r.next_exam_date]));
 }
 
-/** Upsert one client row. Preserves tags and agent_notes for existing rows. */
-async function upsertClient(c: ClientInsert): Promise<void> {
-  await query(
-    `INSERT INTO clients
-       (id, vietmis_patient_id, zalo_contact_id, full_name, birth_year, gender,
-        phone_normalized, address, job, profile_image_url,
-        latest_prescription_code, next_appointment, tags, agent_notes)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-     ON CONFLICT (vietmis_patient_id) WHERE vietmis_patient_id IS NOT NULL
-     DO UPDATE SET
-       full_name                = EXCLUDED.full_name,
-       birth_year               = EXCLUDED.birth_year,
-       gender                   = EXCLUDED.gender,
-       phone_normalized         = EXCLUDED.phone_normalized,
-       address                  = EXCLUDED.address,
-       job                      = EXCLUDED.job,
-       profile_image_url        = EXCLUDED.profile_image_url,
-       latest_prescription_code = EXCLUDED.latest_prescription_code,
-       next_appointment         = EXCLUDED.next_appointment,
-       updated_at               = NOW()
-     -- tags and agent_notes are intentionally NOT updated here`,
-    [
-      c.id, c.vietmis_patient_id, c.zalo_contact_id, c.full_name,
-      c.birth_year, c.gender, c.phone_normalized, c.address, c.job,
-      c.profile_image_url, c.latest_prescription_code,
-      c.next_appointment,
-      c.tags, c.agent_notes,
-    ],
-  );
+/**
+ * Ensure a client row exists for this vietmis_patient.
+ * - If client_id is set on vietmis_patients → UPDATE demographics on that client.
+ * - If client_id is NULL → INSERT a new client, then link via UPDATE vietmis_patients.
+ * Preserves tags and agent_notes on UPDATE.
+ */
+async function syncOnePatient(
+  p: VietmisPatient,
+  latestPrescCode: string | null,
+  nextAppointmentUnix: number | null,
+): Promise<void> {
+  const birthYear  = parseBirthYear(p.age_birth_raw);
+  const gender     = mapGender(p.gender_raw);
+  const nextDate   = nextAppointmentUnix ? new Date(nextAppointmentUnix * 1000) : null;
+
+  if (p.client_id) {
+    // Update existing client — preserve tags and agent_notes
+    await query(
+      `UPDATE clients SET
+         full_name                = $1,
+         birth_year               = $2,
+         gender                   = $3,
+         phone_normalized         = $4,
+         address                  = $5,
+         job                      = $6,
+         profile_image_url        = $7,
+         latest_prescription_code = $8,
+         next_appointment         = $9,
+         updated_at               = NOW()
+       WHERE id = $10`,
+      [
+        p.full_name || null, birthYear, gender,
+        p.phone_normalized, p.address, p.job,
+        p.image_url, latestPrescCode, nextDate,
+        p.client_id,
+      ],
+    );
+  } else {
+    // Create new client and link back to vietmis_patients
+    const clientId = uuidv7();
+    await query(
+      `INSERT INTO clients
+         (id, zalo_contact_id, full_name, birth_year, gender,
+          phone_normalized, address, job, profile_image_url,
+          latest_prescription_code, next_appointment, tags, agent_notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'{}',NULL)`,
+      [
+        clientId, null, p.full_name || null, birthYear, gender,
+        p.phone_normalized, p.address, p.job,
+        p.image_url, latestPrescCode, nextDate,
+      ],
+    );
+    await query(
+      "UPDATE vietmis_patients SET client_id = $1 WHERE id = $2",
+      [clientId, p.id],
+    );
+  }
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
 export interface SyncSummary {
-  total:   number;
-  upserted: number;
-  failed:  number;
+  total:    number;
+  synced:   number;
+  failed:   number;
 }
 
 /** Full sync: all vietmis_patients → clients. Called after heavy crawl. */
@@ -140,29 +143,31 @@ export async function syncClientsFromVietmis(): Promise<SyncSummary> {
     fetchNextAppointments(),
   ]);
 
-  let upserted = 0;
-  let failed   = 0;
+  let synced = 0;
+  let failed = 0;
 
   for (const p of patients.rows) {
     try {
-      const latestCode = latestPresc.get(p.patient_code) ?? null;
-      const nextUnix   = nextAppt.get(p.patient_code) ?? null;
-      await upsertClient(toClientInsert(p, latestCode, nextUnix));
-      upserted++;
+      await syncOnePatient(
+        p,
+        latestPresc.get(p.patient_code) ?? null,
+        nextAppt.get(p.patient_code) ?? null,
+      );
+      synced++;
     } catch (err) {
       failed++;
       logger.error(SVC, `Failed to sync patient ${p.patient_code}`, { err: String(err) });
     }
   }
 
-  const summary: SyncSummary = { total: patients.rows.length, upserted, failed };
+  const summary: SyncSummary = { total: patients.rows.length, synced, failed };
   logger.info(SVC, "Full sync complete", summary);
   return summary;
 }
 
 /**
  * Targeted sync: re-sync a single patient by vietmis_patients.id.
- * Called by the light job after detecting new activity for a specific patient.
+ * Called by the poll-new-patients job after detecting activity for a specific patient.
  */
 export async function syncSingleClient(vietmisPatientId: number): Promise<void> {
   const res = await query<VietmisPatient>(
@@ -190,12 +195,10 @@ export async function syncSingleClient(vietmisPatientId: number): Promise<void> 
     ),
   ]);
 
-  await upsertClient(
-    toClientInsert(
-      p,
-      prescRes.rows[0]?.prescription_code ?? null,
-      apptRes.rows[0]?.next_exam_date ?? null,
-    ),
+  await syncOnePatient(
+    p,
+    prescRes.rows[0]?.prescription_code ?? null,
+    apptRes.rows[0]?.next_exam_date ?? null,
   );
   logger.info(SVC, `Synced single client: ${p.patient_code} (id=${vietmisPatientId})`);
 }

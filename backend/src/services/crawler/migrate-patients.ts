@@ -33,6 +33,7 @@ import {
   contentTypeForExt,
   safeObjectKeyPart,
 } from "./minio-client";
+import { v7 as uuidv7 } from "uuid";
 import { parseGender, normalizePhone } from "./parse-utils";
 import type {
   VietmisPatientInsert,
@@ -108,6 +109,112 @@ async function upsertPatientFile(f: VietmisPatientFileInsert): Promise<void> {
       f.minio_key, f.file_url, f.upload_status,
     ],
   );
+  // Populate FK (idempotent — only fills NULL)
+  await query(
+    `UPDATE vietmis_patient_files pf
+        SET vietmis_patient_id = vp.id
+       FROM vietmis_patients vp
+      WHERE pf.patient_code = vp.patient_code
+        AND pf.patient_code = $1
+        AND pf.title IS NOT DISTINCT FROM $2
+        AND pf.file_date_raw IS NOT DISTINCT FROM $3
+        AND pf.vietmis_patient_id IS NULL`,
+    [f.patient_code, f.title, f.file_date_raw],
+  );
+}
+
+// ── Client create/update helpers ──────────────────────────────────────────────
+
+/** Extract 4-digit year from age_birth_raw strings like "1996 (30T)" or "2003" */
+function parseBirthYear(raw: string | null): number | null {
+  if (!raw) return null;
+  const m = raw.match(/\b(\d{4})\b/);
+  return m ? Number.parseInt(m[1], 10) : null;
+}
+
+/** Map Vietnamese gender string to clients.gender enum */
+function mapGender(raw: string | null): "male" | "female" | "unknown" {
+  if (!raw) return "unknown";
+  const v = raw.trim().toLowerCase();
+  if (v === "nam") return "male";
+  if (v === "nữ" || v === "nu") return "female";
+  return "unknown";
+}
+
+/**
+ * After upserting a vietmis_patients row, ensure a matching clients row exists.
+ * - If vietmis_patients.client_id is NULL: generate UUID, INSERT clients, link back.
+ * - If client_id exists: UPDATE clients demographics.
+ * Preserves tags and agent_notes on UPDATE.
+ */
+async function ensureClientLinked(insert: VietmisPatientInsert): Promise<void> {
+  // Get the DB id and current client_id for this patient
+  const vpRes = await query<{ id: number; client_id: string | null }>(
+    "SELECT id, client_id FROM vietmis_patients WHERE patient_code = $1",
+    [insert.patient_code],
+  );
+  const vp = vpRes.rows[0];
+  if (!vp) return;  // upsert failed silently — skip
+
+  const birthYear  = parseBirthYear(insert.age_birth_raw ?? null);
+  const gender     = mapGender(insert.gender_raw ?? null);
+  const latestPresc = await query<{ prescription_code: string }>(
+    `SELECT prescription_code FROM vietmis_prescriptions
+     WHERE patient_code = $1 ORDER BY created_at_unix DESC NULLS LAST LIMIT 1`,
+    [insert.patient_code],
+  );
+  const nextAppt = await query<{ next_exam_date: number }>(
+    `SELECT next_exam_date FROM vietmis_prescriptions
+     WHERE patient_code = $1 AND next_exam_date > $2
+     ORDER BY next_exam_date ASC LIMIT 1`,
+    [insert.patient_code, Math.floor(Date.now() / 1000)],
+  );
+  const latestCode  = latestPresc.rows[0]?.prescription_code ?? null;
+  const nextUnix    = nextAppt.rows[0]?.next_exam_date ?? null;
+  const nextDate    = nextUnix ? new Date(nextUnix * 1000) : null;
+
+  if (!vp.client_id) {
+    // New patient — create client + link
+    const clientId = uuidv7();
+    await query(
+      `INSERT INTO clients
+         (id, zalo_contact_id, full_name, birth_year, gender,
+          phone_normalized, address, job, profile_image_url,
+          latest_prescription_code, next_appointment, tags, agent_notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'{}',NULL)`,
+      [
+        clientId, null, insert.full_name || null, birthYear, gender,
+        insert.phone_normalized, insert.address ?? null, insert.job ?? null,
+        insert.image_url ?? null, latestCode, nextDate,
+      ],
+    );
+    await query(
+      "UPDATE vietmis_patients SET client_id = $1 WHERE id = $2",
+      [clientId, vp.id],
+    );
+  } else {
+    // Existing patient — refresh demographics, preserve tags/agent_notes
+    await query(
+      `UPDATE clients SET
+         full_name                = $1,
+         birth_year               = $2,
+         gender                   = $3,
+         phone_normalized         = $4,
+         address                  = $5,
+         job                      = $6,
+         profile_image_url        = $7,
+         latest_prescription_code = $8,
+         next_appointment         = $9,
+         updated_at               = NOW()
+       WHERE id = $10`,
+      [
+        insert.full_name || null, birthYear, gender,
+        insert.phone_normalized, insert.address ?? null, insert.job ?? null,
+        insert.image_url ?? null, latestCode, nextDate,
+        vp.client_id,
+      ],
+    );
+  }
 }
 
 // ── Per-patient migration ──────────────────────────────────────────────────────
@@ -185,6 +292,7 @@ async function migrateOnePatient(
     };
 
     await upsertPatient(insert);
+    await ensureClientLinked(insert);
 
     // 4. Process attached files
     const files = (profile as any).attachedFiles ?? [];

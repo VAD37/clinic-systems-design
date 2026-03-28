@@ -293,6 +293,34 @@ export async function clearDateRange(page: Page): Promise<void> {
   }
 }
 
+// ── Sorting ────────────────────────────────────────────────────────────────────
+
+/**
+ * Sort the current list table by "Ngày tạo" descending (newest first).
+ *
+ * vietmis uses ASP.NET WebForms postback sorting: clicking a `<th>` once sorts
+ * ascending, clicking again sorts descending. We click twice and wait for the
+ * table to reload after each click.
+ *
+ * Call this AFTER clearDateRange() and BEFORE setMaxPageSize() so the page
+ * size is applied to the already-sorted view.
+ */
+export async function sortByCreatedDateDesc(page: Page, svc = "page-helpers"): Promise<void> {
+  const th = page.locator("th").filter({ hasText: "Ngày tạo" }).first();
+  if ((await th.count()) === 0) {
+    logger.warn(svc, `sortByCreatedDateDesc: "Ngày tạo" header not found — skipping sort`);
+    return;
+  }
+
+  // First click → ascending; second click → descending (newest first)
+  await th.click();
+  await page.waitForLoadState("networkidle");
+  await th.click();
+  await page.waitForLoadState("networkidle");
+
+  logger.info(svc, `Sorted by "Ngày tạo" descending (newest first)`);
+}
+
 // ── Generic full-page scraper ──────────────────────────────────────────────────
 
 /**

@@ -29,7 +29,7 @@ import { getLoggedInPage } from "./auth";
 import { query, closePool } from "../../db/client";
 import { config } from "../../shared/config";
 import { logger } from "../../shared/logger";
-import { clearDateRange, setMaxPageSize, goToPage, getPageCount } from "./page-helpers";
+import { clearDateRange, setMaxPageSize, goToPage, getPageCount, sortByCreatedDateDesc } from "./page-helpers";
 import { extractPrescriptionListRows } from "./prescriptions";
 import { scrapePrescDetailTyped } from "./prescription-detail";
 import { parseViDateToUnix, sanitizeText } from "./parse-utils";
@@ -60,6 +60,7 @@ export async function collectPrescListRows(
 ): Promise<CrawlerPrescriptionListRow[]> {
   await page.goto(config.vietmis.baseUrl + LIST_PATH, { waitUntil: "networkidle" });
   await clearDateRange(page);
+  await sortByCreatedDateDesc(page, SVC);
   await page
     .waitForFunction(
       `(function(){var t=document.querySelector("table tbody");return t&&t.querySelectorAll("tr[data-v]").length>0;})()`,
@@ -122,6 +123,16 @@ export async function upsertPrescriptionRow(p: VietmisPrescriptionInsert): Promi
       p.created_date_raw, p.created_at_unix, p.raw_data,
     ],
   );
+  // Populate FK (idempotent — only fills NULL)
+  await query(
+    `UPDATE vietmis_prescriptions pr
+        SET vietmis_patient_id = vp.id
+       FROM vietmis_patients vp
+      WHERE pr.patient_code = vp.patient_code
+        AND pr.prescription_code = $1
+        AND pr.vietmis_patient_id IS NULL`,
+    [p.prescription_code],
+  );
 }
 
 export async function upsertPrescription(
@@ -170,6 +181,16 @@ export async function upsertPrescription(
       p.created_date_raw, p.created_at_unix, p.raw_data,
     ],
   );
+  // Populate FK (idempotent — only fills NULL)
+  await query(
+    `UPDATE vietmis_prescriptions pr
+        SET vietmis_patient_id = vp.id
+       FROM vietmis_patients vp
+      WHERE pr.patient_code = vp.patient_code
+        AND pr.prescription_code = $1
+        AND pr.vietmis_patient_id IS NULL`,
+    [p.prescription_code],
+  );
 }
 
 /**
@@ -214,6 +235,16 @@ export async function upsertPrescriptionMedicines(
       ],
     );
   }
+  // Populate FK on all medicine rows for this prescription (idempotent)
+  await query(
+    `UPDATE vietmis_prescription_medicines pm
+        SET vietmis_prescription_id = pr.id
+       FROM vietmis_prescriptions pr
+      WHERE pm.prescription_code = pr.prescription_code
+        AND pm.prescription_code = $1
+        AND pm.vietmis_prescription_id IS NULL`,
+    [prescriptionCode],
+  );
 }
 
 // ── Main CLI action ───────────────────────────────────────────────────────────

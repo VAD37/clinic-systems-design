@@ -1,33 +1,45 @@
 /**
- * cron/activities.ts — Light job: poll vietmis "Các hoạt động mới nhất" for new prescriptions.
+ * cron/activities.ts — Poll job: check vietmis "Các hoạt động mới nhất" for new prescriptions.
  *
  * Algorithm:
- *   1. Get lastSeenActivityCode from appCache (persisted across restarts)
+ *   1. Get lastSeenActivityCode from clinic_config DB (persisted, survives restarts)
  *   2. Fetch prescription activity items from vietmis (tab t=1)
  *   3. Find DT codes lexicographically greater than lastSeenActivityCode
- *   4. If none new → update cache as "skipped", return
+ *   4. If none new → return
  *   5. For each new code:
  *      a. Check if patient exists in vietmis_patients (may be new)
- *      b. If patient is new or prescription is new → targeted vietmis crawl
- *      c. syncSingleClient() to push updated data into clients table
- *   6. Update appCache with new lastSeenActivityCode
+ *      b. Upsert prescription row + sync client demographics
+ *   6. Write new lastSeenActivityCode back to clinic_config
  *
  * Note: this module only orchestrates. Actual crawling is in crawler/activities.ts.
- * Prescription upsert reuses migrate-prescriptions.ts logic.
  */
 
-import { fetchPrescriptionActivities }      from "../crawler/activities";
-import { upsertPrescriptionRow }            from "../crawler/migrate-prescriptions";
-import { syncSingleClient }                 from "../sync/clients";
-import { appCache }                     from "../../shared/cache-file";
-import { query }                        from "../../db/client";
-import { logger }                       from "../../shared/logger";
+import { fetchPrescriptionActivities } from "../crawler/activities";
+import { upsertPrescriptionRow }       from "../crawler/migrate-prescriptions";
+import { syncSingleClient }            from "../sync/clients";
+import { query }                       from "../../db/client";
+import { logger }                      from "../../shared/logger";
 
 const SVC = "cron-activities";
 
+async function getLastSeenCode(): Promise<string | null> {
+  const res = await query<{ value: string | null }>(
+    "SELECT value FROM clinic_config WHERE key = 'cron_last_seen_activity_code'",
+  );
+  const val = res.rows[0]?.value;
+  return typeof val === "string" ? val : null;
+}
+
+async function setLastSeenCode(code: string): Promise<void> {
+  await query(
+    `INSERT INTO clinic_config (key, value) VALUES ('cron_last_seen_activity_code', $1)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [JSON.stringify(code)],
+  );
+}
+
 export async function checkAndProcessNewActivities(): Promise<void> {
-  const cache = appCache.get();
-  const lastSeen = cache.jobs["cron-light-activities"].lastSeenActivityCode;
+  const lastSeen = await getLastSeenCode();
 
   logger.info(SVC, "Checking for new prescription activities", { lastSeen: lastSeen ?? "(none)" });
 
@@ -37,19 +49,11 @@ export async function checkAndProcessNewActivities(): Promise<void> {
     items = await fetchPrescriptionActivities();
   } catch (err) {
     logger.error(SVC, "Failed to fetch activities from vietmis", { err: String(err) });
-    await appCache.patch((c) => {
-      c.jobs["cron-light-activities"].lastRunAt  = new Date().toISOString();
-      c.jobs["cron-light-activities"].lastStatus = "error";
-    });
     return;
   }
 
   if (items.length === 0) {
     logger.info(SVC, "No activity items returned");
-    await appCache.patch((c) => {
-      c.jobs["cron-light-activities"].lastRunAt  = new Date().toISOString();
-      c.jobs["cron-light-activities"].lastStatus = "skipped";
-    });
     return;
   }
 
@@ -59,17 +63,13 @@ export async function checkAndProcessNewActivities(): Promise<void> {
     ? items.filter((item) => item.code > lastSeen)
     : items;  // first run — treat all as new
 
-  const newestCode = items.reduce((max, item) =>
-    item.code > max ? item.code : max, items[0]!.code,
+  const newestCode = items.reduce(
+    (max, item) => (item.code > max ? item.code : max),
+    items[0]!.code,
   );
 
   if (newItems.length === 0) {
     logger.info(SVC, "No new activities since last check", { newestCode });
-    await appCache.patch((c) => {
-      c.jobs["cron-light-activities"].lastRunAt            = new Date().toISOString();
-      c.jobs["cron-light-activities"].lastStatus           = "skipped";
-      c.jobs["cron-light-activities"].lastSeenActivityCode = newestCode;
-    });
     return;
   }
 
@@ -83,20 +83,18 @@ export async function checkAndProcessNewActivities(): Promise<void> {
 
   for (const item of newItems) {
     try {
-      // a. Check if patient exists in vietmis_patients
       const patientRes = await query<{ id: number }>(
         "SELECT id FROM vietmis_patients WHERE patient_code = $1",
         [item.patientId],
       );
 
       if (patientRes.rows.length === 0) {
-        // New patient — skip detailed upsert here; heavy job will pick them up.
-        // We still note the prescription so the code advances.
-        logger.info(SVC, `New patient ${item.patientId} detected — heavy job will handle full sync`);
+        // New patient — daily sync-patients job will handle full profile scrape
+        logger.info(SVC, `New patient ${item.patientId} detected — sync-patients job will handle`);
       } else {
         const vietmisPatientId = patientRes.rows[0]!.id;
 
-        // b. Upsert prescription (code + patient ref only — no detail scrape here)
+        // Upsert prescription (activity data only — no detail scrape)
         await upsertPrescriptionRow({
           prescription_code:  item.code,
           patient_code:       item.patientId,
@@ -113,7 +111,7 @@ export async function checkAndProcessNewActivities(): Promise<void> {
           raw_data:           item,
         });
 
-        // c. Sync client demographics
+        // Sync client demographics for this patient
         await syncSingleClient(vietmisPatientId);
       }
 
@@ -124,12 +122,8 @@ export async function checkAndProcessNewActivities(): Promise<void> {
     }
   }
 
-  // 4. Update cache
-  await appCache.patch((c) => {
-    c.jobs["cron-light-activities"].lastRunAt            = new Date().toISOString();
-    c.jobs["cron-light-activities"].lastStatus           = failed > 0 ? "error" : "ok";
-    c.jobs["cron-light-activities"].lastSeenActivityCode = newestCode;
-  });
+  // 4. Persist new cursor to DB
+  await setLastSeenCode(newestCode);
 
   logger.info(SVC, "Activity check complete", { processed, failed, newestCode });
 }

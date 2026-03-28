@@ -40,6 +40,7 @@ import {
   extractTableRows,
   extractTableHeaders,
   clearDateRange,
+  sortByCreatedDateDesc,
 } from "./page-helpers";
 
 const SVC = "patient-detail";
@@ -282,6 +283,7 @@ export async function collectPatientListRows(
   logger.info(SVC, `Loading patient list (structured): ${url}`);
   await page.goto(url, { waitUntil: "networkidle" });
   await clearDateRange(page);
+  await sortByCreatedDateDesc(page, SVC);
   await setMaxPageSize(page, SVC);
 
   const totalPages = await getPageCount(page);

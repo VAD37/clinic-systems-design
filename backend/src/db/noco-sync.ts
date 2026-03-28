@@ -61,11 +61,13 @@ async function signIn(): Promise<string> {
 interface WorkspaceItem { id: string; title: string }
 interface BaseItem      { id: string; title: string; sources?: { id: string; type: string }[] }
 
-async function findBaseWithPgSource(token: string): Promise<string | null> {
+async function findAllPgBases(token: string): Promise<{ id: string; title: string }[]> {
   const ws = await fetchJson<{ list?: WorkspaceItem[] }>(
     `${NOCO_URL}/api/v3/meta/workspaces`,
     { headers: headers(token) },
   );
+
+  const found: { id: string; title: string }[] = [];
 
   for (const w of ws.list ?? []) {
     const bases = await fetchJson<{ list?: BaseItem[] }>(
@@ -74,10 +76,11 @@ async function findBaseWithPgSource(token: string): Promise<string | null> {
     );
     for (const b of bases.list ?? []) {
       const hasPg = (b.sources ?? []).some((s) => s.type === "pg");
-      if (hasPg) return b.id;
+      if (hasPg) found.push({ id: b.id, title: b.title });
     }
   }
-  return null;
+
+  return found;
 }
 
 // ── Sync ──────────────────────────────────────────────────────────────────────
@@ -114,17 +117,19 @@ export async function nocoSync(): Promise<void> {
   }
 
   try {
-    const token  = await signIn();
-    const baseId = await findBaseWithPgSource(token);
+    const token = await signIn();
+    const bases = await findAllPgBases(token);
 
-    if (!baseId) {
+    if (bases.length === 0) {
       console.log("[noco:sync] No Postgres-connected base found in NocoDB — skipping.");
       console.log("  → Connect Postgres in the NocoDB UI first (Base Settings → Data Sources)");
       return;
     }
 
-    await syncBase(token, baseId);
-    console.log(`[noco:sync] sync applied to base ${baseId} ✓`);
+    for (const base of bases) {
+      await syncBase(token, base.id);
+      console.log(`[noco:sync] sync applied to base ${base.id} (${base.title}) ✓`);
+    }
   } catch (err: unknown) {
     // Non-fatal — db:init should still succeed
     console.warn("[noco:sync] sync failed (non-fatal):", err instanceof Error ? err.message : err);

@@ -119,12 +119,12 @@ ALTER TABLE vietmis_patients
   ADD COLUMN IF NOT EXISTS last_exam_date_raw TEXT;   -- "Ngày khám gần nhất" from patient list HTML
 
 -- ── 6. Clients ────────────────────────────────────────────────────────────────
--- App-level patient/client table. Demographics sourced from vietmis.
--- Operational state (tags, agent_notes) is managed by cron/zalo — never overwritten by vietmis sync.
+-- PRIMARY patient record. Created first; vietmis_patients FKs back to this table.
+-- Operational state (tags, agent_notes) managed by cron/zalo — never overwritten by vietmis sync.
+-- Tags are a DERIVED CACHE from patient_workflows. Source of truth is patient_workflows.
 
 CREATE TABLE IF NOT EXISTS clients (
   id                       UUID         PRIMARY KEY,           -- UUIDv7, generated in app code
-  vietmis_patient_id       BIGINT       REFERENCES vietmis_patients(id),
   zalo_contact_id          BIGINT,                             -- future FK to zalo_contacts
   full_name                TEXT,
   birth_year               INTEGER,
@@ -136,39 +136,113 @@ CREATE TABLE IF NOT EXISTS clients (
   latest_prescription_code TEXT,                               -- most recent DT... code
   next_appointment         TIMESTAMPTZ,                        -- from vietmis
   -- Operational state — managed by cron/zalo, NOT touched by vietmis sync
-  tags                     TEXT[]       NOT NULL DEFAULT '{}', -- e.g. ["zalo_reminder_done","needs_followup"]
+  tags                     TEXT[]       NOT NULL DEFAULT '{}', -- derived cache of patient_workflows status
   agent_notes              TEXT,                               -- AI agent memory for this patient
   created_at               TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_at               TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS clients_vietmis_idx
-  ON clients (vietmis_patient_id) WHERE vietmis_patient_id IS NOT NULL;
+-- Drop old FK column from clients (vietmis_patients now FKs to clients, not the reverse)
+ALTER TABLE clients DROP COLUMN IF EXISTS vietmis_patient_id;
 
--- ── 7. Client Operation Runs ──────────────────────────────────────────────────
--- One row per pipeline execution (Zalo send, reminder, etc.).
--- No UNIQUE constraint — multiple concurrent runs on same patient are valid.
--- stages_done is append-only: each stage completion appends an OperationStageEntry object.
+-- ── 6b. Add client_id FK to vietmis_patients ─────────────────────────────────
+-- Reverse the relationship: vietmis_patients.client_id → clients.id
 
-CREATE TABLE IF NOT EXISTS client_operation_runs (
-  id             UUID         PRIMARY KEY,            -- UUIDv7, generated in app code
-  client_id      UUID         NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-  operation_code TEXT         NOT NULL,               -- "zalo-prescription-send", "zalo-reminder"
-  status         TEXT         NOT NULL DEFAULT 'pending'
-                 CHECK (status IN ('pending','running','done','failed','cancelled')),
-  current_stage  INTEGER      NOT NULL DEFAULT 0,     -- 0=not started, N=at stage N
-  stages_done    JSONB        NOT NULL DEFAULT '[]',  -- append-only OperationStageEntry[]
-  context        JSONB        NOT NULL DEFAULT '{}',  -- immutable input params for this run
-  created_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-  updated_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+ALTER TABLE vietmis_patients
+  ADD COLUMN IF NOT EXISTS client_id UUID REFERENCES clients(id) ON DELETE SET NULL;
+
+-- UNIQUE: one vietmis_patient ↔ one client (NULL = not yet linked, allowed multiple times)
+CREATE UNIQUE INDEX IF NOT EXISTS vp_client_id_unique_idx ON vietmis_patients (client_id)
+  WHERE client_id IS NOT NULL;
+
+-- ── 6c. Add FK columns to vietmis_prescriptions ───────────────────────────────
+-- Keep patient_code (TEXT) as readable business key; add BIGINT FK for relational integrity.
+
+ALTER TABLE vietmis_prescriptions
+  ADD COLUMN IF NOT EXISTS vietmis_patient_id BIGINT REFERENCES vietmis_patients(id) ON DELETE CASCADE;
+
+CREATE INDEX IF NOT EXISTS vpresc_patient_id_idx ON vietmis_prescriptions (vietmis_patient_id)
+  WHERE vietmis_patient_id IS NOT NULL;
+
+-- Backfill from existing data (idempotent: only fills NULL rows)
+UPDATE vietmis_prescriptions pr
+   SET vietmis_patient_id = vp.id
+  FROM vietmis_patients vp
+ WHERE pr.patient_code = vp.patient_code
+   AND pr.vietmis_patient_id IS NULL;
+
+-- ── 6d. Add FK columns to vietmis_prescription_medicines ──────────────────────
+-- Replace soft prescription_code link with hard BIGINT FK.
+
+ALTER TABLE vietmis_prescription_medicines
+  ADD COLUMN IF NOT EXISTS vietmis_prescription_id BIGINT REFERENCES vietmis_prescriptions(id) ON DELETE CASCADE;
+
+CREATE INDEX IF NOT EXISTS vpm_prescription_id_idx ON vietmis_prescription_medicines (vietmis_prescription_id)
+  WHERE vietmis_prescription_id IS NOT NULL;
+
+-- Backfill from existing data (idempotent)
+UPDATE vietmis_prescription_medicines pm
+   SET vietmis_prescription_id = pr.id
+  FROM vietmis_prescriptions pr
+ WHERE pm.prescription_code = pr.prescription_code
+   AND pm.vietmis_prescription_id IS NULL;
+
+-- ── 6e. Add FK columns to vietmis_patient_files ───────────────────────────────
+-- Keep patient_code (TEXT) as readable key; add BIGINT FK for joins.
+
+ALTER TABLE vietmis_patient_files
+  ADD COLUMN IF NOT EXISTS vietmis_patient_id BIGINT REFERENCES vietmis_patients(id) ON DELETE CASCADE;
+
+CREATE INDEX IF NOT EXISTS vpf_patient_id_idx ON vietmis_patient_files (vietmis_patient_id)
+  WHERE vietmis_patient_id IS NOT NULL;
+
+-- Backfill from existing data (idempotent)
+UPDATE vietmis_patient_files pf
+   SET vietmis_patient_id = vp.id
+  FROM vietmis_patients vp
+ WHERE pf.patient_code = vp.patient_code
+   AND pf.vietmis_patient_id IS NULL;
+
+-- ── 7. Patient Workflows ───────────────────────────────────────────────────────
+-- Source of truth for all workflow state. One row per active operation.
+-- Multiple rows per patient are valid (e.g. medicine_sms + checkup_reminder coexist).
+-- NocoDB: link patient_id → clients for inline display of patient name, phone, etc.
+
+DROP TABLE IF EXISTS client_operation_runs;  -- replaced by patient_workflows
+
+CREATE TABLE IF NOT EXISTS patient_workflows (
+  id           UUID         PRIMARY KEY,           -- UUIDv7, generated in app code
+  patient_id   UUID         NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+  workflow     TEXT         NOT NULL,              -- 'checkin' | 'post_exam' | 'reminder'
+  stage        TEXT         NOT NULL,              -- 'new_import' | 'medicine_sms' | 'checkup_reminder' | 'post_exam_followup'
+  status       TEXT         NOT NULL DEFAULT 'pending'
+               CHECK (status IN ('pending', 'running', 'paused', 'done', 'failed')),
+  scheduled_at TIMESTAMPTZ,                        -- when to act (null = immediately)
+  metadata     JSONB        NOT NULL DEFAULT '{}', -- next_exam_date, retry_count, zalo_msg_id, etc.
+  created_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  updated_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS cor_client_id_idx ON client_operation_runs (client_id);
-CREATE INDEX IF NOT EXISTS cor_code_idx      ON client_operation_runs (operation_code);
-CREATE INDEX IF NOT EXISTS cor_status_idx    ON client_operation_runs (status)
+CREATE INDEX IF NOT EXISTS pw_patient_id_idx     ON patient_workflows (patient_id);
+CREATE INDEX IF NOT EXISTS pw_status_sched_idx   ON patient_workflows (scheduled_at)
+  WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS pw_workflow_stage_idx ON patient_workflows (workflow, stage);
+CREATE INDEX IF NOT EXISTS pw_status_active_idx  ON patient_workflows (status)
   WHERE status IN ('pending', 'running');
+
+-- ── 8. Cron toggle + activity cursor keys ─────────────────────────────────────
+-- Per-job enabled flags (toggle without restart) + poll cursor.
+
+INSERT INTO clinic_config (key, value) VALUES
+  ('cron_sync_patients_enabled',     'false'),
+  ('cron_poll_new_patients_enabled', 'false'),
+  ('cron_reminder_check_enabled',    'false'),
+  ('cron_post_exam_check_enabled',   'false'),
+  ('cron_admin_digest_enabled',      'false'),
+  ('cron_last_seen_activity_code',   'null')
+ON CONFLICT (key) DO NOTHING;
 
 -- ── Version bump ──────────────────────────────────────────────────────────────
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '"0.3.0"')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '"0.5.0"')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

@@ -1,80 +1,127 @@
 /**
- * cron/scheduler.ts — Register and start background cron jobs.
+ * cron/scheduler.ts — Register and start all background cron jobs.
  *
- * Two job types:
- *   heavy  daily at 02:00 VN (default) — refresh last N days of patients + sync clients
- *   light  every 5 min (default)       — poll vietmis activity tab for new prescriptions
+ * Five job types:
+ *   sync-patients      daily (default 02:00 VN) — full patient+prescription crawl → sync clients
+ *   poll-new-patients  every N min (default 5)  — detect new prescriptions in activity tab
+ *   reminder-check     daily (default 15:00 VN) — send scheduled Zalo reminders
+ *   post-exam-check    daily (default 16:00 VN) — send post-examination follow-ups
+ *   admin-digest       daily (default 14:00 VN) — send admin summary message
  *
- * Schedules and intervals are loaded from appCache (which merges DB overrides from clinic_config).
- * An in-memory Set prevents the same job from running concurrently with itself.
- *
- * Heavy jobs: skip silently if already running (log warning).
- * Light jobs: skip silently if already running (no log — expected at startup).
+ * Schedules loaded from appCache (merges clinic_config DB overrides) at startup.
+ * Per-job enabled toggles are read from clinic_config on EACH tick — toggle without restart.
+ * An in-memory Set prevents concurrent execution of the same job.
  */
 
 import cron from "node-cron";
-import { appCache }                         from "../../shared/cache-file";
-import { runService }                       from "../../shared/runner";
-import { logger }                           from "../../shared/logger";
-import { crawlerRefreshPatientsForDays }    from "../crawler/refresh-patients";
-import { syncClientsFromVietmis }           from "../sync/clients";
-import { checkAndProcessNewActivities }     from "./activities";
-import type { JobName }                     from "../../shared/schema";
+import { appCache }                      from "../../shared/cache-file";
+import { runService }                    from "../../shared/runner";
+import { logger }                        from "../../shared/logger";
+import { query }                         from "../../db/client";
+import { crawlerRefreshPatientsForDays } from "../crawler/refresh-patients";
+import { syncClientsFromVietmis }        from "../sync/clients";
+import { checkAndProcessNewActivities }  from "./activities";
+import type { ClinicConfigKey, JobName } from "../../shared/schema";
 
 const SVC = "cron";
 
 const runningJobs = new Set<JobName>();
 
+/** Read per-job enabled flag from clinic_config. Defaults to true if key is missing. */
+async function isEnabled(key: ClinicConfigKey): Promise<boolean> {
+  try {
+    const res = await query<{ value: unknown }>(
+      "SELECT value FROM clinic_config WHERE key = $1",
+      [key],
+    );
+    const val = res.rows[0]?.value;
+    return val !== false;  // missing key → enabled; explicit false → disabled
+  } catch {
+    return true;  // DB error → default enabled
+  }
+}
+
+/** Guard: skip if job already running OR disabled in DB. Returns true if job should run. */
+async function tryAcquire(jobName: JobName, enabledKey: ClinicConfigKey): Promise<boolean> {
+  if (runningJobs.has(jobName)) return false;
+  if (!(await isEnabled(enabledKey))) {
+    logger.info(SVC, `${jobName} is disabled — skipping`);
+    return false;
+  }
+  runningJobs.add(jobName);
+  return true;
+}
+
 export async function startCronScheduler(): Promise<void> {
   await appCache.refresh();
-  const cache = appCache.get();
-  const { cronConfig } = cache;
+  const { cronConfig } = appCache.get();
 
-  // ── Heavy: daily patient refresh ────────────────────────────────────────────
-  cron.schedule(cronConfig.heavySchedule, () => {
-    const jobName: JobName = "cron-heavy-patient-refresh";
-
-    if (runningJobs.has(jobName)) {
-      logger.warn(SVC, "heavy job already running — skipping this trigger");
-      return;
-    }
-
-    runningJobs.add(jobName);
-
-    runService("cron:heavy-patient-refresh", async () => {
-      const refreshResult = await crawlerRefreshPatientsForDays(cronConfig.heavyDaysLookback);
-      logger.info(SVC, "heavy crawl complete", refreshResult);
-
-      const syncResult = await syncClientsFromVietmis();
-      logger.info(SVC, "heavy sync complete", syncResult);
-
-      await appCache.patch((c) => {
-        c.jobs["cron-heavy-patient-refresh"].lastRunAt  = new Date().toISOString();
-        c.jobs["cron-heavy-patient-refresh"].lastStatus = "ok";
-      });
-    }).finally(() => {
-      runningJobs.delete(jobName);
+  // ── 1. sync-patients: daily full crawl + client sync ──────────────────────
+  cron.schedule(cronConfig.syncPatientsSchedule, () => {
+    const job: JobName = "cron-sync-patients";
+    tryAcquire(job, "cron_sync_patients_enabled").then((ok) => {
+      if (!ok) return;
+      runService("cron:sync-patients", async () => {
+        const refreshResult = await crawlerRefreshPatientsForDays(3);
+        logger.info(SVC, "sync-patients crawl complete", refreshResult);
+        const syncResult = await syncClientsFromVietmis();
+        logger.info(SVC, "sync-patients client sync complete", syncResult);
+      }).finally(() => runningJobs.delete(job));
     });
   });
 
-  // ── Light: activity poll ─────────────────────────────────────────────────────
-  const lightMs = cronConfig.lightIntervalMinutes * 60 * 1000;
-
+  // ── 2. poll-new-patients: frequent activity poll ───────────────────────────
+  const pollMs = cronConfig.pollIntervalMinutes * 60 * 1000;
   setInterval(() => {
-    const jobName: JobName = "cron-light-activities";
+    const job: JobName = "cron-poll-new-patients";
+    tryAcquire(job, "cron_poll_new_patients_enabled").then((ok) => {
+      if (!ok) return;
+      runService("cron:poll-new-patients", () => checkAndProcessNewActivities())
+        .finally(() => runningJobs.delete(job));
+    });
+  }, pollMs);
 
-    if (runningJobs.has(jobName)) return;  // already running — skip silently
+  // ── 3. reminder-check: daily Zalo reminder sending ────────────────────────
+  cron.schedule(cronConfig.reminderCheckSchedule, () => {
+    const job: JobName = "cron-reminder-check";
+    tryAcquire(job, "cron_reminder_check_enabled").then((ok) => {
+      if (!ok) return;
+      runService("cron:reminder-check", async () => {
+        // TODO: implement Zalo reminder logic
+        logger.info(SVC, "reminder-check: stub — not yet implemented");
+      }).finally(() => runningJobs.delete(job));
+    });
+  });
 
-    runningJobs.add(jobName);
+  // ── 4. post-exam-check: daily post-examination follow-ups ─────────────────
+  cron.schedule(cronConfig.postExamCheckSchedule, () => {
+    const job: JobName = "cron-post-exam-check";
+    tryAcquire(job, "cron_post_exam_check_enabled").then((ok) => {
+      if (!ok) return;
+      runService("cron:post-exam-check", async () => {
+        // TODO: implement post-exam follow-up logic
+        logger.info(SVC, "post-exam-check: stub — not yet implemented");
+      }).finally(() => runningJobs.delete(job));
+    });
+  });
 
-    runService("cron:light-activities", () => checkAndProcessNewActivities())
-      .finally(() => {
-        runningJobs.delete(jobName);
-      });
-  }, lightMs);
+  // ── 5. admin-digest: daily admin summary ──────────────────────────────────
+  cron.schedule(cronConfig.adminDigestSchedule, () => {
+    const job: JobName = "cron-admin-digest";
+    tryAcquire(job, "cron_admin_digest_enabled").then((ok) => {
+      if (!ok) return;
+      runService("cron:admin-digest", async () => {
+        // TODO: implement admin digest logic
+        logger.info(SVC, "admin-digest: stub — not yet implemented");
+      }).finally(() => runningJobs.delete(job));
+    });
+  });
 
   logger.info(SVC, "scheduler started", {
-    heavySchedule:        cronConfig.heavySchedule,
-    lightIntervalMinutes: cronConfig.lightIntervalMinutes,
+    syncPatientsSchedule:  cronConfig.syncPatientsSchedule,
+    pollIntervalMinutes:   cronConfig.pollIntervalMinutes,
+    reminderCheckSchedule: cronConfig.reminderCheckSchedule,
+    postExamCheckSchedule: cronConfig.postExamCheckSchedule,
+    adminDigestSchedule:   cronConfig.adminDigestSchedule,
   });
 }

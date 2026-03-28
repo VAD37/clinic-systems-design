@@ -85,3 +85,9 @@ volumes:
   postgres_data:
   nocodb_data:
   minio_data:
+  # TODO: add cache_data volume for CACHE_DIR once cron schedule config is finalized
+  # cache_data:
+  # Then add to backend service:
+  #   volumes:
+  #     - cache_data:/data/cache
+  # And set env: CACHE_DIR=/data/cache
