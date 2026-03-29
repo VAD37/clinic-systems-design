@@ -15,7 +15,7 @@
  */
 
 import { fetchPrescriptionActivities } from "../vietmis-crawler/activities";
-import { upsertPrescriptionRow }       from "../vietmis-crawler/migrate-prescriptions";
+import { upsertVietmisPrescriptionRow } from "../db-sync/upsert-prescriptions";
 import { syncSingleClient }            from "../db-sync/clients";
 import { createWorkflow }              from "../../shared/db/workflows";
 import { query }                       from "../../db/client";
@@ -96,7 +96,7 @@ export async function checkAndProcessNewActivities(): Promise<void> {
         const vp = patientRes.rows[0]!;
 
         // Upsert prescription (activity data only — no detail scrape)
-        await upsertPrescriptionRow({
+        await upsertVietmisPrescriptionRow({
           prescription_code:  item.code,
           patient_code:       item.patientId,
           row_id:             null,
