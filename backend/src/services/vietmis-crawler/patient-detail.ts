@@ -25,7 +25,6 @@
  *   npm run crawler -- --action=debug-patient-details --codes=BN990000005
  */
 
-import ExcelJS from "exceljs";
 import fs from "fs/promises";
 import path from "path";
 import type { BrowserContext, Page } from "playwright";
@@ -46,13 +45,6 @@ import {
 const SVC = "patient-detail";
 const LIST_PATH = "/_a1_1-117_14-patient_2-1.html";
 const EXPORTS_DIR = path.resolve("exports");
-
-const OUTPUT_HEADERS = [
-  "Mã BN", "Họ tên", "Tuổi/Năm sinh", "Giới tính",
-  "Điện thoại", "Địa chỉ", "Nghề nghiệp", "Ghi chú BN", "Ảnh",
-  "Ngày khám", "Mã đơn thuốc", "Chẩn đoán", "Lời dặn", "Ngày tái khám",
-  "Files đính kèm", "Data Quality",
-];
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -636,47 +628,6 @@ export async function downloadImage(
   }
 }
 
-// ── Streaming Excel writer ─────────────────────────────────────────────────────
-
-/**
- * Creates a streaming xlsx writer. Rows are committed to disk immediately —
- * memory usage is O(1 patient) regardless of total dataset size.
- *
- * The "Data Quality" column is included for validation purposes.
- * When writing to DB instead of Excel, skip this writer and use toDbInsert() directly.
- */
-async function createStreamWriter(filename: string): Promise<{
-  addRow: (row: (string | number)[]) => void;
-  finish: (meta: { sourceUrl: string; rowCount: number; durationMs: number }) => Promise<void>;
-}> {
-  await fs.mkdir(EXPORTS_DIR, { recursive: true });
-
-  const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({ filename, useStyles: true });
-  const dataSheet = workbook.addWorksheet("Data");
-
-  const headerRow = dataSheet.addRow(OUTPUT_HEADERS);
-  headerRow.font = { bold: true };
-  headerRow.commit();
-
-  return {
-    addRow(row) {
-      dataSheet.addRow(row).commit();
-    },
-    async finish(meta) {
-      dataSheet.commit();
-
-      const metaSheet = workbook.addWorksheet("Metadata");
-      metaSheet.addRow(["Source URL", meta.sourceUrl]).commit();
-      metaSheet.addRow(["Export Date", new Date().toISOString()]).commit();
-      metaSheet.addRow(["Row Count", meta.rowCount]).commit();
-      metaSheet.addRow(["Duration (ms)", meta.durationMs]).commit();
-      metaSheet.addRow(["Headers", OUTPUT_HEADERS.join(", ")]).commit();
-      metaSheet.commit();
-
-      await workbook.commit();
-    },
-  };
-}
 
 // ── Shared arg parser ──────────────────────────────────────────────────────────
 
@@ -726,120 +677,3 @@ export async function crawlerPatientDetailDebug(): Promise<void> {
   await closeBrowser();
 }
 
-// ── Full export action (streaming Excel) ──────────────────────────────────────
-
-export async function crawlerPatientDetail(): Promise<void> {
-  const start = Date.now();
-  const args = parseArgs();
-
-  const limit = args.limit ? Number.parseInt(args.limit, 10) : null;
-  if (limit !== null && (!Number.isInteger(limit) || limit <= 0)) {
-    console.error("[scrape-patient-details] --limit must be a positive integer");
-    process.exit(1);
-  }
-
-  const context = await getBrowserContext();
-  const page = await getLoggedInPage(context);
-
-  // ── Collect BN codes ──────────────────────────────────────────────────────
-  let codes: string[];
-  if (args.codes) {
-    codes = args.codes.split(",").map((c) => c.trim()).filter(Boolean);
-    logger.info(SVC, `Using ${codes.length} code(s) from --codes`);
-    if (limit !== null && codes.length > limit) {
-      codes = codes.slice(0, limit);
-      logger.info(SVC, `Applied --limit=${limit} to --codes list`);
-    }
-  } else {
-    codes = await collectBnCodes(page, limit ?? undefined);
-  }
-
-  if (codes.length === 0) {
-    logger.warn(SVC, "No BN codes found.");
-    await closeBrowser();
-    return;
-  }
-
-  logger.info(SVC, `Scraping ${codes.length} patient profile(s)...`);
-
-  // ── Setup streaming writer ────────────────────────────────────────────────
-  const filename = limit !== null ? `patients-${limit}.xlsx` : "patient-details.xlsx";
-  const filepath = path.join(EXPORTS_DIR, filename);
-  const writer = await createStreamWriter(filepath);
-
-  let totalRows = 0;
-
-  // ── Scrape each patient ───────────────────────────────────────────────────
-  for (let i = 0; i < codes.length; i++) {
-    const patientId = codes[i];
-    const t0 = Date.now();
-
-    try {
-      const raw = await scrapePatientProfile(page, patientId);
-      const profile = sanitizeProfile(raw);
-
-      if (profile.qualityIssues.length > 0) {
-        logger.warn(SVC, `[FAULTY] ${profile.patientId}: ${profile.qualityIssues.map((q) => q.issue).join(", ")}`);
-      }
-
-      const localImage = profile.imageUrl
-        ? await downloadImage(context, profile.imageUrl, patientId)
-        : "";
-
-      const qualityNote = profile.qualityIssues.length > 0
-        ? profile.qualityIssues.map((q) => `${q.field}:${q.issue}`).join("; ")
-        : "";
-
-      const filesSummary = profile.attachedFiles.length > 0
-        ? profile.attachedFiles.map((f) => f.title).join("; ")
-        : "";
-
-      const base = [
-        profile.patientId || patientId,
-        profile.name,
-        profile.ageBirth,
-        profile.gender,
-        profile.phone,
-        profile.address,
-        profile.job,
-        profile.notes,
-        localImage,
-      ];
-
-      if (profile.exams.length === 0) {
-        writer.addRow([...base, "", "", "", "", "", filesSummary, qualityNote]);
-        totalRows++;
-      } else {
-        for (let ei = 0; ei < profile.exams.length; ei++) {
-          const exam = profile.exams[ei];
-          // File summary and quality note only on first exam row
-          writer.addRow([
-            ...base,
-            exam.date, exam.prescriptionId, exam.diagnosis, exam.note, exam.revisitDate,
-            ei === 0 ? filesSummary : "",
-            ei === 0 ? qualityNote  : "",
-          ]);
-          totalRows++;
-        }
-      }
-
-      logger.info(
-        SVC,
-        `${i + 1}/${codes.length} ${patientId}: name=${profile.name || "—"} phone=${profile.phone || "—"} image=${localImage || "none"} exams=${profile.exams.length} files=${profile.attachedFiles.length} quality=${profile.qualityIssues.length === 0 ? "ok" : profile.qualityIssues.length + " issues"} (${Date.now() - t0}ms)`,
-      );
-    } catch (err) {
-      logger.error(SVC, `Failed: ${patientId}`, { error: err instanceof Error ? err.message : String(err) });
-    }
-  }
-
-  // ── Commit Excel file ─────────────────────────────────────────────────────
-  const durationMs = Date.now() - start;
-  await writer.finish({
-    sourceUrl: `${config.vietmis.baseUrl}/patient/{BN...}`,
-    rowCount: totalRows,
-    durationMs,
-  });
-
-  logger.info(SVC, `Done: ${totalRows} rows from ${codes.length} patients → ${filename}`, { durationMs });
-  await closeBrowser();
-}

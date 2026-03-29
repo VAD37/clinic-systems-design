@@ -17,29 +17,12 @@
  * page.evaluate() to parse the Bệnh nhân cell as HTML, extracting:
  *   name, patientCode, genderRaw, ageRaw
  *
- * Output: exports/prescriptions{-p4-p7}.xlsx
- *
- * CLI: npm run crawler -- --action=scrape-prescriptions [--from-page=N] [--to-page=M] [--limit=N]
+ * Pure scraping functions — Excel/CLI code moved to db-sync/.
  */
 
 import type { Page } from "playwright";
-import { getBrowserContext, closeBrowser } from "./browser";
-import { getLoggedInPage } from "./auth";
-import { config } from "../../shared/config";
-import { logger } from "../../shared/logger";
-import { writeXlsx } from "./xlsx-writer";
-import { clearDateRange, setMaxPageSize, getPageCount, goToPage } from "./page-helpers";
 import { parseViDateToUnix, parseGenderAge } from "./parse-utils";
 import type { CrawlerPrescriptionListRow } from "../../shared/schema";
-
-const SVC = "prescriptions";
-const PAGE_PATH = "/_a1_1-117_14-presc_2-1.html";
-
-const OUTPUT_HEADERS = [
-  "#", "Mã đơn thuốc", "Tên bệnh nhân", "Mã bệnh nhân",
-  "Giới tính", "Tuổi", "Chẩn đoán", "Ngày tái khám",
-  "Người lập", "Ngày tạo (raw)", "Ngày tạo (unix)",
-];
 
 // ── Typed row extractor ────────────────────────────────────────────────────────
 
@@ -142,7 +125,7 @@ export async function extractPrescriptionListRows(page: Page): Promise<CrawlerPr
 
 // ── Convert to Excel row ──────────────────────────────────────────────────────
 
-function toExcelRow(r: CrawlerPrescriptionListRow, index: number): string[] {
+export function toExcelRow(r: CrawlerPrescriptionListRow, index: number): string[] {
   const { genderRaw, age } = parseGenderAge(`(${r.patient.genderRaw} - ${r.patient.ageRaw})`);
   const createdAtUnix = parseViDateToUnix(r.createdDateRaw);
   return [
@@ -158,81 +141,4 @@ function toExcelRow(r: CrawlerPrescriptionListRow, index: number): string[] {
     r.createdDateRaw,
     createdAtUnix !== null ? String(createdAtUnix) : "",
   ];
-}
-
-// ── Arg parser ────────────────────────────────────────────────────────────────
-
-function parseArgs(): Record<string, string> {
-  return Object.fromEntries(
-    process.argv.slice(2).map((a) => {
-      const [k, v] = a.replace(/^--/, "").split("=");
-      return [k, v ?? "true"];
-    }),
-  );
-}
-
-// ── Main export action ────────────────────────────────────────────────────────
-
-export async function crawlerScrapePrescritions(): Promise<void> {
-  const start = Date.now();
-  const args  = parseArgs();
-
-  const limit    = args.limit    ? Number.parseInt(args.limit,    10) : null;
-  const fromPage = args["from-page"] ? Number.parseInt(args["from-page"], 10) : undefined;
-  const toPage   = args["to-page"]   ? Number.parseInt(args["to-page"],   10) : undefined;
-
-  if (limit !== null && (!Number.isInteger(limit) || limit <= 0)) {
-    console.error("[scrape-prescriptions] --limit must be a positive integer");
-    process.exit(1);
-  }
-
-  const context = await getBrowserContext();
-  const page    = await getLoggedInPage(context);
-
-  // Navigate and set up filters / page size
-  const url = config.vietmis.baseUrl + PAGE_PATH;
-  await page.goto(url, { waitUntil: "networkidle" });
-  await clearDateRange(page);
-  await setMaxPageSize(page, SVC);
-
-  const totalPages = await getPageCount(page);
-  const from = Math.max(1, fromPage ?? 1);
-  const to   = Math.min(totalPages, toPage ?? totalPages);
-
-  logger.info(SVC, `${totalPages} total page(s), scraping pages ${from}–${to}`);
-
-  const allRows: CrawlerPrescriptionListRow[] = [];
-
-  for (let p = from; p <= to; p++) {
-    if (limit !== null && allRows.length >= limit) {
-      logger.info(SVC, `Reached limit ${limit} at page ${p - 1}, stopping`);
-      break;
-    }
-    const t0 = Date.now();
-    if (p > 1) await goToPage(page, p);
-    const rows = await extractPrescriptionListRows(page);
-    allRows.push(...rows);
-    logger.info(SVC, `Page ${p}/${totalPages}: ${rows.length} rows (${Date.now() - t0}ms)`);
-  }
-
-  const outputRows = limit !== null ? allRows.slice(0, limit) : allRows;
-
-  // Build output filename
-  const pageTag  = (fromPage !== undefined || toPage !== undefined)
-    ? `-p${from}-p${to}` : "";
-  const limitTag = limit !== null ? `-${limit}` : "";
-  const outputName = args.output ?? `prescriptions${pageTag}${limitTag}`;
-
-  const excelRows  = outputRows.map((r, i) => toExcelRow(r, i));
-  const durationMs = Date.now() - start;
-
-  const filepath = await writeXlsx(outputName, OUTPUT_HEADERS, excelRows, {
-    sourceUrl: url,
-    rowCount:  outputRows.length,
-    durationMs,
-    overwrite: true,
-  });
-
-  logger.info(SVC, `Done: ${outputRows.length} rows → ${filepath}`, { durationMs });
-  await closeBrowser();
 }

@@ -18,21 +18,15 @@
  *   npm run crawler -- --action=scrape-presc-details  (auto-finds latest prescriptions export)
  */
 
-import fs from "fs/promises";
-import path from "path";
-import ExcelJS from "exceljs";
 import type { Page } from "playwright";
 import { getBrowserContext, closeBrowser } from "./browser";
 import { getLoggedInPage } from "./auth";
 import { config } from "../../shared/config";
 import { logger } from "../../shared/logger";
-import { writeXlsx } from "./xlsx-writer";
-import { clearDateRange, setMaxPageSize, goToPage, getPageCount, extractTableHeaders, extractTableRows } from "./page-helpers";
 import { parseUint } from "./parse-utils";
 import type { CrawlerPrescriptionDetail, CrawlerMedicineItem } from "../../shared/schema";
 
 const SVC = "presc-detail";
-const LIST_PATH = "/_a1_1-117_14-presc_2-1.html";
 
 // Output columns (matches the XLS sample format)
 const OUTPUT_HEADERS = [
@@ -41,34 +35,6 @@ const OUTPUT_HEADERS = [
   "Mã thuốc", "Tên thuốc", "SL", "ĐVT", "Cách dùng",
 ];
 
-// ── Code loading ───────────────────────────────────────────────────────────────
-
-async function loadCodesFromExcel(filePath: string): Promise<string[]> {
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.readFile(filePath);
-  const ws = wb.getWorksheet("Data") || wb.worksheets[0];
-  if (!ws) return [];
-
-  const codes: string[] = [];
-  ws.eachRow((row, rowNumber) => {
-    if (rowNumber === 1) return;
-    row.eachCell((cell) => {
-      const val = String(cell.value || "").trim();
-      if (val.startsWith("DT") && !codes.includes(val)) codes.push(val);
-    });
-  });
-  return codes;
-}
-
-async function findLatestExport(prefix: string): Promise<string | null> {
-  const dir = path.resolve("exports");
-  try {
-    const files = await fs.readdir(dir);
-    const match = files.filter((f) => f.startsWith(prefix) && f.endsWith(".xlsx")).sort().reverse();
-    return match[0] ? path.join(dir, match[0]) : null;
-  } catch { return null; }
-}
-
 function parseArgs(): Record<string, string> {
   return Object.fromEntries(
     process.argv.slice(2).map((a) => {
@@ -76,67 +42,6 @@ function parseArgs(): Record<string, string> {
       return [k, v ?? "true"];
     }),
   );
-}
-
-function parseLimit(args: Record<string, string>): number | null {
-  if (!args.limit) return null;
-  const value = Number.parseInt(args.limit, 10);
-  if (!Number.isInteger(value) || value <= 0) {
-    console.error("[scrape-presc-details] --limit must be a positive integer");
-    process.exit(1);
-  }
-  return value;
-}
-
-async function loadCodesFromLiveList(
-  page: Page,
-  limit?: number,
-): Promise<{ headers: string[]; rows: string[][]; codes: string[]; sourceUrl: string }> {
-  const sourceUrl = config.vietmis.baseUrl + LIST_PATH;
-  await page.goto(sourceUrl, { waitUntil: "networkidle" });
-  await clearDateRange(page);
-  await page
-    .waitForFunction(
-      `(function(){var t=document.querySelector("table tbody");return t&&t.querySelectorAll("tr").length>0;})()`,
-      { timeout: 10_000 },
-    )
-    .catch(() => undefined);
-  await setMaxPageSize(page, SVC);
-
-  const totalPages = await getPageCount(page);
-  const headers = await extractTableHeaders(page);
-  logger.info(SVC, `${totalPages} page(s) to scan | headers: ${headers.join(" | ")}`);
-
-  const allRows: string[][] = [];
-  const seen = new Set<string>();
-
-  for (let p = 1; p <= totalPages; p++) {
-    const t0 = Date.now();
-    if (p > 1) await goToPage(page, p);
-    const pageRows = await extractTableRows(page);
-    let done = false;
-
-    for (const row of pageRows) {
-      allRows.push(row);
-      for (const cell of row) {
-        const match = cell.trim().match(/^(DT\d{9,})$/);  // 9+ digits: YYMMDD(6) + seq(3+)
-        if (!match) continue;
-        seen.add(match[1]);
-        if (limit !== undefined && seen.size >= limit) { done = true; break; }
-      }
-      if (done) break;
-    }
-
-    logger.info(SVC, `Page ${p}/${totalPages}: ${pageRows.length} rows (${Date.now() - t0}ms)`);
-    if (done) break;
-  }
-
-  return {
-    headers,
-    rows: allRows,
-    codes: limit ? Array.from(seen).slice(0, limit) : Array.from(seen),
-    sourceUrl,
-  };
 }
 
 // ── Detail page scraper ────────────────────────────────────────────────────────
@@ -404,101 +309,3 @@ export async function crawlerPrescriptionDetailDebug(): Promise<void> {
   await closeBrowser();
 }
 
-// ── Main ───────────────────────────────────────────────────────────────────────
-
-export async function crawlerPrescriptionDetail(): Promise<void> {
-  const start = Date.now();
-  const args = parseArgs();
-  const limit = parseLimit(args);
-  const discoverMode = (args.discover || "auto").toLowerCase();
-
-  let codes: string[] = [];
-  let sourceUrlForList = "";
-
-  if (args.codes) {
-    codes = (args.codes as string).split(",").map((c) => c.trim());
-  } else if (discoverMode === "html" || discoverMode === "auto") {
-    const context = await getBrowserContext();
-    const page = await getLoggedInPage(context);
-    const discovered = await loadCodesFromLiveList(page, limit ?? undefined);
-    codes = discovered.codes;
-    sourceUrlForList = discovered.sourceUrl;
-
-    if (codes.length > 0) {
-      const listName = limit !== null ? `prescriptions-${limit}` : "prescriptions";
-      const durationMs = Date.now() - start;
-      const listRows = limit !== null ? discovered.rows.slice(0, Math.max(codes.length, 1)) : discovered.rows;
-      await writeXlsx(listName, discovered.headers, listRows, {
-        sourceUrl: discovered.sourceUrl,
-        rowCount: listRows.length,
-        durationMs,
-        overwrite: true,
-      });
-      logger.info(SVC, `Saved list snapshot for ID discovery → ${listName}.xlsx`);
-    }
-    await closeBrowser();
-  } else if (args.source) {
-    codes = await loadCodesFromExcel(args.source as string);
-    logger.info(SVC, `Loaded ${codes.length} codes from ${args.source}`);
-  } else {
-    // Auto-find latest prescriptions or examlist export
-    const latest = await findLatestExport("prescriptions-") || await findLatestExport("examlist-");
-    if (latest) {
-      logger.info(SVC, `Auto-loading codes from ${path.basename(latest)}`);
-      codes = await loadCodesFromExcel(latest);
-    }
-  }
-
-  if (limit !== null && codes.length > limit) {
-    codes = codes.slice(0, limit);
-    logger.info(SVC, `Applied --limit=${limit}`);
-  }
-
-  if (codes.length === 0) {
-    logger.warn(SVC, "No codes. Use --codes=DT..., --source=exports/prescriptions*.xlsx, or --discover=html");
-    return;
-  }
-
-  logger.info(SVC, `Scraping ${codes.length} prescription detail pages...`);
-
-  const context = await getBrowserContext();
-  const page = await getLoggedInPage(context);
-
-  const allRows: string[][] = [];
-
-  for (let i = 0; i < codes.length; i++) {
-    const code = codes[i];
-    const t0 = Date.now();
-
-    try {
-      const detail = await scrapePrescDetail(page, code);
-      const rows = flattenPrescDetail(code, detail);
-      allRows.push(...rows);
-
-      const dur = Date.now() - t0;
-      logger.info(SVC, `${i + 1}/${codes.length} ${code}: ${rows.length} medicine(s) (${dur}ms)`);
-    } catch (err) {
-      logger.error(SVC, `Failed: ${code}`, {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  if (allRows.length === 0) {
-    logger.warn(SVC, "No items found");
-    await closeBrowser();
-    return;
-  }
-
-  const durationMs = Date.now() - start;
-  const outputName = limit !== null ? `prescription-items-${limit}` : "prescription-items";
-  const filepath = await writeXlsx(outputName, OUTPUT_HEADERS, allRows, {
-    sourceUrl: sourceUrlForList || `${config.vietmis.baseUrl}/presc/{code}`,
-    rowCount: allRows.length,
-    durationMs,
-    overwrite: true,
-  });
-
-  logger.info(SVC, `Done: ${allRows.length} medicine rows from ${codes.length} prescriptions → ${path.basename(filepath)}`, { durationMs });
-  await closeBrowser();
-}
