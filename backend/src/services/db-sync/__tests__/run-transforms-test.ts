@@ -5,7 +5,7 @@
  * Run: npm run test:transforms
  */
 
-import { parseBirthYear, mapGender } from "../clients";
+import { parseBirthYear, mapGender } from "../../../shared/vietmis-utils";
 
 let passed = 0;
 let failed = 0;

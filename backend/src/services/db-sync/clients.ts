@@ -18,26 +18,9 @@ import { v7 as uuidv7 } from "uuid";
 import { query } from "../../db/client";
 import { logger } from "../../shared/logger";
 import type { VietmisPatient } from "../../shared/schema";
+import { parseBirthYear, mapGender } from "../../shared/vietmis-utils";
 
 const SVC = "sync-clients";
-
-// ── Parsing helpers (exported for unit tests) ─────────────────────────────────
-
-/** Extract 4-digit year from age_birth_raw. No range validation — raw data as-is. */
-export function parseBirthYear(ageBirthRaw: string | null): number | null {
-  if (!ageBirthRaw) return null;
-  const m = ageBirthRaw.match(/\b\d{4}\b/);
-  return m ? Number.parseInt(m[0], 10) : null;
-}
-
-/** "Nam" → "male"  |  "Nữ"/"nu" → "female"  |  else → "unknown" */
-export function mapGender(genderRaw: string | null): "male" | "female" | "unknown" {
-  if (!genderRaw) return "unknown";
-  const g = genderRaw.trim().toLowerCase();
-  if (g === "nam") return "male";
-  if (g === "nữ" || g === "nu") return "female";
-  return "unknown";
-}
 
 // ── DB queries ────────────────────────────────────────────────────────────────
 
@@ -66,63 +49,48 @@ async function fetchNextAppointments(): Promise<Map<string, number>> {
   return new Map(res.rows.map((r) => [r.patient_code, r.next_exam_date]));
 }
 
-/**
- * Ensure a client row exists for this vietmis_patient.
- * - If client_id is set on vietmis_patients → UPDATE demographics on that client.
- * - If client_id is NULL → INSERT a new client, then link via UPDATE vietmis_patients.
- * Preserves tags and agent_notes on UPDATE.
- */
 async function syncOnePatient(
   p: VietmisPatient,
   latestPrescCode: string | null,
   nextAppointmentUnix: number | null,
 ): Promise<void> {
-  const birthYear  = parseBirthYear(p.age_birth_raw);
-  const gender     = mapGender(p.gender_raw);
-  const nextDate   = nextAppointmentUnix ? new Date(nextAppointmentUnix * 1000) : null;
+  const birthYear = parseBirthYear(p.age_birth_raw);
+  const gender    = mapGender(p.gender_raw);
+  const nextAppt  = nextAppointmentUnix ? new Date(nextAppointmentUnix * 1000) : null;
 
-  if (p.client_id) {
-    // Update existing client — preserve tags and agent_notes
-    await query(
-      `UPDATE clients SET
-         full_name                = $1,
-         birth_year               = $2,
-         gender                   = $3,
-         phone_normalized         = $4,
-         address                  = $5,
-         job                      = $6,
-         profile_image_url        = $7,
-         latest_prescription_code = $8,
-         next_appointment         = $9,
-         updated_at               = NOW()
-       WHERE id = $10`,
-      [
-        p.full_name || null, birthYear, gender,
-        p.phone_normalized, p.address, p.job,
-        p.image_url, latestPrescCode, nextDate,
-        p.client_id,
-      ],
-    );
-  } else {
-    // Create new client and link back to vietmis_patients
-    const clientId = uuidv7();
-    await query(
-      `INSERT INTO clients
-         (id, zalo_contact_id, full_name, birth_year, gender,
-          phone_normalized, address, job, profile_image_url,
-          latest_prescription_code, next_appointment, tags, agent_notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'{}',NULL)`,
-      [
-        clientId, null, p.full_name || null, birthYear, gender,
-        p.phone_normalized, p.address, p.job,
-        p.image_url, latestPrescCode, nextDate,
-      ],
-    );
-    await query(
-      "UPDATE vietmis_patients SET client_id = $1 WHERE id = $2",
-      [clientId, p.id],
-    );
-  }
+  const result = await query(
+    `INSERT INTO clients
+       (id, patient_code, full_name, birth_year, gender,
+        phone_normalized, address, job,
+        latest_prescription_code, next_appointment, tags, agent_notes)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'{}',NULL)
+     ON CONFLICT (patient_code) DO UPDATE SET
+       full_name                = EXCLUDED.full_name,
+       birth_year               = EXCLUDED.birth_year,
+       gender                   = EXCLUDED.gender,
+       phone_normalized         = EXCLUDED.phone_normalized,
+       address                  = EXCLUDED.address,
+       job                      = EXCLUDED.job,
+       latest_prescription_code = COALESCE(EXCLUDED.latest_prescription_code,
+                                           clients.latest_prescription_code),
+       next_appointment         = COALESCE(EXCLUDED.next_appointment,
+                                           clients.next_appointment),
+       updated_at               = NOW()
+     RETURNING id`,
+    [
+      uuidv7(), p.patient_code, p.full_name, birthYear, gender,
+      p.phone_normalized, p.address, p.job,
+      latestPrescCode, nextAppt,
+    ],
+  );
+  const clientId = result.rows[0].id as string;
+
+  // Link vietmis_patients.client_id if not yet set (idempotent)
+  await query(
+    `UPDATE vietmis_patients SET client_id = $1
+      WHERE id = $2 AND client_id IS NULL`,
+    [clientId, p.id],
+  );
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
