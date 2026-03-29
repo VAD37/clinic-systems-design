@@ -33,6 +33,7 @@
     "test:sync:db": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/services/db-sync/__tests__/run-sync-db-test.ts",
     "test:zalo:send": "tsx src/shared/zalo/__tests__/run-zalo-send-test.ts",
     "test:workflows:db": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/shared/db/__tests__/run-workflows-test.ts",
+    "test:patient:query": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/shared/db/__tests__/run-patient-query-test.ts",
     "noco:bootstrap": "tsx --env-file=../.env src/db/noco-bootstrap.ts",
     "noco:sync": "tsx --env-file=../.env src/db/noco-sync.ts",
     "report:patient": "tsx --env-file=../.env src/services/vietmis-crawler/integration/run-patient-report.ts",

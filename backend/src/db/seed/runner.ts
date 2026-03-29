@@ -149,17 +149,29 @@ async function insertWorkflows(): Promise<void> {
   console.log(`[seed] Inserted ${WORKFLOW_SEEDS.length} workflows + refreshed tags ✓`);
 }
 
-// ── Main ──────────────────────────────────────────────────────────────────────
+// ── Named exports for use in integration tests ────────────────────────────────
 
-export async function runSeed(): Promise<void> {
-  console.log(`\n=== Seeding clinic_test database ===`);
-
+/** Truncate all seed rows (FK order: deepest first). */
+export async function truncateSeedData(): Promise<void> {
   await truncate();
+}
+
+/** Insert all seed data (clients → patients → prescriptions → medicines → workflows). */
+export async function insertSeedData(): Promise<void> {
   await insertClients();
   await insertVietmisPatients();
   await insertPrescriptions();
   await insertMedicines();
   await insertWorkflows();
+}
+
+// ── Main ──────────────────────────────────────────────────────────────────────
+
+export async function runSeed(): Promise<void> {
+  console.log(`\n=== Seeding clinic_test database ===`);
+
+  await truncateSeedData();
+  await insertSeedData();
 
   console.log("\n[seed] Done ✓");
   console.log("[seed] Scenarios loaded:");
