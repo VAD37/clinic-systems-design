@@ -105,6 +105,25 @@ export async function upsertVietmisPatient(
   return result.rows[0].id as number;
 }
 
+/**
+ * Write NocoDB attachment JSON to clients.profile_photo.
+ * attachmentJson is the raw array returned by NocoDB's /storage/upload API,
+ * already serialised as a JSON string.
+ * Skips the write if profile_photo already contains the same value.
+ */
+export async function updateClientProfilePhoto(
+  clientId: string,
+  attachmentJson: string,
+): Promise<void> {
+  await query(
+    `UPDATE clients
+        SET profile_photo = $2, updated_at = NOW()
+      WHERE id = $1
+        AND (profile_photo IS DISTINCT FROM $2)`,
+    [clientId, attachmentJson],
+  );
+}
+
 /** Update MinIO image fields after a successful upload. */
 export async function updatePatientImage(
   patientCode: string,

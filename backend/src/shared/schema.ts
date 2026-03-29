@@ -337,6 +337,7 @@ export type Client = {
   // ── Operational state — managed by cron/zalo, NOT overwritten by vietmis sync ──
   tags:             string[];        // derived cache of patient_workflows status
   agent_notes:      string | null;   // AI agent memory / patient context
+  profile_photo:    string | null;   // NocoDB attachment JSON — shape determined by upload API
   created_at:       Date;
   updated_at:       Date;
 };

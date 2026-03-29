@@ -349,6 +349,82 @@ async function ensureSourceForDatabase(token: string, baseId: string, databaseNa
   console.log(`[noco:bootstrap] source ready for \"${databaseName}\" (${created.id}) ✓`);
 }
 
+// ── Attachment field setup ────────────────────────────────────────────────────
+
+interface TableItem  { id: string; title: string }
+interface FieldItem  { id: string; title: string; type: string }
+interface TableSchema { id: string; title: string; fields?: FieldItem[] }
+
+/** GET /api/v3/meta/bases/{baseId}/tables */
+async function listTablesV3(token: string, baseId: string): Promise<TableItem[]> {
+  const data = await fetchJson<{ list?: TableItem[] }>(
+    `${NOCO_URL}/api/v3/meta/bases/${baseId}/tables`,
+    { headers: headers(token) },
+  );
+  return data.list ?? [];
+}
+
+/** GET /api/v3/meta/bases/{baseId}/tables/{tableId} — returns schema incl. columns */
+async function getTableSchema(token: string, baseId: string, tableId: string): Promise<TableSchema> {
+  return fetchJson<TableSchema>(
+    `${NOCO_URL}/api/v3/meta/bases/${baseId}/tables/${tableId}`,
+    { headers: headers(token) },
+  );
+}
+
+/**
+ * Ensure a column has NocoDB UI type "Attachment".
+ * Best-effort: logs and returns if the table/field is not found yet (run noco:sync first).
+ * PATCH /api/v3/meta/bases/{baseId}/tables/{tableId}/fields/{columnId}
+ */
+async function ensureAttachmentField(
+  token: string,
+  baseId: string,
+  tableName: string,
+  fieldName: string,
+): Promise<void> {
+  try {
+    const tables = await listTablesV3(token, baseId);
+    const table = tables.find((t) => t.title.trim().toLowerCase() === tableName.toLowerCase());
+    if (!table) {
+      console.log(`[noco:bootstrap] table "${tableName}" not found — run noco:sync first`);
+      return;
+    }
+
+    const schema = await getTableSchema(token, baseId, table.id);
+    const field = (schema.fields ?? []).find(
+      (c) => c.title.trim().toLowerCase() === fieldName.toLowerCase(),
+    );
+    if (!field) {
+      console.log(`[noco:bootstrap] field "${fieldName}" not found in "${tableName}" — run noco:sync first`);
+      return;
+    }
+
+    if (field.type === "Attachment") {
+      console.log(`[noco:bootstrap] "${tableName}.${fieldName}" already Attachment type ✓`);
+      return;
+    }
+
+    await fetchJson<unknown>(
+      `${NOCO_URL}/api/v3/meta/bases/${baseId}/tables/${table.id}/fields/${field.id}`,
+      {
+        method:  "PATCH",
+        headers: headers(token),
+        body:    JSON.stringify({ title: field.title, type: "Attachment" }),
+      },
+    );
+    console.log(`[noco:bootstrap] "${tableName}.${fieldName}" set to Attachment type ✓`);
+  } catch (err: unknown) {
+    // Non-fatal — cosmetic NocoDB UI type; data is still stored correctly
+    console.warn(
+      `[noco:bootstrap] could not set Attachment type for ${tableName}.${fieldName}:`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+}
+
+// ── Main ──────────────────────────────────────────────────────────────────────
+
 async function main(): Promise<void> {
   try {
     await waitForNoco();
@@ -363,6 +439,11 @@ async function main(): Promise<void> {
 
     await ensureSourceForDatabase(token, mainBase.id, PRIMARY_DB_NAME);
     await ensureSourceForDatabase(token, testBase.id, TEST_DB_NAME);
+
+    // Set profile_photo to Attachment UI type in both bases
+    // Requires noco:sync to have run first (columns must already exist in NocoDB metadata)
+    await ensureAttachmentField(token, mainBase.id, "clients", "profile_photo");
+    await ensureAttachmentField(token, testBase.id, "clients", "profile_photo");
 
     console.log("[noco:bootstrap] done ✓");
   } catch (err: unknown) {

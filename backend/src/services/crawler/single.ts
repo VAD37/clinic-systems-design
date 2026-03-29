@@ -13,7 +13,9 @@
  *     to avoid re-downloading unchanged files
  */
 
+import fs from "fs/promises";
 import path from "path";
+import sharp from "sharp";
 import type { Page, BrowserContext } from "playwright";
 import { logger } from "../../shared/logger";
 import { config } from "../../shared/config";
@@ -27,7 +29,7 @@ import {
   downloadAttachedFile,
   type PatientProfile,
 } from "../vietmis-crawler/patient-detail";
-import { normalizePhone } from "../vietmis-crawler/parse-utils";
+import { normalizePhone, parseViDateToUnix } from "../vietmis-crawler/parse-utils";
 import { scrapePrescDetailTyped } from "../vietmis-crawler/prescription-detail";
 import type { CrawlerPrescriptionListRow } from "../../shared/schema";
 
@@ -36,10 +38,12 @@ import {
   upsertClientFromProfile,
   upsertVietmisPatient,
   updatePatientImage,
+  updateClientProfilePhoto,
   upsertPatientFile,
   getPatientImageInfo,
   getPatientFileSourceUrls,
 } from "../db-sync/upsert-patients";
+import { uploadPatientPhoto } from "../db-sync/noco-client";
 import {
   upsertVietmisPrescription,
   upsertPrescriptionMedicines,
@@ -69,6 +73,9 @@ function toSchemaProfile(
   code: string,
   opts: { createdDateRaw?: string; lastExamDateRaw?: string } = {},
 ): CrawlerPatientProfile {
+  const derivedLastExamDateRaw = deriveLastExamDateRaw(p);
+  const lastExamDateRaw = (opts.lastExamDateRaw ?? "").trim() || derivedLastExamDateRaw;
+
   return {
     patientCode:     code,
     name:            p.name,
@@ -84,8 +91,26 @@ function toSchemaProfile(
     exams:           p.exams,
     qualityIssues:   p.qualityIssues,
     createdDateRaw:  opts.createdDateRaw  ?? "",
-    lastExamDateRaw: opts.lastExamDateRaw ?? "",
+    lastExamDateRaw,
   };
+}
+
+/**
+ * Derive latest exam date from GET /patient/{BN...} exam history table.
+ * Returns raw DD/MM/YYYY for schema storage; returns "" when no valid date exists.
+ */
+function deriveLastExamDateRaw(p: PatientProfile): string {
+  const best = (p.exams ?? []).reduce<{ raw: string; unix: number } | null>((current, exam) => {
+    const raw = (exam.date ?? "").trim();
+    const unix = parseViDateToUnix(raw);
+    if (!unix) return current;
+    if (!current || unix > current.unix) {
+      return { raw, unix };
+    }
+    return current;
+  }, null);
+
+  return best?.raw ?? "";
 }
 
 // ── Patient sync ───────────────────────────────────────────────────────────────
@@ -134,6 +159,20 @@ export async function syncOnePatient(
           const minioUrl  = await uploadFile(localPath, key, "image/jpeg");
           await updatePatientImage(code, minioUrl, key);
           logger.info(SVC, `Image uploaded for ${code}`);
+
+          // Generate thumbnail (max 1024px) → upload to NocoDB → set profile_photo
+          try {
+            const original   = await fs.readFile(localPath);
+            const thumbBuf   = await sharp(original)
+              .resize(1024, 1024, { fit: "inside", withoutEnlargement: true })
+              .jpeg({ quality: 85 })
+              .toBuffer();
+            const attachment = await uploadPatientPhoto(thumbBuf, `${code}.jpg`);
+            await updateClientProfilePhoto(clientId, JSON.stringify(attachment));
+            logger.info(SVC, `Profile photo set for ${code}`);
+          } catch (thumbErr) {
+            logger.warn(SVC, `Profile photo failed for ${code}: ${String(thumbErr)}`);
+          }
         }
       } else {
         logger.info(SVC, `Image unchanged for ${code} — skipping download`);

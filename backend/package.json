@@ -31,11 +31,14 @@
     "test:parse-utils": "tsx src/services/vietmis-crawler/__tests__/run-parse-utils-test.ts",
     "test:transforms": "tsx src/services/db-sync/__tests__/run-transforms-test.ts",
     "test:sync:db": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/services/db-sync/__tests__/run-sync-db-test.ts",
+    "test:upsert:db": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/services/db-sync/__tests__/run-upsert-db-test.ts",
     "test:zalo:send": "tsx src/shared/zalo/__tests__/run-zalo-send-test.ts",
     "test:workflows:db": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/shared/db/__tests__/run-workflows-test.ts",
     "test:patient:query": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/shared/db/__tests__/run-patient-query-test.ts",
+    "test:clients:view": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/db/__tests__/run-clients-clinical-view-test.ts",
     "noco:bootstrap": "tsx --env-file=../.env src/db/noco-bootstrap.ts",
     "noco:sync": "tsx --env-file=../.env src/db/noco-sync.ts",
+    "test:noco:attachment": "tsx --env-file=../.env src/db/__tests__/test-noco-attachment.ts",
     "report:patient": "tsx --env-file=../.env src/services/vietmis-crawler/integration/run-patient-report.ts",
     "report:db": "tsx --env-file=../.env src/services/vietmis-crawler/integration/run-db-report.ts"
   },
@@ -46,6 +49,7 @@
     "node-cron": "^3.0.3",
     "pg": "^8.13.0",
     "playwright": "^1.44.0",
+    "sharp": "^0.34.5",
     "uuid": "^13.0.0"
   },
   "devDependencies": {

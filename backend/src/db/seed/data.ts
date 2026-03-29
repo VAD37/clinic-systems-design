@@ -61,6 +61,7 @@ export const CLIENTS = [
     phone_normalized: "+84900000000", // 0900000000 is test phone — safe to reuse
     tags:             [] as string[],
     agent_notes:      null,
+    profile_photo:    null,
   },
   // P02: Nguyễn Văn An — phone only (no Zalo), exam in 30d → return_reminder in 29d
   {
@@ -71,6 +72,7 @@ export const CLIENTS = [
     phone_normalized: "+84900000000", // not Zalo OA friend — ZBS template only
     tags:             [] as string[],
     agent_notes:      null,
+    profile_photo:    null,
   },
   // P03: Nguyễn Văn An — NO phone → workflow will skip + log
   {
@@ -81,6 +83,7 @@ export const CLIENTS = [
     phone_normalized: null,
     tags:             [] as string[],
     agent_notes:      null,
+    profile_photo:    null,
   },
   // P04: Nguyễn Văn An — exam was yesterday → post_checkup in 2d
   {
@@ -91,6 +94,7 @@ export const CLIENTS = [
     phone_normalized: "+84900000000",
     tags:             [] as string[],
     agent_notes:      null,
+    profile_photo:    null,
   },
   // P05: Nguyễn Văn An — no prescriptions → no workflow
   {
@@ -101,6 +105,7 @@ export const CLIENTS = [
     phone_normalized: "0900000000", // non-E.164 intentional — tests format tolerance
     tags:             [] as string[],
     agent_notes:      null,
+    profile_photo:    null,
   },
   // P06: Nguyễn Văn An — no next exam date → medicine_delivery due (no reminder)
   {
@@ -111,6 +116,7 @@ export const CLIENTS = [
     phone_normalized: "+84900000000",
     tags:             [] as string[],
     agent_notes:      null,
+    profile_photo:    null,
   },
   // P07: Nguyễn Văn An — exam tomorrow → return_reminder due NOW
   {
@@ -121,6 +127,7 @@ export const CLIENTS = [
     phone_normalized: "+84900000000",
     tags:             [] as string[],
     agent_notes:      null,
+    profile_photo:    null,
   },
   // P08: Nguyễn Văn An — workflow DONE (historical)
   {
@@ -131,6 +138,7 @@ export const CLIENTS = [
     phone_normalized: "+84900000000",
     tags:             [] as string[],
     agent_notes:      null,
+    profile_photo:    null,
   },
 ] satisfies ClientInsert[];
 
