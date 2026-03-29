@@ -27,7 +27,7 @@
 import fs from "fs/promises";
 import path from "path";
 import { getPool, closePool } from "../../../db/client";
-import { getMinioClient, ensureBucket, uploadBuffer, uploadFile, deleteObject } from "../minio-client";
+import { getMinioClient, ensureBucket, uploadBuffer, uploadFile, deleteObject } from "../../db-sync/minio";
 import { config } from "../../../shared/config";
 
 const TEST_PATIENT_CODE = "TEST_INFRA_001";

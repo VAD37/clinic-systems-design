@@ -21,7 +21,7 @@ import { getLoggedInPage } from "../auth";
 import { query, closePool } from "../../../db/client";
 import { logger } from "../../../shared/logger";
 import { scrapePrescDetailTyped } from "../prescription-detail";
-import { upsertPrescription, upsertPrescriptionMedicines } from "../migrate-prescriptions";
+import { upsertVietmisPrescription, upsertPrescriptionMedicines } from "../../db-sync/upsert-prescriptions";
 import { parseViDateToUnix } from "../parse-utils";
 import type { CrawlerPrescriptionListRow } from "../../../shared/schema";
 
@@ -134,7 +134,7 @@ async function run(): Promise<void> {
     try {
       const detail = await scrapePrescDetailTyped(page, prescCode);
       const listRow = buildListRow(patientCode, exam);
-      await upsertPrescription(listRow, detail);
+      await upsertVietmisPrescription(listRow, detail);
       await upsertPrescriptionMedicines(prescCode, detail.medicines);
       passed++;
       logger.info(

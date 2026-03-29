@@ -20,7 +20,8 @@
 import { getBrowserContext, closeBrowser } from "../browser";
 import { getLoggedInPage } from "../auth";
 import { scrapePrescDetail, scrapePrescDetailTyped } from "../prescription-detail";
-import { collectPrescListRows, upsertPrescription, upsertPrescriptionMedicines } from "../migrate-prescriptions";
+import { extractPrescriptionListRows } from "../prescriptions";
+import { upsertVietmisPrescription, upsertPrescriptionMedicines } from "../../db-sync/upsert-prescriptions";
 import { query, getPool, closePool } from "../../../db/client";
 import { EXPECTED } from "./prescription-detail.expected";
 
@@ -127,7 +128,7 @@ async function runDbTest(page: import("playwright").Page): Promise<void> {
 
   // ── 2a. Find DT260225004 list row from prescription list ───────────────────
   console.log("\n── Step 1: Find list row (patient_code from HTML) ──");
-  const listRows = await collectPrescListRows(page, null);
+  const listRows = await extractPrescriptionListRows(page);
   const listRow = listRows.find((r) => r.prescriptionCode === DB_TEST_CODE);
   dbCheck(
     `${DB_TEST_CODE} found in prescription list`,
@@ -158,7 +159,7 @@ async function runDbTest(page: import("playwright").Page): Promise<void> {
 
   // ── 2d. Upsert ────────────────────────────────────────────────────────────
   console.log("\n── Step 4: Write to DB ─────────────────────────────");
-  await upsertPrescription(listRow, detail);
+  await upsertVietmisPrescription(listRow, detail);
   await upsertPrescriptionMedicines(DB_TEST_CODE, detail.medicines);
 
   // ── 2e. Verify prescription row ───────────────────────────────────────────
@@ -209,7 +210,7 @@ async function runMedicineReplacementTest(page: import("playwright").Page): Prom
 
   // ── Setup: write real baseline row ────────────────────────────────────────
   console.log("\n── Setup: write baseline (real data) ──────────────");
-  const listRows = await collectPrescListRows(page, null);
+  const listRows = await extractPrescriptionListRows(page);
   const listRow = listRows.find((r) => r.prescriptionCode === DB_TEST_CODE);
   if (!listRow) {
     console.log("  [SKIP] DT260225004 not found in list — cannot run medicine replacement test");
@@ -218,7 +219,7 @@ async function runMedicineReplacementTest(page: import("playwright").Page): Prom
   const detail = await scrapePrescDetailTyped(page, DB_TEST_CODE);
   await query("DELETE FROM vietmis_prescription_medicines WHERE prescription_code = $1", [DB_TEST_CODE]);
   await query("DELETE FROM vietmis_prescriptions WHERE prescription_code = $1", [DB_TEST_CODE]);
-  await upsertPrescription(listRow, detail);
+  await upsertVietmisPrescription(listRow, detail);
   await upsertPrescriptionMedicines(DB_TEST_CODE, detail.medicines);
 
   const baselineCount = await query(

@@ -22,7 +22,7 @@ import { getPool, closePool } from "../../../db/client";
 import { getBrowserContext, closeBrowser } from "../browser";
 import { getLoggedInPage } from "../auth";
 import { collectBnCodes, scrapePatientProfile, sanitizeProfile, downloadImage, downloadAttachedFile } from "../patient-detail";
-import { ensureBucket, uploadFile, contentTypeForExt, safeObjectKeyPart, uploadBuffer } from "../minio-client";
+import { ensureBucket, uploadFile, contentTypeForExt, safeObjectKeyPart } from "../../db-sync/minio";
 import { parseGender, normalizePhone } from "../parse-utils";
 import { query } from "../../../db/client";
 import { logger } from "../../../shared/logger";

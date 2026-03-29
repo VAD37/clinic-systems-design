@@ -18,7 +18,9 @@ import { appCache }                      from "../../shared/cache-file";
 import { runService }                    from "../../shared/runner";
 import { logger }                        from "../../shared/logger";
 import { query }                         from "../../db/client";
-import { crawlerRefreshPatientsForDays } from "../vietmis-crawler/refresh-patients";
+import { refreshPatients } from "../db-sync/import";
+import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
+import { getLoggedInPage }               from "../vietmis-crawler/auth";
 import { syncClientsFromVietmis }        from "../db-sync/clients";
 import { checkAndProcessNewActivities }  from "./activities";
 import { runPostExamWorkflows }          from "../workflows/post-exam";
@@ -63,8 +65,14 @@ export async function startCronScheduler(): Promise<void> {
     tryAcquire(job, "cron_sync_patients_enabled").then((ok) => {
       if (!ok) return;
       runService("cron:sync-patients", async () => {
-        const refreshResult = await crawlerRefreshPatientsForDays(3);
-        logger.info(SVC, "sync-patients crawl complete", refreshResult);
+        const ctx  = await getBrowserContext();
+        const page = await getLoggedInPage(ctx);
+        try {
+          const refreshResult = await refreshPatients(page, ctx, 3);
+          logger.info(SVC, "sync-patients crawl complete", refreshResult);
+        } finally {
+          await closeBrowser();
+        }
         const syncResult = await syncClientsFromVietmis();
         logger.info(SVC, "sync-patients client sync complete", syncResult);
       }).finally(() => runningJobs.delete(job));

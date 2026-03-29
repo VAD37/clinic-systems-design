@@ -18,7 +18,8 @@
 import { getBrowserContext, closeBrowser } from "../browser";
 import { getLoggedInPage } from "../auth";
 import { scrapePrescDetailTyped } from "../prescription-detail";
-import { collectPrescListRows, upsertPrescription, upsertPrescriptionMedicines } from "../migrate-prescriptions";
+import { extractPrescriptionListRows } from "../prescriptions";
+import { upsertVietmisPrescription, upsertPrescriptionMedicines } from "../../db-sync/upsert-prescriptions";
 import { query, getPool, closePool } from "../../../db/client";
 
 // ── Args ──────────────────────────────────────────────────────────────────────
@@ -57,7 +58,8 @@ async function run(): Promise<void> {
   // ── 1. Collect list rows with early stop ────────────────────────────────────
 
   console.log("── Collecting prescription list rows ───────────────");
-  const listRows = await collectPrescListRows(page, LIMIT);
+  const allRows = await extractPrescriptionListRows(page);
+  const listRows = allRows.slice(0, LIMIT);
   console.log(`  → ${listRows.length} valid rows collected (patient codes resolved)\n`);
 
   check("Got expected number of list rows", listRows.length === LIMIT, `got ${listRows.length}, want ${LIMIT}`);
@@ -88,7 +90,7 @@ async function run(): Promise<void> {
       }
 
       // Write to DB
-      await upsertPrescription(row, detail);
+      await upsertVietmisPrescription(row, detail);
       await upsertPrescriptionMedicines(row.prescriptionCode, detail.medicines);
 
       const note = `patient=${row.patient.patientCode} medicines=${detail.medicines.length}`;
