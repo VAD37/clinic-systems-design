@@ -17,10 +17,15 @@ setup:
 	@sleep 5
 	@echo "==> Initialising database schema..."
 	$(BACKEND) npm run db:init
+	$(BACKEND) npm run db:init:test
+	@echo "==> Bootstrapping NocoDB bases + connectors..."
+	$(BACKEND) npm run noco:bootstrap
 	@echo ""
 	@echo "Setup complete."
-	@echo "  NocoDB → http://localhost:8010 (log in, then connect Postgres manually)"
+	@echo "  NocoDB → http://localhost:8010"
+	@echo "  Bases created: Main (DB_NAME), Test (DB_NAME_test)"
 	@echo "  Run 'make scout' to explore the vietmis.vn website"
+
 
 # ── Local dev ─────────────────────────────────────────────────────────────────
 
@@ -107,7 +112,7 @@ migrate-prescriptions:
 
 # Migration test: 40 patients in 2 batches, no cache cleanup (keeps files for inspection)
 migrate-test-40:
-	$(BACKEND) npm run migrate:test:40
+	$(BACKEND) npm run migrate -- --action=migrate-patients --limit=40
 
 # Full patient migration to DB + MinIO (cleans up local cache after upload)
 migrate-patients:

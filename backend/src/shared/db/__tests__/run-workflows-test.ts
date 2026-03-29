@@ -50,8 +50,8 @@ const TEST_PHONE     = "+84900000099";
 async function seed(): Promise<void> {
   await query(
     `INSERT INTO clients
-       (id, full_name, phone_normalized, gender, tags, created_at, updated_at)
-     VALUES ($1, 'Test Workflow Patient', $2, 'unknown', '{}', NOW(), NOW())
+       (id, full_name, phone_normalized, tags, created_at, updated_at)
+     VALUES ($1, 'Test Workflow Patient', $2, '{}', NOW(), NOW())
      ON CONFLICT (id) DO NOTHING`,
     [TEST_CLIENT_ID, TEST_PHONE],
   );
