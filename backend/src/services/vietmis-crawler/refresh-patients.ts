@@ -93,7 +93,7 @@ function dateToBnPrefix(d: Date): string {
 
 // ── Sort patient list by "Ngày tạo" descending ────────────────────────────────
 
-async function sortByCreatedDateDesc(page: Page): Promise<void> {
+export async function sortByCreatedDateDesc(page: Page): Promise<void> {
   const clickHeader = async (): Promise<boolean> =>
     page.evaluate(() => {
       const ths = Array.from(document.querySelectorAll("th, .dm_col_header"));
@@ -127,7 +127,7 @@ async function sortByCreatedDateDesc(page: Page): Promise<void> {
 
 // ── Collect rows with early stop ──────────────────────────────────────────────
 
-async function collectRefreshRows(
+export async function collectRefreshRows(
   page: Page,
   maxCode: string,
   cutoffPrefix: string,
