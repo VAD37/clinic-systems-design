@@ -81,3 +81,6 @@ if (argv1?.endsWith("crawler/index.ts") || argv1?.endsWith("crawler/index.js")) 
     process.exit(1);
   });
 }
+
+// ── Exports for external callers (e.g. zalo/webhook.ts) ──────────────────────
+export { crawlerDebug };

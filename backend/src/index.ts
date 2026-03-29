@@ -1,6 +1,6 @@
 import express from "express";
 import { registerZaloWebhook } from "./services/zalo/webhook";
-import { startCronScheduler } from "./services/cron/scheduler";
+import { startCronScheduler } from "./services/scheduler/scheduler";
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;

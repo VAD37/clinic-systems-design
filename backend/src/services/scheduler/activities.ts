@@ -14,9 +14,10 @@
  * Note: this module only orchestrates. Actual crawling is in crawler/activities.ts.
  */
 
-import { fetchPrescriptionActivities } from "../crawler/activities";
-import { upsertPrescriptionRow }       from "../crawler/migrate-prescriptions";
-import { syncSingleClient }            from "../sync/clients";
+import { fetchPrescriptionActivities } from "../vietmis-crawler/activities";
+import { upsertPrescriptionRow }       from "../vietmis-crawler/migrate-prescriptions";
+import { syncSingleClient }            from "../db-sync/clients";
+import { createWorkflow }              from "../../shared/db/workflows";
 import { query }                       from "../../db/client";
 import { logger }                      from "../../shared/logger";
 
@@ -83,8 +84,8 @@ export async function checkAndProcessNewActivities(): Promise<void> {
 
   for (const item of newItems) {
     try {
-      const patientRes = await query<{ id: number }>(
-        "SELECT id FROM vietmis_patients WHERE patient_code = $1",
+      const patientRes = await query<{ id: number; client_id: string | null }>(
+        "SELECT id, client_id FROM vietmis_patients WHERE patient_code = $1",
         [item.patientId],
       );
 
@@ -92,7 +93,7 @@ export async function checkAndProcessNewActivities(): Promise<void> {
         // New patient — daily sync-patients job will handle full profile scrape
         logger.info(SVC, `New patient ${item.patientId} detected — sync-patients job will handle`);
       } else {
-        const vietmisPatientId = patientRes.rows[0]!.id;
+        const vp = patientRes.rows[0]!;
 
         // Upsert prescription (activity data only — no detail scrape)
         await upsertPrescriptionRow({
@@ -112,7 +113,31 @@ export async function checkAndProcessNewActivities(): Promise<void> {
         });
 
         // Sync client demographics for this patient
-        await syncSingleClient(vietmisPatientId);
+        await syncSingleClient(vp.id);
+
+        // Create post_exam workflow (medicine_delivery, scheduled 10 min from now)
+        if (vp.client_id) {
+          const existing = await query<{ id: string }>(
+            `SELECT id FROM patient_workflows
+             WHERE patient_id = $1
+               AND workflow   = 'post_exam'
+               AND metadata->>'prescription_code' = $2
+               AND status NOT IN ('done', 'failed')
+             LIMIT 1`,
+            [vp.client_id, item.code],
+          );
+          if (existing.rows.length === 0) {
+            const scheduledAt = new Date(Date.now() + 10 * 60 * 1000);
+            await createWorkflow({
+              clientId:    vp.client_id,
+              workflow:    "post_exam",
+              stage:       "medicine_delivery",
+              scheduledAt,
+              metadata:    { prescription_code: item.code },
+            });
+            logger.info(SVC, `Created post_exam workflow for ${item.code} scheduled=${scheduledAt.toISOString()}`);
+          }
+        }
       }
 
       processed++;

@@ -36,14 +36,18 @@ Phase 2 (active): backend foundations + crawler development.
 | [.github/copilot-instructions.md](.github/copilot-instructions.md) | Workspace-level AI instructions |
 | [.github/skills/ts-backend-dev/SKILL.md](.github/skills/ts-backend-dev/SKILL.md) | TypeScript coding skill for this repo |
 | [backend/package.json](backend/package.json) | npm scripts — source of truth for backend commands |
-| [backend/src/index.ts](backend/src/index.ts) | Express server entrypoint + cron startup |
+| [backend/src/index.ts](backend/src/index.ts) | Express server entrypoint + scheduler startup |
 | [backend/src/db/](backend/src/db/) | DB client, schema SQL, init script |
-| [backend/src/shared/](backend/src/shared/) | Config, logger, runner, schema types |
+| [backend/src/shared/](backend/src/shared/) | Config, logger, runner, schema types, shared libraries |
 | [backend/src/shared/schema.ts](backend/src/shared/schema.ts) | **Single source of truth** for all types |
 | [backend/src/shared/config.ts](backend/src/shared/config.ts) | All env var access — never read `process.env` elsewhere |
-| [backend/src/services/crawler/](backend/src/services/crawler/) | Playwright crawler — see [AGENTS.md](backend/src/services/crawler/AGENTS.md) |
-| [backend/src/services/zalo/](backend/src/services/zalo/) | Zalo webhook — see [AGENTS.md](backend/src/services/zalo/AGENTS.md) |
-| [backend/src/services/cron/](backend/src/services/cron/) | Cron scheduler — see [AGENTS.md](backend/src/services/cron/AGENTS.md) |
+| [backend/src/shared/zalo/](backend/src/shared/zalo/) | Zalo API library (send, contacts) — no service knowledge |
+| [backend/src/shared/db/](backend/src/shared/db/) | Type-safe DB operation helpers (workflows, patients, prescriptions) |
+| [backend/src/services/vietmis-crawler/](backend/src/services/vietmis-crawler/) | Playwright crawler — see [AGENTS.md](backend/src/services/vietmis-crawler/AGENTS.md) |
+| [backend/src/services/db-sync/](backend/src/services/db-sync/) | Vietmis → clients sync — see [AGENTS.md](backend/src/services/db-sync/AGENTS.md) |
+| [backend/src/services/zalo/](backend/src/services/zalo/) | Zalo inbound webhook only — see [AGENTS.md](backend/src/services/zalo/AGENTS.md) |
+| [backend/src/services/scheduler/](backend/src/services/scheduler/) | Cron/interval triggers — see [AGENTS.md](backend/src/services/scheduler/AGENTS.md) |
+| [backend/src/services/workflows/](backend/src/services/workflows/) | Patient workflow stage runners — see [AGENTS.md](backend/src/services/workflows/AGENTS.md) |
 | [docs/clinic/](docs/clinic/) | Clinic info, FAQs |
 | [docs/dev/](docs/dev/) | Dev workflows, backend overview |
 | [docs/agents/](docs/agents/) | Research/archive notes (not canonical runbook) |
@@ -55,9 +59,18 @@ Read the relevant one before writing or changing code in that service.
 
 | Service | AGENTS.md | Status |
 |---|---|---|
-| Crawler (vietmis scraper) | [backend/src/services/crawler/AGENTS.md](backend/src/services/crawler/AGENTS.md) | Active |
-| Zalo (webhook + commands) | [backend/src/services/zalo/AGENTS.md](backend/src/services/zalo/AGENTS.md) | Scaffold |
-| Cron (scheduled jobs) | [backend/src/services/cron/AGENTS.md](backend/src/services/cron/AGENTS.md) | Scaffold |
+| vietmis-crawler | [backend/src/services/vietmis-crawler/AGENTS.md](backend/src/services/vietmis-crawler/AGENTS.md) | Active |
+| db-sync | [backend/src/services/db-sync/AGENTS.md](backend/src/services/db-sync/AGENTS.md) | Active |
+| zalo (inbound webhook) | [backend/src/services/zalo/AGENTS.md](backend/src/services/zalo/AGENTS.md) | Scaffold |
+| scheduler (cron triggers) | [backend/src/services/scheduler/AGENTS.md](backend/src/services/scheduler/AGENTS.md) | Active |
+| workflows | [backend/src/services/workflows/AGENTS.md](backend/src/services/workflows/AGENTS.md) | In progress |
+
+### Shared Libraries (not services — no routes, no timers)
+
+| Library | Path | Purpose |
+|---|---|---|
+| Zalo API | [backend/src/shared/zalo/](backend/src/shared/zalo/) | sendText, sendTemplate, lookupByPhone |
+| DB operations | [backend/src/shared/db/](backend/src/shared/db/) | Type-safe upserts for patients, prescriptions, workflows |
 
 ---
 
@@ -131,11 +144,14 @@ site change before updating the expected values. Expected values are ground trut
 
 ## Current Service Status
 
-- `backend/src/services/crawler/`: active. Patient + prescription migration complete. FK columns added in v0.5.0.
-- `backend/src/services/zalo/webhook.ts`: endpoint scaffold exists; command handlers are still partial.
-- `backend/src/services/cron/scheduler.ts`: 5 jobs registered (sync-patients, poll-new-patients, reminder-check, post-exam-check, admin-digest). reminder/post-exam/admin are stubs.
-- `backend/src/services/sync/clients.ts`: active. Syncs vietmis_patients → clients after each crawl.
-- Schema: v0.5.0 — `patient_workflows` replaces `client_operation_runs`; `clients` is primary record.
+- `services/vietmis-crawler/`: active. Patient + prescription migration complete. FK columns added in v0.5.0.
+- `services/db-sync/clients.ts`: active. Syncs vietmis_patients → clients after each crawl.
+- `services/zalo/webhook.ts`: inbound webhook scaffold; imports Zalo primitives from `shared/zalo/`.
+- `services/scheduler/`: 5 jobs (sync-patients, poll-new-patients, reminder-check, post-exam-check, admin-digest). reminder/post-exam/admin delegate to `services/workflows/`.
+- `services/workflows/`: in progress. post-exam workflow (medicine_delivery → return_reminder → post_checkup).
+- `shared/zalo/`: send.ts + contacts.ts (Zalo OA API client).
+- `shared/db/`: workflows.ts + patients.ts + prescriptions.ts (type-safe DB helpers).
+- Schema: v0.5.0 — `patient_workflows` is source of truth; `clients.tags` = derived cache.
 
 ## Cron Jobs (v0.5.0)
 

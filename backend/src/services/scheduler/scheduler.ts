@@ -18,9 +18,10 @@ import { appCache }                      from "../../shared/cache-file";
 import { runService }                    from "../../shared/runner";
 import { logger }                        from "../../shared/logger";
 import { query }                         from "../../db/client";
-import { crawlerRefreshPatientsForDays } from "../crawler/refresh-patients";
-import { syncClientsFromVietmis }        from "../sync/clients";
+import { crawlerRefreshPatientsForDays } from "../vietmis-crawler/refresh-patients";
+import { syncClientsFromVietmis }        from "../db-sync/clients";
 import { checkAndProcessNewActivities }  from "./activities";
+import { runPostExamWorkflows }          from "../workflows/post-exam";
 import type { ClinicConfigKey, JobName } from "../../shared/schema";
 
 const SVC = "cron";
@@ -98,10 +99,8 @@ export async function startCronScheduler(): Promise<void> {
     const job: JobName = "cron-post-exam-check";
     tryAcquire(job, "cron_post_exam_check_enabled").then((ok) => {
       if (!ok) return;
-      runService("cron:post-exam-check", async () => {
-        // TODO: implement post-exam follow-up logic
-        logger.info(SVC, "post-exam-check: stub — not yet implemented");
-      }).finally(() => runningJobs.delete(job));
+      runService("cron:post-exam-check", () => runPostExamWorkflows())
+        .finally(() => runningJobs.delete(job));
     });
   });
 

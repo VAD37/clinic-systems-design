@@ -50,7 +50,7 @@ async function run(): Promise<void> {
   console.log(HR2);
 
   // ── 1. Scrape patient profile (includes exam list with DT codes) ──────────────
-  const profile = await scrapePatientProfile(page, patientArg);
+  const profile = await scrapePatientProfile(page, patientArg!);
 
   console.log(`\n${HR}`);
   console.log(`${profile.patientId}  —  ${profile.name}`);

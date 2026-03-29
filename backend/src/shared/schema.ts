@@ -139,7 +139,10 @@ export type ClinicConfigKey =
   | "cron_post_exam_check_enabled"
   | "cron_admin_digest_enabled"
   // ── Poll cursor ─────────────────────────────────────────────────────────────
-  | "cron_last_seen_activity_code";     // string | null — latest DT... code seen by poll job
+  | "cron_last_seen_activity_code"      // string | null — latest DT... code seen by poll job
+  // ── Zalo access token rotation ───────────────────────────────────────────────
+  | "zalo_access_token"                 // overrides ZALO_ACCESS_TOKEN env var (rotated at runtime)
+  | "zalo_access_token_expires_at";     // unix timestamp (seconds) when the token expires
 
 export type DayHours = { open: string; close: string } | null;  // null = closed that day
 
@@ -174,7 +177,7 @@ export type VietmisPatient = {
   full_name:        string;
   age_birth_raw:    string | null;   // "1996 (30T)" — original string
   gender_raw:       string | null;   // "Nam" | "Nữ" — original site value
-  gender:           "male" | "female" | null;
+  gender:           "male" | "female" | "unknown" | null;
   phone_raw:        string | null;   // original scraped phone
   phone_normalized: string | null;   // E.164 "+84..." — null if unparseable
   address:          string | null;
@@ -360,7 +363,7 @@ export type PatientWorkflow = {
   id:           string;                    // UUIDv7
   patient_id:   string;                    // FK → clients.id
   workflow:     string;                    // 'checkin' | 'post_exam' | 'reminder'
-  stage:        string;                    // 'new_import' | 'medicine_sms' | 'checkup_reminder' | 'post_exam_followup'
+  stage:        string;                    // 'new_import' | 'medicine_delivery' | 'return_reminder' | 'post_checkup'
   status:       WorkflowStatus;
   scheduled_at: Date | null;               // when to act (null = immediately)
   metadata:     Record<string, unknown>;   // next_exam_date, retry_count, zalo_msg_id, etc.

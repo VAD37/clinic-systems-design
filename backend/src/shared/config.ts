@@ -58,4 +58,12 @@ export const config = {
   cache: {
     dir: optional("CACHE_DIR", ".cache"),  // mount as Docker volume for persistence
   },
+
+  zalo: {
+    oaId:          () => required("ZALO_OA_ID"),
+    accessToken:   () => required("ZALO_ACCESS_TOKEN"),
+    secretKey:     () => required("ZALO_SECRET_KEY"),
+    apiBase:       optional("ZALO_API_BASE", "https://openapi.zalo.me"),
+    zbsTemplateId: () => required("ZALO_ZBS_TEMPLATE_ID"),
+  },
 } as const;

@@ -30,6 +30,14 @@ import fs from "fs/promises";
 import path from "path";
 import type { VietmisPatientInsert, VietmisPatientFileInsert, CrawlerPatientProfile } from "../../../shared/schema";
 
+// ── Safety guard ──────────────────────────────────────────────────────────────
+
+const dbName = process.env["DB_NAME"] ?? "clinic";
+if (dbName !== "clinic_test") {
+  console.error(`ABORT: DB_NAME=${dbName}. Run with: cross-env DB_NAME=clinic_test`);
+  process.exit(1);
+}
+
 const SVC       = "migration-test";
 const CACHE_DIR = path.resolve("exports/migration-cache");
 
@@ -213,7 +221,23 @@ async function run(): Promise<void> {
   if (codes.length === 0) { await closeBrowser(); await closePool(); process.exit(1); }
 
   const actualTotal = Math.min(codes.length, TOTAL);
-  const sliced      = codes.slice(0, actualTotal);
+  const raw         = codes.slice(0, actualTotal);
+
+  // Skip already-migrated patients (run-once safety)
+  const existingRes = await query<{ patient_code: string }>(
+    "SELECT patient_code FROM vietmis_patients WHERE patient_code = ANY($1::text[]) AND full_name IS NOT NULL",
+    [raw],
+  );
+  const alreadyDone = new Set(existingRes.rows.map((r) => r.patient_code));
+  if (alreadyDone.size > 0) {
+    console.log(`[skip] ${alreadyDone.size} already migrated: ${[...alreadyDone].join(", ")}`);
+  }
+  const sliced = raw.filter((c) => !alreadyDone.has(c));
+  if (sliced.length === 0) {
+    console.log("[migration-test] All patients already migrated. Nothing to do.");
+    await closeBrowser(); await closePool(); process.exit(0);
+  }
+  console.log(`Migrating ${sliced.length} new patients (skipped ${alreadyDone.size} existing)\n`);
 
   // Split into batches
   const batches: string[][] = [];

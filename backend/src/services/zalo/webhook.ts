@@ -1,19 +1,16 @@
 import type { Express, Request, Response } from "express";
 import { runService } from "../../shared/runner";
-import { crawlerDebug, crawlerExportPatients, crawlerSearch } from "../crawler";
+import { crawlerDebug } from "../vietmis-crawler";
 
 /**
  * Commands the admin can send via Zalo chat.
  * Format: /command [args]
  *
- * /crawl debug
- * /crawl export
- * /crawl search Nguyen Van A
+ * /crawl debug   — open headed browser for manual inspection
+ * TODO: /crawl export, /crawl search (not yet implemented)
  */
 const COMMANDS: Record<string, (args: string) => Promise<void>> = {
-  "crawl debug":  ()    => crawlerDebug(),
-  "crawl export": ()    => crawlerExportPatients(),
-  "crawl search": (arg) => crawlerSearch(arg),
+  "crawl debug": () => crawlerDebug(),
 };
 
 export function registerZaloWebhook(app: Express): void {

@@ -3,8 +3,9 @@
 Handles incoming Zalo Official Account (OA) webhook events.
 Mounted on the main Express server in [src/index.ts](../../../index.ts).
 
-**Up:** [AGENTS.md](../../../../AGENTS.md) · [README.md](../../../../README.md)
-**Siblings:** [crawler/AGENTS.md](../crawler/AGENTS.md) · [cron/AGENTS.md](../cron/AGENTS.md)
+**Up:** [AGENTS.md](../../../../AGENTS.md)
+**Siblings:** [vietmis-crawler/AGENTS.md](../vietmis-crawler/AGENTS.md) · [scheduler/AGENTS.md](../scheduler/AGENTS.md)
+**Shared lib:** [shared/zalo/AGENTS.md](../../../shared/zalo/AGENTS.md) — all outbound Zalo API calls go through there
 **Shared:** [shared/runner.ts](../../../shared/runner.ts) · [shared/logger.ts](../../../shared/logger.ts) · [shared/config.ts](../../../shared/config.ts)
 
 ---
@@ -42,7 +43,7 @@ Format: `/command [args]` sent as a Zalo chat message.
 
 | Command | Handler | Status |
 |---|---|---|
-| `/crawl debug` | `crawlerDebug()` from [crawler/index.ts](../crawler/index.ts) | Working |
+| `/crawl debug` | `crawlerDebug()` from [vietmis-crawler/index.ts](../vietmis-crawler/index.ts) | Working |
 | `/crawl export` | `crawlerExportPatients()` | Not yet exported from crawler |
 | `/crawl search <name>` | `crawlerSearch(arg)` | Not yet exported from crawler |
 
@@ -55,8 +56,8 @@ All handlers wrapped in [shared/runner.ts](../../../shared/runner.ts) `runServic
 
 | Gap | File to update |
 |---|---|
-| `crawlerExportPatients` not exported | [crawler/index.ts](../crawler/index.ts) |
-| `crawlerSearch` not exported | [crawler/index.ts](../crawler/index.ts) |
+| `crawlerExportPatients` not exported | [vietmis-crawler/index.ts](../vietmis-crawler/index.ts) |
+| `crawlerSearch` not exported | [vietmis-crawler/index.ts](../vietmis-crawler/index.ts) |
 | No other event types handled (`follow`, `unfollow`, `payment`) | [webhook.ts](webhook.ts) |
 | No outbound Zalo API client (cannot send reply messages) | needs new file |
 
@@ -65,7 +66,7 @@ All handlers wrapped in [shared/runner.ts](../../../shared/runner.ts) `runServic
 ## Adding a new command
 
 1. Add entry to `COMMANDS` map in [webhook.ts](webhook.ts)
-2. Ensure the handler function is exported from [crawler/index.ts](../crawler/index.ts) (if it calls crawler)
+2. Ensure the handler function is exported from [vietmis-crawler/index.ts](../vietmis-crawler/index.ts) (if it calls crawler)
 3. Wrap long-running work in `runService()` from [shared/runner.ts](../../../shared/runner.ts)
 
 ---

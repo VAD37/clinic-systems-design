@@ -1,6 +1,6 @@
 -- ============================================================
 -- Clinic Database Schema
--- Version: 0.2.0
+-- Version: 0.7.0
 --
 -- All statements use IF NOT EXISTS / ON CONFLICT — safe to run multiple times.
 -- Run via: npm run db:init (from backend/) or make db-init (from root)
@@ -18,7 +18,7 @@ INSERT INTO clinic_config (key, value) VALUES
   ('clinic_name',    '"Phòng Khám Cơ Xương Khớp"'),
   ('clinic_phone',   '"0968945045"'),
   ('db_status',      '"ok"'),
-  ('schema_version', '"0.2.0"')
+  ('schema_version', '"0.7.0"')
 ON CONFLICT (key) DO NOTHING;
 
 -- ── 2. Vietmis Patients ───────────────────────────────────────────────────────
@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS vietmis_patients (
   full_name          TEXT         NOT NULL DEFAULT '',
   age_birth_raw      TEXT,                               -- "1996 (30T)" original string
   gender_raw         TEXT,                               -- "Nam" | "Nữ"
-  gender             TEXT         CHECK (gender IN ('male', 'female')),
+  gender             TEXT         CHECK (gender IN ('male', 'female', 'unknown')),
   phone_raw          TEXT,                               -- original scraped phone
   phone_normalized   TEXT,                               -- E.164 "+84900000000"
   address            TEXT,
@@ -46,10 +46,6 @@ CREATE TABLE IF NOT EXISTS vietmis_patients (
   last_synced_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
   raw_data           JSONB                               -- full CrawlerPatientProfile
 );
-
--- Add date columns to existing tables (safe if already present)
-ALTER TABLE vietmis_patients ADD COLUMN IF NOT EXISTS created_date_raw   TEXT;
-ALTER TABLE vietmis_patients ADD COLUMN IF NOT EXISTS last_exam_date_raw TEXT;
 
 -- ── 3. Vietmis Prescriptions ─────────────────────────────────────────────────
 -- One row per prescription (DT...) from the list page + detail page merge.
@@ -112,12 +108,6 @@ CREATE TABLE IF NOT EXISTS vietmis_patient_files (
   UNIQUE (patient_code, title, file_date_raw)
 );
 
--- ── Schema migrations (idempotent ADD COLUMN) ─────────────────────────────────
-
-ALTER TABLE vietmis_patients
-  ADD COLUMN IF NOT EXISTS created_date_raw   TEXT,   -- "Ngày tạo" from patient list HTML
-  ADD COLUMN IF NOT EXISTS last_exam_date_raw TEXT;   -- "Ngày khám gần nhất" from patient list HTML
-
 -- ── 6. Clients ────────────────────────────────────────────────────────────────
 -- PRIMARY patient record. Created first; vietmis_patients FKs back to this table.
 -- Operational state (tags, agent_notes) managed by cron/zalo — never overwritten by vietmis sync.
@@ -125,7 +115,7 @@ ALTER TABLE vietmis_patients
 
 CREATE TABLE IF NOT EXISTS clients (
   id                       UUID         PRIMARY KEY,           -- UUIDv7, generated in app code
-  zalo_contact_id          BIGINT,                             -- future FK to zalo_contacts
+  zalo_contact_id          BIGINT,                             -- FK to zalo_contacts.id (added below)
   full_name                TEXT,
   birth_year               INTEGER,
   gender                   TEXT         CHECK (gender IN ('male', 'female', 'unknown')),
@@ -203,9 +193,48 @@ UPDATE vietmis_patient_files pf
  WHERE pf.patient_code = vp.patient_code
    AND pf.vietmis_patient_id IS NULL;
 
--- ── 7. Patient Workflows ───────────────────────────────────────────────────────
+-- ── 7. Zalo Contacts ──────────────────────────────────────────────────────────
+-- One row per Zalo user we have interacted with.
+-- Linked to clients via clients.zalo_contact_id → zalo_contacts.id.
+
+CREATE TABLE IF NOT EXISTS zalo_contacts (
+  id           BIGSERIAL    PRIMARY KEY,
+  zalo_id      TEXT         NOT NULL UNIQUE,   -- Zalo user_id string (from OA API)
+  phone        TEXT,                           -- E.164 "+84..."
+  display_name TEXT,
+  avatar_url   TEXT,
+  raw_data     JSONB,
+  synced_at    TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+-- ── 7b. Zalo Messages ─────────────────────────────────────────────────────────
+-- One row per inbound or outbound Zalo message.
+-- direction='out' rows are written by shared/zalo/send.ts before returning.
+
+CREATE TABLE IF NOT EXISTS zalo_messages (
+  id              BIGSERIAL    PRIMARY KEY,
+  zalo_contact_id BIGINT       REFERENCES zalo_contacts(id) ON DELETE SET NULL,
+  zalo_id         TEXT,                          -- Zalo message_id string
+  direction       TEXT         NOT NULL CHECK (direction IN ('in', 'out')),
+  message_type    TEXT         NOT NULL CHECK (message_type IN ('text', 'image', 'file', 'template')),
+  content         TEXT,
+  raw_data        JSONB,
+  sent_at         TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS zm_contact_id_idx  ON zalo_messages (zalo_contact_id);
+CREATE INDEX IF NOT EXISTS zm_direction_idx   ON zalo_messages (direction, sent_at);
+
+-- ── 7c. Wire clients.zalo_contact_id FK ──────────────────────────────────────
+-- zalo_contacts must exist before this constraint can be added.
+
+ALTER TABLE clients
+  ADD CONSTRAINT IF NOT EXISTS fk_clients_zalo_contact
+  FOREIGN KEY (zalo_contact_id) REFERENCES zalo_contacts(id) ON DELETE SET NULL;
+
+-- ── 8. Patient Workflows ───────────────────────────────────────────────────────
 -- Source of truth for all workflow state. One row per active operation.
--- Multiple rows per patient are valid (e.g. medicine_sms + checkup_reminder coexist).
+-- Multiple rows per patient are valid (e.g. medicine_delivery + return_reminder coexist).
 -- NocoDB: link patient_id → clients for inline display of patient name, phone, etc.
 
 DROP TABLE IF EXISTS client_operation_runs;  -- replaced by patient_workflows
@@ -213,12 +242,12 @@ DROP TABLE IF EXISTS client_operation_runs;  -- replaced by patient_workflows
 CREATE TABLE IF NOT EXISTS patient_workflows (
   id           UUID         PRIMARY KEY,           -- UUIDv7, generated in app code
   patient_id   UUID         NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-  workflow     TEXT         NOT NULL,              -- 'checkin' | 'post_exam' | 'reminder'
-  stage        TEXT         NOT NULL,              -- 'new_import' | 'medicine_sms' | 'checkup_reminder' | 'post_exam_followup'
+  workflow     TEXT         NOT NULL,              -- 'post_exam'
+  stage        TEXT         NOT NULL,              -- 'medicine_delivery' | 'return_reminder' | 'post_checkup'
   status       TEXT         NOT NULL DEFAULT 'pending'
                CHECK (status IN ('pending', 'running', 'paused', 'done', 'failed')),
   scheduled_at TIMESTAMPTZ,                        -- when to act (null = immediately)
-  metadata     JSONB        NOT NULL DEFAULT '{}', -- next_exam_date, retry_count, zalo_msg_id, etc.
+  metadata     JSONB        NOT NULL DEFAULT '{}', -- prescription_code, retry_count, zalo_msg_id, etc.
   created_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
@@ -230,7 +259,7 @@ CREATE INDEX IF NOT EXISTS pw_workflow_stage_idx ON patient_workflows (workflow,
 CREATE INDEX IF NOT EXISTS pw_status_active_idx  ON patient_workflows (status)
   WHERE status IN ('pending', 'running');
 
--- ── 8. Cron toggle + activity cursor keys ─────────────────────────────────────
+-- ── 9. Cron toggle + activity cursor keys ─────────────────────────────────────
 -- Per-job enabled flags (toggle without restart) + poll cursor.
 
 INSERT INTO clinic_config (key, value) VALUES
@@ -244,5 +273,5 @@ ON CONFLICT (key) DO NOTHING;
 
 -- ── Version bump ──────────────────────────────────────────────────────────────
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '"0.5.0"')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '"0.7.0"')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

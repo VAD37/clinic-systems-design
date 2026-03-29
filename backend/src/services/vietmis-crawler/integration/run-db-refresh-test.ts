@@ -1,7 +1,7 @@
 /**
  * run-db-refresh-test.ts — DB unit test for created_date_raw / last_exam_date_raw upsert.
  *
- * Uses BN260225002 as the scratch-space patient. Safe to insert, overwrite, and delete.
+ * Uses BN990101099 as the scratch-space patient (seed-space code, never a real vietmis patient).
  *
  * Tests:
  *   1. Insert BN260225002 with known initial date values
@@ -14,12 +14,20 @@
  * No browser. No MinIO. Requires dev Postgres running.
  *
  * Run:
- *   npx tsx --env-file=../.env src/services/crawler/integration/run-db-refresh-test.ts
+ *   cross-env DB_NAME=clinic_test npx tsx --env-file=../.env src/services/vietmis-crawler/integration/run-db-refresh-test.ts
  */
 
 import { query, getPool, closePool } from "../../../db/client";
 
-const TEST_CODE = "BN260225002";
+// ── Safety guard ──────────────────────────────────────────────────────────────
+
+const dbName = process.env["DB_NAME"] ?? "clinic";
+if (dbName !== "clinic_test") {
+  console.error(`ABORT: DB_NAME=${dbName}. Run with: cross-env DB_NAME=clinic_test`);
+  process.exit(1);
+}
+
+const TEST_CODE = "BN990101099";  // seed-space code — never a real vietmis patient
 
 let failCount = 0;
 function check(label: string, pass: boolean, detail = ""): void {
@@ -57,7 +65,7 @@ async function deleteRow(): Promise<void> {
 }
 
 async function run(): Promise<void> {
-  console.log("\n══ DB Refresh Test — BN260225002 ══\n");
+  console.log("\n══ DB Refresh Test — BN990101099 ══\n");
 
   // Ensure pool is open
   getPool();

@@ -1,9 +1,11 @@
-# Cron Service — Agent Instructions
+# services/scheduler — Cron Trigger Orchestration
 
 Scheduled background jobs. `startCronScheduler()` is called once at server boot from [src/index.ts](../../../index.ts).
 
-**Up:** [AGENTS.md](../../../../AGENTS.md) · [README.md](../../../../README.md)
-**Siblings:** [crawler/AGENTS.md](../crawler/AGENTS.md) · [zalo/AGENTS.md](../zalo/AGENTS.md)
+**Role:** Timer orchestration only. No business logic — delegates to `services/workflows/` for all patient pipeline work.
+
+**Up:** [AGENTS.md](../../../../AGENTS.md)
+**Siblings:** [vietmis-crawler/AGENTS.md](../vietmis-crawler/AGENTS.md) · [db-sync/AGENTS.md](../db-sync/AGENTS.md) · [workflows/AGENTS.md](../workflows/AGENTS.md) · [zalo/AGENTS.md](../zalo/AGENTS.md)
 **Shared:** [shared/runner.ts](../../../shared/runner.ts) · [shared/logger.ts](../../../shared/logger.ts)
 
 ---

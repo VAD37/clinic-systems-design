@@ -44,7 +44,7 @@ async function ensureClinicDatabase(): Promise<void> {
   }
 }
 
-const SCHEMA_FILE = join(import.meta.dirname ?? __dirname, "schema.sql");
+const SCHEMA_FILE = join(__dirname, "schema.sql");
 
 async function main(): Promise<void> {
   await ensureClinicDatabase();

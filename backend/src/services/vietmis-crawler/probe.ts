@@ -14,14 +14,12 @@
 
 import fs   from "fs/promises";
 import path from "path";
-import { fileURLToPath } from "url";
 import type { Page, Request as PwRequest, Response as PwResponse } from "playwright";
 import { getBrowserContext, closeBrowser } from "./browser.js";
 import { getLoggedInPage }                 from "./auth.js";
 import { config }                          from "../../shared/config.js";
 
-const __filename    = fileURLToPath(import.meta.url);
-const REPO_ROOT     = path.resolve(path.dirname(__filename), "../../../..");
+const REPO_ROOT     = path.resolve(__dirname, "../../../..");
 const DOCS_AGENTS   = path.join(REPO_ROOT, "docs", "agents");
 const OUTPUT_PATH   = path.join(DOCS_AGENTS, "vietmis-endpoints.md");
 const BASE          = config.vietmis.baseUrl;
