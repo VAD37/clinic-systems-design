@@ -17,10 +17,8 @@ export const EXPECTED_P01: {
   examCount:               number;
 } = {
   client: {
-    full_name:    "Nguyễn Văn An",
-    patient_code: "BN990101001",
-    birth_year:   1949,
-    gender:       "female",
+    full_name:        "Nguyễn Văn An",
+    patient_code:     "BN990101001",
     phone_normalized: "+84900000000",
   },
   latestPrescriptionCode: "DT990101002",  // most recent prescription (daysAgo(14))
@@ -35,7 +33,6 @@ export const EXPECTED_P03: {
   client: {
     full_name:        "Nguyễn Văn An",
     patient_code:     "BN990101003",
-    gender:           "male",
     phone_normalized: null,
   },
   latestPrescriptionCode: "DT990101004",  // only prescription for P03

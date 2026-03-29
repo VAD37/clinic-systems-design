@@ -185,6 +185,7 @@ export type VietmisPatient = {
   notes:            string | null;   // Ghi chú (multi-line)
   image_url:        string | null;   // MinIO public URL
   image_minio_key:    string | null;   // MinIO object key (for deletion/update)
+  image_url_vietmis:  string | null;   // original URL from vietmis (change detection)
   created_date_raw:   string | null;   // "Ngày tạo" from patient list e.g. "25/02/2026"
   last_exam_date_raw: string | null;   // "Ngày khám gần nhất" from patient list
   first_synced_at:    Date;            // when this record was first created
@@ -243,6 +244,7 @@ export type VietmisPatientFile = {
   file_group:      string | null;          // Nhóm
   note:            string | null;
   file_type:       string | null;          // "pdf" | "doc" | "jpg" | etc.
+  source_url:      string | null;          // original file URL from vietmis (change detection)
   minio_key:       string | null;          // MinIO object key (e.g. "patients/BN.../files/01-xquang.pdf")
   file_url:        string | null;          // MinIO public URL
   upload_status:   FileUploadStatus;       // "pending" → "uploaded" | "failed"
@@ -322,27 +324,21 @@ export type ZaloMessageInsert = Omit<ZaloMessage, "id">;
 
 // ── Clients — PRIMARY patient record ──────────────────────────────────────────
 // Created on first vietmis import. vietmis_patients.client_id FKs back to this.
-// vietmis sync overwrites demographics but NEVER touches tags or agent_notes.
+// Demographics (address, gender, etc.) stay in vietmis_patients — query there.
+// Only the fields needed for Zalo delivery + operational state live here.
 // Tags are a DERIVED CACHE from patient_workflows — source of truth is that table.
 
 export type Client = {
-  id:                       string;          // UUIDv7 — generated in app code
-  patient_code:             string | null;   // "BN260225002" — links to vietmis_patients
-  zalo_contact_id:          number | null;   // FK → zalo_contacts.id (future)
-  full_name:                string | null;
-  birth_year:               number | null;   // parsed from "1996 (30T)" → 1996
-  gender:                   "male" | "female" | "unknown" | null;
-  phone_normalized:         string | null;   // E.164 "+84..."
-  address:                  string | null;
-  job:                      string | null;
-  profile_image_url:        string | null;   // MinIO public URL
-  latest_prescription_code: string | null;   // most recent DT... code
-  next_appointment:         Date   | null;   // from vietmis, backup
+  id:               string;          // UUIDv7 — generated in app code
+  patient_code:     string | null;   // "BN260225002" — links to vietmis_patients
+  zalo_contact_id:  number | null;   // FK → zalo_contacts.id
+  full_name:        string | null;   // for Zalo message templates
+  phone_normalized: string | null;   // E.164 "+84..." — required for Zalo delivery
   // ── Operational state — managed by cron/zalo, NOT overwritten by vietmis sync ──
-  tags:                     string[];        // derived cache of patient_workflows status
-  agent_notes:              string | null;   // AI agent memory / patient context
-  created_at:               Date;
-  updated_at:               Date;
+  tags:             string[];        // derived cache of patient_workflows status
+  agent_notes:      string | null;   // AI agent memory / patient context
+  created_at:       Date;
+  updated_at:       Date;
 };
 
 // id included — app generates UUIDv7 before insert

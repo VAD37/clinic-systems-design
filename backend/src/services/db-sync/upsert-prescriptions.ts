@@ -27,27 +27,35 @@ export async function upsertVietmisPrescription(
        (prescription_code, patient_code, row_id, reason_for_visit, diagnosis,
         next_exam_date_raw, next_exam_date, doctor_name, created_date_raw,
         created_at_unix, raw_data, first_synced_at, last_synced_at)
-     VALUES ($1,$2,$3,$4,$5,$6,
-       CASE WHEN $6 IS NULL THEN NULL
-            ELSE to_timestamp(0) END,
-       $7,$8,$9,$10,NOW(),NOW())
+     VALUES ($1,$2,$3,$4,$5,
+       $6,
+       CASE WHEN $6::text IS NULL OR $6::text = ''
+            THEN NULL
+            ELSE EXTRACT(EPOCH FROM to_timestamp($6::text, 'DD/MM/YYYY'))::BIGINT
+       END,
+       $7,$8,
+       CASE WHEN $8::text IS NULL OR $8::text = ''
+            THEN NULL
+            ELSE EXTRACT(EPOCH FROM to_timestamp(split_part($8::text, ' ', 1), 'DD/MM/YYYY'))::BIGINT
+       END,
+       $9,NOW(),NOW())
      ON CONFLICT (prescription_code) DO UPDATE SET
-       reason_for_visit = COALESCE(EXCLUDED.reason_for_visit, vietmis_prescriptions.reason_for_visit),
-       diagnosis        = COALESCE(EXCLUDED.diagnosis, vietmis_prescriptions.diagnosis),
+       reason_for_visit   = COALESCE(EXCLUDED.reason_for_visit, vietmis_prescriptions.reason_for_visit),
+       diagnosis          = COALESCE(EXCLUDED.diagnosis, vietmis_prescriptions.diagnosis),
        next_exam_date_raw = COALESCE(EXCLUDED.next_exam_date_raw, vietmis_prescriptions.next_exam_date_raw),
-       doctor_name      = COALESCE(EXCLUDED.doctor_name, vietmis_prescriptions.doctor_name),
-       raw_data         = EXCLUDED.raw_data,
-       last_synced_at   = NOW()`,
+       next_exam_date     = COALESCE(EXCLUDED.next_exam_date, vietmis_prescriptions.next_exam_date),
+       doctor_name        = COALESCE(EXCLUDED.doctor_name, vietmis_prescriptions.doctor_name),
+       raw_data           = EXCLUDED.raw_data,
+       last_synced_at     = NOW()`,
     [
       listRow.prescriptionCode,
       listRow.patient.patientCode,
       listRow.rowId ?? null,
       detail.reasonForVisit ?? null,
       detail.diagnosis ?? listRow.diagnosis ?? null,
-      listRow.revisitDateRaw ?? null,
+      listRow.revisitDateRaw || null,
       listRow.doctorName ?? null,
-      listRow.createdDateRaw ?? null,
-      listRow.createdAtUnix ?? null,
+      listRow.createdDateRaw || null,
       { listRow, detail } as unknown,
     ],
   );
@@ -133,4 +141,15 @@ export async function upsertPrescriptionMedicines(
         AND pm.vietmis_prescription_id IS NULL`,
     [],
   );
+}
+
+// ── Query helpers ──────────────────────────────────────────────────────────────
+
+/** Return all prescription_codes currently in the DB (for integrity-check gap detection). */
+export async function getAllPrescriptionCodes(): Promise<string[]> {
+  const res = await query<{ prescription_code: string }>(
+    `SELECT prescription_code FROM vietmis_prescriptions ORDER BY prescription_code`,
+    [],
+  );
+  return res.rows.map((r) => r.prescription_code);
 }

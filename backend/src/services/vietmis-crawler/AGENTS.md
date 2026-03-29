@@ -1,7 +1,9 @@
-# Crawler Service — Agent Instructions
+# Vietmis-Crawler Service — Agent Instructions
 
-Playwright-based scraper for `clinic.vietmis.vn` — a paid Vietnamese clinic SaaS.
-Runs as a standalone CLI process. Does **not** share runtime code with the backend service.
+Pure Playwright scraper for `clinic.vietmis.vn` — a paid Vietnamese clinic SaaS.
+Reads HTML pages and returns typed structs. **Zero DB or MinIO imports.**
+
+For migration and refresh operations, see [crawler/AGENTS.md](../crawler/AGENTS.md).
 
 **Up:** [AGENTS.md](../../../../AGENTS.md) · [README.md](../../../../README.md)
 **Siblings:** [zalo/AGENTS.md](../zalo/AGENTS.md) · [cron/AGENTS.md](../cron/AGENTS.md)
@@ -78,13 +80,11 @@ The sequential suffix is **currently 3 digits** (001–999 per day), giving **9 
 | [prescription-detail.ts](prescription-detail.ts) | Scrape `/presc/{DT...}` — line items, drugs, diagnosis |
 | [activities.ts](activities.ts) | Snapshot dashboard activity feed (new-patient detection) |
 
-### Migration pipeline
+### Incremental sync helpers
 
 | File | Purpose |
 |---|---|
-| [migrate-patients.ts](migrate-patients.ts) | Full pipeline: scrape → MinIO upload → Postgres upsert (parallel batches) |
-| [refresh-patients.ts](refresh-patients.ts) | Incremental sync: detect new patients + re-check recent N days |
-| [migrate-prescriptions.ts](migrate-prescriptions.ts) | Prescription pipeline: list + detail scrape → upsert `vietmis_prescriptions` + `vietmis_prescription_medicines` |
+| [refresh-patients.ts](refresh-patients.ts) | `collectRefreshRows(page, maxCode, cutoffPrefix)` — early-stop list scan returning new/recent patient codes. `dateToBnPrefix(date)` — date → BN prefix string. Pure scraping; no DB imports. |
 
 ### Discovery tools (run once, not in production)
 
@@ -127,20 +127,16 @@ The sequential suffix is **currently 3 digits** (001–999 per day), giving **9 
 
 ### [index.ts](index.ts) — CLI dispatch
 
-Entry point only. Parses `--action=` flag, looks up function in the action map, calls it. No business logic here.
+Entry point only. Parses `--action=` flag, looks up function in the action map, calls it. No business logic here. **Debug and discovery actions only** — migration/refresh actions are in [crawler/index.ts](../crawler/index.ts).
 
 | Action flag | Module |
 |---|---|
 | `debug` | [debug.ts](debug.ts) |
 | `snapshot-activities` | [activities.ts](activities.ts) |
 | `scout` / `probe` / `xhr-map` | [scout.ts](scout.ts) / [probe.ts](probe.ts) / [xhr-map.ts](xhr-map.ts) |
-| `scrape-patient-details` / `debug-patient-details` | [patient-detail.ts](patient-detail.ts) |
-| `scrape-prescriptions` | [prescriptions.ts](prescriptions.ts) |
-| `scrape-presc-details` / `debug-presc-details` | [prescription-detail.ts](prescription-detail.ts) |
+| `debug-patient-details` | [patient-detail.ts](patient-detail.ts) |
+| `debug-presc-details` | [prescription-detail.ts](prescription-detail.ts) |
 | `debug-inspect` / `snapshot-page` | [debug-inspect.ts](debug-inspect.ts) |
-| `migrate-patients` | [migrate-patients.ts](migrate-patients.ts) |
-| `refresh-patients` | [refresh-patients.ts](refresh-patients.ts) |
-| `migrate-prescriptions` | [migrate-prescriptions.ts](migrate-prescriptions.ts) |
 
 ### [browser.ts](browser.ts) — Browser singleton
 
@@ -180,14 +176,6 @@ All list pages share the `ucDMDataManager2` ASP.NET control.
 | `extractTableHeaders(page)` | Returns column header names |
 | `clearDateRange(page)` | Clears date-from/date-to filter |
 
-### [minio-client.ts](minio-client.ts) — Object storage
-
-Singleton MinIO client. Config from [shared/config.ts](../../../shared/config.ts).
-
-Object key conventions:
-- Patient profile image: `patients/{BN...}/profile.jpg`
-- Patient attached files: `patients/{BN...}/files/{02d}-{safeTitle}.{ext}`
-
 ### [patient-detail.ts](patient-detail.ts) — Patient scraper
 
 Exported functions (used by CLI action and by [migrate-patients.ts](migrate-patients.ts)):
@@ -204,31 +192,14 @@ Exported functions (used by CLI action and by [migrate-patients.ts](migrate-pati
 `PatientProfile` and `PatientListRow` are internal crawler types — defined locally, not in [shared/schema.ts](../../../shared/schema.ts).
 The DB insert type `VietmisPatientInsert` lives in [shared/schema.ts](../../../shared/schema.ts).
 
-### [migrate-patients.ts](migrate-patients.ts) — Migration pipeline
+### [refresh-patients.ts](refresh-patients.ts) — Incremental sync helper
 
-Per patient:
-1. Collect BN codes via [patient-detail.ts](patient-detail.ts) `collectPatientListRows()`
-2. Split into `--batch-size` chunks (default 5), run `Promise.allSettled` per chunk
-3. Scrape → sanitize → upload image+files to MinIO → upsert `vietmis_patients` + `vietmis_patient_files` via [db/client.ts](../../../db/client.ts)
-4. One failure never aborts the batch
+`collectRefreshRows(page, maxCode, cutoffPrefix)`:
+- Opens patient list sorted by "Ngày tạo" descending
+- Returns `PatientListRow[]` for patients with code > maxCode (new) or code >= cutoffPrefix (recent)
+- Stops early when an entire page has no new or recent rows
 
-### [refresh-patients.ts](refresh-patients.ts) — Incremental sync
-
-1. Queries `MAX(patient_code)` from Postgres
-2. Opens patient list sorted by create date descending
-3. Stops early when all rows predate DB max and the refresh window
-4. New patients → full scrape + upload; recent patients → scrape + upsert only (skips re-upload if already in MinIO)
-
-### [migrate-prescriptions.ts](migrate-prescriptions.ts) — Prescription pipeline
-
-Per prescription:
-1. `collectPrescListRows(page, limit)` — page-by-page with early stop; validates patient code in TypeScript (`/^BN\d{9,}$/`); skips rows with missing or ambiguous patient codes
-2. `scrapePrescDetailTyped(page, dtCode)` — scrapes `/presc/{DT...}` for reason, diagnosis, medicines
-3. `upsertPrescription(listRow, detail)` — merges both sources into `vietmis_prescriptions`
-   - `diagnosis`: detail page is authoritative; falls back to list page value
-   - `patient_code`, dates, doctor: from list page
-   - `reason_for_visit`: detail page only
-4. `upsertPrescriptionMedicines(code, medicines)` — delete + re-insert to `vietmis_prescription_medicines` (sort_order 0-based)
+`dateToBnPrefix(date)` — converts a Date to `BNYYMMDD` string for cutoff comparison.
 
 **Architecture rule:** `page.evaluate()` browser code only extracts raw data — no validation, no filtering. All format checks and business logic run in TypeScript after extraction.
 
@@ -246,11 +217,12 @@ vietmis.vn
   ├─ patient-detail.ts   scrapePatientProfile() → PatientProfile  [internal type]
   │    └─ parse-utils.ts sanitizeProfile()
   │
-  ├─ migrate-patients.ts toDbInsert() → VietmisPatientInsert  [shared/schema.ts]
-  │    ├─ minio-client.ts   uploadFile() / uploadBuffer()
-  │    └─ db/client.ts      upsertPatient() → Postgres
-  │
-  └─ xlsx-writer.ts      writeXlsx() → exports/*.xlsx  (testing/validation only)
+  └─ (data returned to caller — no DB/MinIO here)
+
+Orchestration is in crawler/ (separate service):
+  crawler/single.ts  converts PatientProfile → CrawlerPatientProfile
+                     calls db-sync/upsert-patients.ts
+                     downloads files → db-sync/minio.ts
 ```
 
 ---
@@ -322,16 +294,19 @@ npm run test:crawler:prescriptions:40   # 40 prescriptions → DB (keeps rows)
 ## CLI reference
 
 ```bash
-# From backend/
+# Debug / discovery (vietmis-crawler):
 npm run crawler -- --action=debug
-npm run crawler -- --action=scrape-patient-details [--codes=BN990000005] [--limit=N]
-npm run crawler -- --action=debug-patient-details --codes=BN990000005
-npm run crawler -- --action=scrape-presc-details --codes=DT260323001
-npm run crawler -- --action=scrape-prescriptions [--limit=N]
-npm run crawler -- --action=migrate-patients [--limit=N] [--batch-size=N] [--cleanup]
-npm run crawler -- --action=refresh-patients [--days=N] [--dry-run]
-npm run crawler -- --action=migrate-prescriptions [--limit=N]
+npm run crawler -- --action=debug-patient-details --codes=BN260225002
+npm run crawler -- --action=debug-presc-details --codes=DT260225004
 npm run crawler -- --action=debug-inspect [--path=/_a1_...]
+npm run crawler -- --action=snapshot-activities
+
+# Migration / refresh (crawler service):
+npm run migrate -- --action=migrate-patients [--limit=N] [--codes=BN...]
+npm run migrate -- --action=migrate-prescriptions [--limit=N]
+npm run migrate -- --action=refresh-patients [--days=N]
+npm run migrate -- --action=full-refresh [--days=N]
+npm run migrate -- --action=integrity-check
 ```
 
 ---
@@ -390,9 +365,9 @@ make report-db BN=BN260225002         # single patient from DB
 ## Adding a new scraper — checklist
 
 1. Define crawler type in [shared/schema.ts](../../../shared/schema.ts) with `Crawler` prefix
-2. Define DB insert type in [shared/schema.ts](../../../shared/schema.ts)
+2. Write scraper in new `{name}.ts` file — returns typed structs, no DB imports
 3. Write unit tests for any pure transform functions
-4. Write scraper in new `{name}.ts` file
-5. Add [integration/run-{name}-test.ts](integration/) + [integration/{name}.expected.ts](integration/)
-6. Register action in [index.ts](index.ts)
+4. Add [integration/run-{name}-test.ts](integration/) + [integration/{name}.expected.ts](integration/)
+5. Register debug action in [vietmis-crawler/index.ts](index.ts)
+6. If sync to DB is needed, add upsert function in `db-sync/`, wire in `crawler/single.ts`
 7. Add `npm run` script to [package.json](../../../../backend/package.json) and `make` target to [Makefile](../../../../Makefile)

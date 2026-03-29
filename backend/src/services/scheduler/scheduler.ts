@@ -18,7 +18,7 @@ import { appCache }                      from "../../shared/cache-file";
 import { runService }                    from "../../shared/runner";
 import { logger }                        from "../../shared/logger";
 import { query }                         from "../../db/client";
-import { refreshPatients } from "../db-sync/import";
+import { runFullRefresh, runIntegrityCheck } from "../crawler/index";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
 import { getLoggedInPage }               from "../vietmis-crawler/auth";
 import { syncClientsFromVietmis }        from "../db-sync/clients";
@@ -68,7 +68,7 @@ export async function startCronScheduler(): Promise<void> {
         const ctx  = await getBrowserContext();
         const page = await getLoggedInPage(ctx);
         try {
-          const refreshResult = await refreshPatients(page, ctx, 3);
+          const refreshResult = await runFullRefresh(page, ctx, 7);
           logger.info(SVC, "sync-patients crawl complete", refreshResult);
         } finally {
           await closeBrowser();
@@ -77,6 +77,25 @@ export async function startCronScheduler(): Promise<void> {
         logger.info(SVC, "sync-patients client sync complete", syncResult);
       }).finally(() => runningJobs.delete(job));
     });
+  });
+
+  // ── 1b. integrity-check: weekly full gap check ───────────────────────────────
+  // Runs every Sunday at 03:00 VN (UTC 20:00 Saturday).
+  // TODO: move schedule to appCache / clinic_config when schedule config is expanded.
+  cron.schedule("0 20 * * 0", () => {
+    const job: JobName = "cron-sync-patients";  // reuses sync-patients guard for now
+    if (runningJobs.has(job)) return;
+    runningJobs.add(job);
+    runService("cron:integrity-check", async () => {
+      const ctx  = await getBrowserContext();
+      const page = await getLoggedInPage(ctx);
+      try {
+        const result = await runIntegrityCheck(page, ctx);
+        logger.info(SVC, "integrity-check complete", result);
+      } finally {
+        await closeBrowser();
+      }
+    }).finally(() => runningJobs.delete(job));
   });
 
   // ── 2. poll-new-patients: frequent activity poll ───────────────────────────

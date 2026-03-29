@@ -37,6 +37,7 @@ logs:
 
 db-init:
 	$(BACKEND) npm run db:init
+	$(BACKEND) npm run db:init:test
 
 noco-bootstrap:
 	$(BACKEND) npm run noco:bootstrap

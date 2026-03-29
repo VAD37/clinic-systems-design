@@ -36,15 +36,11 @@ async function insertClients(): Promise<void> {
   for (const c of CLIENTS) {
     await query(
       `INSERT INTO clients
-         (id, patient_code, zalo_contact_id, full_name, birth_year, gender,
-          phone_normalized, address, job, profile_image_url,
-          latest_prescription_code, next_appointment, tags, agent_notes)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+         (id, patient_code, zalo_contact_id, full_name, phone_normalized, tags, agent_notes)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
       [
-        c.id, c.patient_code, c.zalo_contact_id, c.full_name, c.birth_year, c.gender,
-        c.phone_normalized, c.address, c.job, c.profile_image_url,
-        c.latest_prescription_code, c.next_appointment,
-        c.tags, c.agent_notes,
+        c.id, c.patient_code, c.zalo_contact_id, c.full_name,
+        c.phone_normalized, c.tags, c.agent_notes,
       ],
     );
   }

@@ -43,8 +43,9 @@ Phase 2 (active): backend foundations + crawler development.
 | [backend/src/shared/config.ts](backend/src/shared/config.ts) | All env var access — never read `process.env` elsewhere |
 | [backend/src/shared/zalo/](backend/src/shared/zalo/) | Zalo API library (send, contacts) — no service knowledge |
 | [backend/src/shared/db/](backend/src/shared/db/) | Type-safe DB operation helpers (workflows, patients, prescriptions) |
-| [backend/src/services/vietmis-crawler/](backend/src/services/vietmis-crawler/) | Playwright crawler — see [AGENTS.md](backend/src/services/vietmis-crawler/AGENTS.md) |
-| [backend/src/services/db-sync/](backend/src/services/db-sync/) | Vietmis → clients sync — see [AGENTS.md](backend/src/services/db-sync/AGENTS.md) |
+| [backend/src/services/vietmis-crawler/](backend/src/services/vietmis-crawler/) | Pure Playwright scraper — HTML → typed structs, no DB/MinIO — see [AGENTS.md](backend/src/services/vietmis-crawler/AGENTS.md) |
+| [backend/src/services/crawler/](backend/src/services/crawler/) | Migration + refresh orchestrator — wires vietmis-crawler → db-sync — see [AGENTS.md](backend/src/services/crawler/AGENTS.md) |
+| [backend/src/services/db-sync/](backend/src/services/db-sync/) | Typed structs → SQL (no Playwright) — see [AGENTS.md](backend/src/services/db-sync/AGENTS.md) |
 | [backend/src/services/zalo/](backend/src/services/zalo/) | Zalo inbound webhook only — see [AGENTS.md](backend/src/services/zalo/AGENTS.md) |
 | [backend/src/services/scheduler/](backend/src/services/scheduler/) | Cron/interval triggers — see [AGENTS.md](backend/src/services/scheduler/AGENTS.md) |
 | [backend/src/services/workflows/](backend/src/services/workflows/) | Patient workflow stage runners — see [AGENTS.md](backend/src/services/workflows/AGENTS.md) |

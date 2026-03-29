@@ -1,0 +1,237 @@
+/**
+ * single.ts — Per-patient and per-prescription sync pipeline.
+ *
+ * This is the ONLY file that imports from both vietmis-crawler and db-sync.
+ * Each function is a complete pipeline: scrape → upsert → file sync.
+ *
+ * Design:
+ *   - vietmis-crawler returns typed data (no DB knowledge)
+ *   - db-sync receives typed data (no Playwright knowledge)
+ *   - This file owns Page + BrowserContext and wires them together
+ *   - Files are downloaded and uploaded inline, per patient, while context is available
+ *   - Change detection: compares vietmis URL vs stored image_url_vietmis / source_url
+ *     to avoid re-downloading unchanged files
+ */
+
+import path from "path";
+import type { Page, BrowserContext } from "playwright";
+import { logger } from "../../shared/logger";
+import { config } from "../../shared/config";
+import type { CrawlerPatientProfile, CrawlerFileAttachment } from "../../shared/schema";
+
+// ── vietmis-crawler imports ────────────────────────────────────────────────────
+import {
+  scrapePatientProfile,
+  sanitizeProfile,
+  downloadImage,
+  downloadAttachedFile,
+  type PatientProfile,
+} from "../vietmis-crawler/patient-detail";
+import { normalizePhone } from "../vietmis-crawler/parse-utils";
+import { scrapePrescDetailTyped } from "../vietmis-crawler/prescription-detail";
+import type { CrawlerPrescriptionListRow } from "../../shared/schema";
+
+// ── db-sync imports ────────────────────────────────────────────────────────────
+import {
+  upsertClientFromProfile,
+  upsertVietmisPatient,
+  updatePatientImage,
+  upsertPatientFile,
+  getPatientImageInfo,
+  getPatientFileSourceUrls,
+} from "../db-sync/upsert-patients";
+import {
+  upsertVietmisPrescription,
+  upsertPrescriptionMedicines,
+} from "../db-sync/upsert-prescriptions";
+import {
+  uploadFile,
+  ensureBucket,
+  safeObjectKeyPart,
+  contentTypeForExt,
+} from "../db-sync/minio";
+
+const SVC = "crawler/single";
+
+// ── Type conversion ────────────────────────────────────────────────────────────
+
+/**
+ * Convert PatientProfile (vietmis-crawler internal) → CrawlerPatientProfile (shared schema).
+ *
+ * PatientProfile uses browser-side field names (patientId, ageBirth, gender, phone).
+ * CrawlerPatientProfile uses canonical names (patientCode, ageBirthRaw, genderRaw, phoneRaw).
+ *
+ * createdDateRaw / lastExamDateRaw come from the list page — pass them in when available
+ * (e.g. from collectRefreshRows). Leave empty when doing a profile-only scrape.
+ */
+function toSchemaProfile(
+  p: PatientProfile,
+  code: string,
+  opts: { createdDateRaw?: string; lastExamDateRaw?: string } = {},
+): CrawlerPatientProfile {
+  return {
+    patientCode:     code,
+    name:            p.name,
+    ageBirthRaw:     p.ageBirth,
+    genderRaw:       p.gender,
+    phoneRaw:        p.phone,
+    phoneNormalized: normalizePhone(p.phone),
+    address:         p.address,
+    job:             p.job,
+    notes:           p.notes,
+    imageUrl:        p.imageUrl,
+    attachedFiles:   p.attachedFiles as unknown as CrawlerFileAttachment[],
+    exams:           p.exams,
+    qualityIssues:   p.qualityIssues,
+    createdDateRaw:  opts.createdDateRaw  ?? "",
+    lastExamDateRaw: opts.lastExamDateRaw ?? "",
+  };
+}
+
+// ── Patient sync ───────────────────────────────────────────────────────────────
+
+export type SyncOpts = {
+  /** createdDateRaw / lastExamDateRaw from list page (pass when available) */
+  createdDateRaw?:  string;
+  lastExamDateRaw?: string;
+};
+
+/**
+ * Sync one patient: scrape profile → upsert to DB → sync image + attached files inline.
+ *
+ * Image and file downloads are skipped when the stored vietmis URL has not changed
+ * (change detection via image_url_vietmis / source_url columns).
+ */
+export async function syncOnePatient(
+  page: Page,
+  context: BrowserContext,
+  code: string,
+  opts: SyncOpts = {},
+): Promise<void> {
+  // 1. Scrape + sanitize (vietmis-crawler — no DB)
+  const raw     = await scrapePatientProfile(page, code);
+  const cleaned = sanitizeProfile(raw);
+  const profile = toSchemaProfile(cleaned, code, opts);
+
+  // 2. Upsert client (must come first — provides clientId FK)
+  const clientId = await upsertClientFromProfile(profile);
+
+  // 3. Upsert vietmis_patients (stores image_url_vietmis for change detection)
+  await upsertVietmisPatient(profile, clientId);
+
+  // 4. Profile image — only download/upload if URL changed or not yet in MinIO
+  if (profile.imageUrl) {
+    try {
+      const stored = await getPatientImageInfo(code);
+      const needsUpload = !stored?.image_minio_key || stored.image_url_vietmis !== profile.imageUrl;
+      if (needsUpload) {
+        await ensureBucket();
+        const key      = `patients/${code}/profile.jpg`;
+        const cacheDir = config.cache.dir;
+        const filename = await downloadImage(context, profile.imageUrl, code, cacheDir);
+        if (filename) {
+          const localPath = path.join(cacheDir, "images", filename);
+          const minioUrl  = await uploadFile(localPath, key, "image/jpeg");
+          await updatePatientImage(code, minioUrl, key);
+          logger.info(SVC, `Image uploaded for ${code}`);
+        }
+      } else {
+        logger.info(SVC, `Image unchanged for ${code} — skipping download`);
+      }
+    } catch (err) {
+      logger.warn(SVC, `Image sync failed for ${code}: ${String(err)}`);
+    }
+  }
+
+  // 5. Attached files — only download/upload if source URL changed or not yet in MinIO
+  const storedFiles = await getPatientFileSourceUrls(code);
+  const storedByKey = new Map(
+    storedFiles.map((f) => [`${f.title ?? ""}|${f.file_date_raw ?? ""}`, f]),
+  );
+
+  const attachedFiles = profile.attachedFiles ?? [];
+  for (let i = 0; i < attachedFiles.length; i++) {
+    const file = attachedFiles[i];
+    const sourceUrl = config.vietmis.baseUrl + (file.downloadPath ?? "");
+    const storedKey = `${file.title ?? ""}|${file.date ?? ""}`;
+    const stored    = storedByKey.get(storedKey);
+
+    const needsUpload = !stored?.minio_key || stored.source_url !== sourceUrl;
+    if (!needsUpload) {
+      logger.info(SVC, `File unchanged: ${file.title ?? "?"} for ${code} — skipping`);
+      continue;
+    }
+
+    const ext   = file.fileType ?? "bin";
+    const safe  = safeObjectKeyPart(file.title ?? `file_${i}`);
+    const key   = `patients/${code}/files/${String(i + 1).padStart(2, "0")}-${safe}.${ext}`;
+
+    try {
+      const cacheDir = config.cache.dir;
+      const filename = await downloadAttachedFile(context, file as never, code, i, cacheDir);
+      if (filename) {
+        const localPath = path.join(cacheDir, "files", code, filename);
+        const fileUrl   = await uploadFile(localPath, key, contentTypeForExt(ext));
+        await upsertPatientFile({
+          patient_code:    code,
+          file_date_raw:   file.date ?? null,
+          title:           file.title ?? null,
+          file_group:      file.group ?? null,
+          note:            file.note ?? null,
+          file_type:       ext,
+          source_url:      sourceUrl,
+          minio_key:       key,
+          file_url:        fileUrl,
+          upload_status:   "uploaded",
+          first_synced_at: new Date(),
+          last_synced_at:  new Date(),
+        });
+        logger.info(SVC, `File uploaded: ${file.title ?? "?"} for ${code}`);
+      }
+    } catch (err) {
+      logger.warn(SVC, `File sync failed: ${file.title ?? "?"} for ${code}: ${String(err)}`);
+      await upsertPatientFile({
+        patient_code:    code,
+        file_date_raw:   file.date ?? null,
+        title:           file.title ?? null,
+        file_group:      file.group ?? null,
+        note:            file.note ?? null,
+        file_type:       ext,
+        source_url:      sourceUrl,
+        minio_key:       null,
+        file_url:        null,
+        upload_status:   "failed",
+        first_synced_at: new Date(),
+        last_synced_at:  new Date(),
+      });
+    }
+  }
+}
+
+// ── Prescription sync ──────────────────────────────────────────────────────────
+
+/**
+ * Sync one prescription: scrape detail page → upsert vietmis_prescriptions + medicines.
+ * No file downloads for prescriptions.
+ */
+export async function syncOnePrescription(
+  page: Page,
+  listRow: CrawlerPrescriptionListRow,
+): Promise<void> {
+  const detail = await scrapePrescDetailTyped(page, listRow.prescriptionCode);
+  await upsertVietmisPrescription(listRow, detail);
+  await upsertPrescriptionMedicines(listRow.prescriptionCode, detail.medicines);
+}
+
+// ── Summary helpers ────────────────────────────────────────────────────────────
+
+export type SyncSummary = {
+  total:  number;
+  passed: number;
+  failed: number;
+  errors: Array<{ code: string; error: string }>;
+};
+
+export function emptySummary(total: number): SyncSummary {
+  return { total, passed: 0, failed: 0, errors: [] };
+}

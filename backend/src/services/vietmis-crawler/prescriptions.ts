@@ -22,7 +22,27 @@
 
 import type { Page } from "playwright";
 import { parseViDateToUnix, parseGenderAge } from "./parse-utils";
+import { config } from "../../shared/config";
+import { setMaxPageSize, clearDateRange } from "./page-helpers";
+import { logger } from "../../shared/logger";
 import type { CrawlerPrescriptionListRow } from "../../shared/schema";
+
+const SVC = "prescription-list";
+const PRESC_LIST_PATH = "/_a1_1-117_14-presc_2-1.html";
+
+// ── Navigation helper ─────────────────────────────────────────────────────────
+
+/**
+ * Navigate to the prescription list page and set max page size.
+ * Must be called before extractPrescriptionListRows when the page is not already there.
+ */
+export async function navigateToPrescriptionList(page: Page): Promise<void> {
+  const url = config.vietmis.baseUrl + PRESC_LIST_PATH;
+  logger.info(SVC, `Loading prescription list: ${url}`);
+  await page.goto(url, { waitUntil: "networkidle" });
+  await clearDateRange(page);
+  await setMaxPageSize(page, SVC);
+}
 
 // ── Typed row extractor ────────────────────────────────────────────────────────
 

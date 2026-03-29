@@ -164,6 +164,7 @@ async function migrateOne(
       notes:            anyP.notes || null,
       image_url:          imageUrl,
       image_minio_key:    imageMiniKey,
+      image_url_vietmis:  null,
       created_date_raw:   null,
       last_exam_date_raw: null,
       first_synced_at:    new Date(),
@@ -179,7 +180,7 @@ async function migrateOne(
       const base: VietmisPatientFileInsert = {
         patient_code: code, file_date_raw: f.date || null, title: f.title || null,
         file_group: f.group || null, note: f.note || null, file_type: f.fileType || null,
-        minio_key: null, file_url: null, upload_status: "pending",
+        source_url: null, minio_key: null, file_url: null, upload_status: "pending",
         first_synced_at: new Date(), last_synced_at: new Date(),
       };
       await upsertFile(base);
