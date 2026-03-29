@@ -15,7 +15,7 @@ import { Client as MinioClient, type BucketItemStat } from "minio";
 import { config } from "../../shared/config";
 import { logger } from "../../shared/logger";
 
-const SVC = "minio-client";
+const SVC = "db-sync/minio";
 
 // ── Singleton ─────────────────────────────────────────────────────────────────
 

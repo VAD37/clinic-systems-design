@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS vietmis_patient_files (
 
 CREATE TABLE IF NOT EXISTS clients (
   id                       UUID         PRIMARY KEY,           -- UUIDv7, generated in app code
+  patient_code             TEXT         UNIQUE,                    -- "BN260225002" — links to vietmis world
   zalo_contact_id          BIGINT,                             -- FK to zalo_contacts.id (added below)
   full_name                TEXT,
   birth_year               INTEGER,
@@ -134,6 +135,9 @@ CREATE TABLE IF NOT EXISTS clients (
 
 -- Drop old FK column from clients (vietmis_patients now FKs to clients, not the reverse)
 ALTER TABLE clients DROP COLUMN IF EXISTS vietmis_patient_id;
+
+-- Add patient_code to clients (links to vietmis_patients.patient_code for direct queries)
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS patient_code TEXT UNIQUE;
 
 -- ── 6b. Add client_id FK to vietmis_patients ─────────────────────────────────
 -- Reverse the relationship: vietmis_patients.client_id → clients.id
@@ -228,9 +232,17 @@ CREATE INDEX IF NOT EXISTS zm_direction_idx   ON zalo_messages (direction, sent_
 -- ── 7c. Wire clients.zalo_contact_id FK ──────────────────────────────────────
 -- zalo_contacts must exist before this constraint can be added.
 
-ALTER TABLE clients
-  ADD CONSTRAINT IF NOT EXISTS fk_clients_zalo_contact
-  FOREIGN KEY (zalo_contact_id) REFERENCES zalo_contacts(id) ON DELETE SET NULL;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'fk_clients_zalo_contact'
+  ) THEN
+    ALTER TABLE clients
+      ADD CONSTRAINT fk_clients_zalo_contact
+      FOREIGN KEY (zalo_contact_id) REFERENCES zalo_contacts(id) ON DELETE SET NULL;
+  END IF;
+END
+$$;
 
 -- ── 8. Patient Workflows ───────────────────────────────────────────────────────
 -- Source of truth for all workflow state. One row per active operation.

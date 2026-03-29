@@ -10,7 +10,7 @@
  *   P02 — Nguyễn Văn An    — phone only, 1 prescription, exam +30d → return_reminder in 29d
  *   P03 — Nguyễn Văn An        — NO phone, 1 prescription → medicine_delivery (skip + log)
  *   P04 — Nguyễn Văn An     — phone, exam was yesterday → post_checkup in 2d
- *   P05 — Nguyễn Văn An — phone, no prescriptions → no workflow
+ *   P05 — Nguyễn Văn An — phone(weird dataset), no prescriptions → no workflow
  *   P06 — Nguyễn Văn An — phone, no next exam date → medicine_delivery due (no reminder)
  *   P07 — Nguyễn Văn An — phone, exam tomorrow → return_reminder due NOW
  *   P08 — Nguyễn Văn An        — phone, workflow DONE (historical)
@@ -55,11 +55,12 @@ export const CLIENTS = [
   // P01: Nguyễn Văn An — phone (no Zalo), exam in 14d → medicine_delivery pending NOW
   {
     id:                       CLIENT_IDS.P01,
+    patient_code:             "BN990101001",
     zalo_contact_id:          null,
     full_name:                "Nguyễn Văn An",
     birth_year:               1949,
     gender:                   "female" as const,
-    phone_normalized:         "+84900000000",
+    phone_normalized:         "+84900000000",//@ 0900000000 is test phone number so zalo dont trigger random people. this number is safe to reuse on another test data
     address:                  "45 Nguyễn Thị Minh Khai, Q3, TP.HCM",
     job:                      null,
     profile_image_url:        null,
@@ -71,11 +72,12 @@ export const CLIENTS = [
   // P02: Nguyễn Văn An — phone only (no Zalo), exam in 30d → return_reminder in 29d
   {
     id:                       CLIENT_IDS.P02,
+    patient_code:             "BN990101002",
     zalo_contact_id:          null,
     full_name:                "Nguyễn Văn An",
     birth_year:               1954,
     gender:                   "female" as const,
-    phone_normalized:         "+84900000000",
+    phone_normalized:         "+84900000000",//0900000000 is phone number did not trigger zalo OA since it is not friend on zalo. so the only way for this phone receive message is through ZBS template
     address:                  "12 Lê Duẩn, Q1, TP.HCM",
     job:                      null,
     profile_image_url:        null,
@@ -87,6 +89,7 @@ export const CLIENTS = [
   // P03: Nguyễn Văn An — NO phone → workflow will skip + log
   {
     id:                       CLIENT_IDS.P03,
+    patient_code:             "BN990101003",
     zalo_contact_id:          null,
     full_name:                "Nguyễn Văn An",
     birth_year:               1986,
@@ -103,11 +106,12 @@ export const CLIENTS = [
   // P04: Nguyễn Văn An — exam was yesterday → post_checkup in 2d
   {
     id:                       CLIENT_IDS.P04,
+    patient_code:             "BN990101004",
     zalo_contact_id:          null,
     full_name:                "Nguyễn Văn An",
     birth_year:               1964,
     gender:                   "female" as const,
-    phone_normalized:         "+84909876541",
+    phone_normalized:         "+84900000000",
     address:                  "78 Lê Văn Sỹ, Q3, TP.HCM",
     job:                      null,
     profile_image_url:        null,
@@ -119,11 +123,12 @@ export const CLIENTS = [
   // P05: Nguyễn Văn An — no prescriptions → no workflow
   {
     id:                       CLIENT_IDS.P05,
+    patient_code:             "BN990101005",
     zalo_contact_id:          null,
     full_name:                "Nguyễn Văn An",
     birth_year:               1942,
     gender:                   "female" as const,
-    phone_normalized:         "+84901234567",
+    phone_normalized:         "0900000000",//reuse but this phone number is weird number and not follow standard to test if integration still working
     address:                  "99 Đinh Tiên Hoàng, Q1, TP.HCM",
     job:                      null,
     profile_image_url:        null,
@@ -135,11 +140,12 @@ export const CLIENTS = [
   // P06: Nguyễn Văn An — no next exam date → medicine_delivery due (no reminder)
   {
     id:                       CLIENT_IDS.P06,
+    patient_code:             "BN990101006",
     zalo_contact_id:          null,
     full_name:                "Nguyễn Văn An",
     birth_year:               1998,
     gender:                   "female" as const,
-    phone_normalized:         "+84987654321",
+    phone_normalized:         "+84900000000",
     address:                  null,
     job:                      null,
     profile_image_url:        null,
@@ -151,11 +157,12 @@ export const CLIENTS = [
   // P07: Nguyễn Văn An — exam tomorrow → return_reminder due NOW
   {
     id:                       CLIENT_IDS.P07,
+    patient_code:             "BN990101007",
     zalo_contact_id:          null,
     full_name:                "Nguyễn Văn An",
     birth_year:               1954,
     gender:                   "female" as const,
-    phone_normalized:         "+84908765432",
+    phone_normalized:         "+84900000000",
     address:                  "234 Cách Mạng Tháng Tám, Q10, TP.HCM",
     job:                      null,
     profile_image_url:        null,
@@ -167,11 +174,12 @@ export const CLIENTS = [
   // P08: Nguyễn Văn An — workflow DONE (historical)
   {
     id:                       CLIENT_IDS.P08,
+    patient_code:             "BN990101008",
     zalo_contact_id:          null,
     full_name:                "Nguyễn Văn An",
     birth_year:               1964,
     gender:                   "female" as const,
-    phone_normalized:         "+84912345678",
+    phone_normalized:         "+84900000000",
     address:                  "56 Trần Phú, Q5, TP.HCM",
     job:                      null,
     profile_image_url:        null,
@@ -256,8 +264,8 @@ export const VIETMIS_PATIENTS = [
     age_birth_raw:      "1964 (62T)",
     gender_raw:         "Nữ",
     gender:             "female" as const,
-    phone_raw:          "0909876541",
-    phone_normalized:   "+84909876541",
+    phone_raw:          "0900000000",
+    phone_normalized:   "+84900000000",
     address:            "78 Lê Văn Sỹ, Q3, TP.HCM",
     job:                null,
     notes:              null,
@@ -277,8 +285,8 @@ export const VIETMIS_PATIENTS = [
     age_birth_raw:      "1942 (84T)",
     gender_raw:         "Nữ",
     gender:             "female" as const,
-    phone_raw:          "0901234567",
-    phone_normalized:   "+84901234567",
+    phone_raw:          "0900000000",
+    phone_normalized:   "+84900000000",
     address:            "99 Đinh Tiên Hoàng, Q1, TP.HCM",
     job:                null,
     notes:              null,
@@ -298,8 +306,8 @@ export const VIETMIS_PATIENTS = [
     age_birth_raw:      "1998 (28T)",
     gender_raw:         "Nữ",
     gender:             "female" as const,
-    phone_raw:          "0987654321",
-    phone_normalized:   "+84987654321",
+    phone_raw:          "0900000000",
+    phone_normalized:   "+84900000000",
     address:            null,
     job:                null,
     notes:              null,
@@ -319,8 +327,8 @@ export const VIETMIS_PATIENTS = [
     age_birth_raw:      "1954 (72T)",
     gender_raw:         "Nữ",
     gender:             "female" as const,
-    phone_raw:          "0908765432",
-    phone_normalized:   "+84908765432",
+    phone_raw:          "0900000000",
+    phone_normalized:   "+84900000000",
     address:            "234 Cách Mạng Tháng Tám, Q10, TP.HCM",
     job:                null,
     notes:              null,
@@ -340,8 +348,8 @@ export const VIETMIS_PATIENTS = [
     age_birth_raw:      "1964 (62T)",
     gender_raw:         "Nữ",
     gender:             "female" as const,
-    phone_raw:          "0912345678",
-    phone_normalized:   "+84912345678",
+    phone_raw:          "0900000000",
+    phone_normalized:   "+84900000000",
     address:            "56 Trần Phú, Q5, TP.HCM",
     job:                null,
     notes:              null,

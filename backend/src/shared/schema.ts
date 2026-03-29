@@ -327,6 +327,7 @@ export type ZaloMessageInsert = Omit<ZaloMessage, "id">;
 
 export type Client = {
   id:                       string;          // UUIDv7 — generated in app code
+  patient_code:             string | null;   // "BN260225002" — links to vietmis_patients
   zalo_contact_id:          number | null;   // FK → zalo_contacts.id (future)
   full_name:                string | null;
   birth_year:               number | null;   // parsed from "1996 (30T)" → 1996

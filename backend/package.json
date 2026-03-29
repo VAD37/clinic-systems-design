@@ -28,6 +28,7 @@
     "db:init": "tsx --env-file=../.env src/db/init.ts",
     "db:init:test": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/db/init.ts",
     "db:seed:test": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/db/seed/runner.ts",
+    "test:utils": "tsx src/shared/__tests__/run-vietmis-utils-test.ts",
     "test:parse-utils": "tsx src/services/vietmis-crawler/__tests__/run-parse-utils-test.ts",
     "test:transforms": "tsx src/services/db-sync/__tests__/run-transforms-test.ts",
     "test:sync:db": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/services/db-sync/__tests__/run-sync-db-test.ts",
