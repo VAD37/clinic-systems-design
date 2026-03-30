@@ -258,6 +258,7 @@ export type PatientListRow = {
   code:             string;  // BN260225002
   createdDateRaw:   string;  // "25/02/2026" — Ngày tạo, "" if unknown
   lastExamDateRaw:  string;  // "25/02/2026" — Ngày khám gần nhất, "" if none
+  lastDiagnosisRaw?: string; // "Chẩn đoán" from patient list when that column exists
 };
 
 /**
@@ -287,7 +288,8 @@ export async function collectPatientListRows(
   const headers    = await extractTableHeaders(page);
   const createdIdx = headers.findIndex((h: string) => h.includes("Ngày tạo"));
   const examIdx    = headers.findIndex((h: string) => h.includes("Ngày khám"));
-  logger.info(SVC, `Column indices — "Ngày tạo": ${createdIdx}, "Ngày khám": ${examIdx}`);
+  const diagnosisIdx = headers.findIndex((h: string) => /chẩn đoán|chuẩn đoán/i.test(h));
+  logger.info(SVC, `Column indices — "Ngày tạo": ${createdIdx}, "Ngày khám": ${examIdx}, "Chẩn đoán": ${diagnosisIdx}`);
 
   const seen = new Map<string, PatientListRow>();
 
@@ -312,6 +314,7 @@ export async function collectPatientListRows(
           code,
           createdDateRaw:  createdIdx >= 0 ? (row[createdIdx] ?? "").trim() : "",
           lastExamDateRaw: examIdx    >= 0 ? (row[examIdx]    ?? "").trim() : "",
+          lastDiagnosisRaw: diagnosisIdx >= 0 ? (row[diagnosisIdx] ?? "").trim() : "",
         });
         newCount++;
       }

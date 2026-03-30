@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS vietmis_patients (
   full_name          TEXT         NOT NULL DEFAULT '',
   age_birth_raw      TEXT,                                     -- "1996 (30T)" original string
   gender_raw         TEXT,                                     -- "Nam" | "Nữ"
-  gender             TEXT         CHECK (gender IN ('male', 'female', 'unknown')),
+  gender             TEXT         CHECK (gender IN ('male', 'female', 'other')),
   phone_raw          TEXT,                                     -- original scraped phone
   phone_normalized   TEXT,                                     -- E.164 "+84900000000"
   address            TEXT,
@@ -224,10 +224,12 @@ CREATE INDEX IF NOT EXISTS pw_status_active_idx  ON patient_workflows (status)
   WHERE status IN ('pending', 'running');
 
 -- ── 9. Cron toggle + activity cursor keys ─────────────────────────────────────
--- Per-job enabled flags (toggle without restart) + poll cursor.
+-- Per-job enabled flags (toggle without restart) + refresh cursor.
 
 INSERT INTO clinic_config (key, value) VALUES
   ('cron_sync_patients_enabled',     'false'),
+  ('cron_incremental_prescription_refresh_enabled', 'false'),
+  ('cron_incremental_prescription_refresh_interval_minutes', '5'),
   ('cron_poll_new_patients_enabled', 'false'),
   ('cron_reminder_check_enabled',    'false'),
   ('cron_post_exam_check_enabled',   'false'),
@@ -379,13 +381,29 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
   SELECT
     CASE vp.gender
-      WHEN 'male' THEN 'male'
+      WHEN 'male'   THEN 'male'
       WHEN 'female' THEN 'female'
+      WHEN 'other'  THEN 'other'
       ELSE NULL
     END AS gender_label
 ) vp_gender ON TRUE;
 
+-- ── 11. Gender enum: 'unknown' → 'other' (v0.9.3) ────────────────────────────
+-- Migrate existing rows and update CHECK constraint to include 'other'.
+
+DO $$
+BEGIN
+  UPDATE vietmis_patients SET gender = 'other' WHERE gender = 'unknown';
+
+  ALTER TABLE vietmis_patients DROP CONSTRAINT IF EXISTS vietmis_patients_gender_check;
+  ALTER TABLE vietmis_patients
+    ADD CONSTRAINT vietmis_patients_gender_check
+    CHECK (gender IN ('male', 'female', 'other'));
+EXCEPTION WHEN OTHERS THEN NULL;
+END
+$$;
+
 -- ── Version bump ──────────────────────────────────────────────────────────────
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '"0.9.2"')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '"0.9.3"')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

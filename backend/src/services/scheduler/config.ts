@@ -26,10 +26,10 @@ export const CRON_JOBS: CronJobDef[] = [
     description:       "Recheck last N days of patients from vietmis + sync to clients table",
   },
   {
-    name:              "cron-poll-new-patients",
+    name:              "cron-incremental-prescription-refresh",
     kind:              "light",
     defaultSchedule:   "",
     defaultIntervalMs: 5 * 60 * 1000,   // 5 minutes
-    description:       "Poll vietmis 'Các hoạt động mới nhất' for new prescriptions",
+    description:       "Incremental refresh of newly created prescriptions from vietmis prescription list pages",
   },
 ];

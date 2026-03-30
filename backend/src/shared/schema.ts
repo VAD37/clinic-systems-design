@@ -128,13 +128,15 @@ export type ClinicConfigKey =
   | "clinic_holidays"
   // ── Cron schedule overrides (loaded into AppCache at startup) ──────────────
   | "cron_sync_patients_schedule"       // cron expr, default "0 19 * * *" (02:00 VN)
-  | "cron_poll_interval_minutes"        // integer, default 5
+  | "cron_incremental_prescription_refresh_interval_minutes" // integer, default 5
+  | "cron_poll_interval_minutes"        // legacy alias, integer, default 5
   | "cron_reminder_check_schedule"      // cron expr, default "0 8 * * *"
   | "cron_post_exam_check_schedule"     // cron expr, default "0 9 * * *"
   | "cron_admin_digest_schedule"        // cron expr, default "0 7 * * *"
   // ── Per-job enabled toggles (checked on each tick, no restart needed) ──────
   | "cron_sync_patients_enabled"
-  | "cron_poll_new_patients_enabled"
+  | "cron_incremental_prescription_refresh_enabled"
+  | "cron_poll_new_patients_enabled"    // legacy alias
   | "cron_reminder_check_enabled"
   | "cron_post_exam_check_enabled"
   | "cron_admin_digest_enabled"
@@ -177,7 +179,7 @@ export type VietmisPatient = {
   full_name:        string;
   age_birth_raw:    string | null;   // "1996 (30T)" — original string
   gender_raw:       string | null;   // "Nam" | "Nữ" — original site value
-  gender:           "male" | "female" | "unknown" | null;
+  gender:           "male" | "female" | "other" | null;
   phone_raw:        string | null;   // original scraped phone
   phone_normalized: string | null;   // E.164 "+84..." — null if unparseable
   address:          string | null;
@@ -194,6 +196,12 @@ export type VietmisPatient = {
 };
 
 export type VietmisPatientInsert = Omit<VietmisPatient, "id" | "client_id"> & { client_id?: string | null };
+
+export type PatientFreshnessSnapshot = {
+  patientCode: string;
+  lastExamDateRaw: string | null;
+  lastDiagnosisRaw: string | null;
+};
 
 // ── Vietmis Prescriptions — vietmis_prescriptions ────────────────────────────
 
@@ -377,7 +385,7 @@ export type JobName =
   | "crawler-activities"
   | "crawler-patient-list"
   | "cron-sync-patients"
-  | "cron-poll-new-patients"
+  | "cron-incremental-prescription-refresh"
   | "cron-reminder-check"
   | "cron-post-exam-check"
   | "cron-admin-digest";

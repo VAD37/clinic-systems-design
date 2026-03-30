@@ -104,11 +104,11 @@ export function parseGenderAge(raw: string): { genderRaw: string; age: number | 
 /**
  * Map raw Vietnamese gender string to DB enum value.
  */
-export function parseGender(raw: string): "male" | "female" | null {
+export function parseGender(raw: string): "male" | "female" | "other" {
   const v = raw.trim().toLowerCase();
   if (v === "nam") return "male";
   if (v === "nữ" || v === "nu") return "female";
-  return null;
+  return "other";  // "khác" and any unrecognised value
 }
 
 // ── Number parsing ─────────────────────────────────────────────────────────────

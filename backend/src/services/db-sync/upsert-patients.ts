@@ -14,6 +14,7 @@ import { query } from "../../db/client";
 import { mapGender } from "../../shared/vietmis-utils";
 import type {
   CrawlerPatientProfile,
+  PatientFreshnessSnapshot,
   VietmisPatientFileInsert,
 } from "../../shared/schema";
 
@@ -179,6 +180,54 @@ export async function getAllPatientCodes(): Promise<string[]> {
     [],
   );
   return res.rows.map((r) => r.patient_code);
+}
+
+export async function getPatientFreshnessSnapshot(
+  patientCode: string,
+): Promise<PatientFreshnessSnapshot | null> {
+  const res = await query<{
+    patient_code: string;
+    last_exam_date_raw: string | null;
+    last_diagnosis_raw: string | null;
+  }>(
+    `SELECT
+       vp.patient_code,
+       vp.last_exam_date_raw,
+       COALESCE(lp.diagnosis, exam_fb.diagnosis) AS last_diagnosis_raw
+     FROM vietmis_patients vp
+     LEFT JOIN LATERAL (
+       SELECT p.diagnosis
+       FROM vietmis_prescriptions p
+       WHERE p.patient_code = vp.patient_code
+       ORDER BY p.created_at_unix DESC NULLS LAST, p.id DESC
+       LIMIT 1
+     ) lp ON TRUE
+     LEFT JOIN LATERAL (
+       SELECT NULLIF(e->>'diagnosis', '') AS diagnosis,
+              CASE
+                WHEN NULLIF(e->>'date', '') ~ '^\\d{2}/\\d{2}/\\d{4}$'
+                THEN EXTRACT(EPOCH FROM to_timestamp(NULLIF(e->>'date', ''), 'DD/MM/YYYY'))::BIGINT
+                ELSE NULL
+              END AS exam_unix
+       FROM jsonb_array_elements(COALESCE(vp.raw_data->'exams', '[]'::jsonb)) AS e
+       ORDER BY exam_unix DESC NULLS LAST
+       LIMIT 1
+     ) exam_fb ON TRUE
+     WHERE vp.patient_code = $1
+     LIMIT 1`,
+    [patientCode],
+  );
+
+  const row = res.rows[0];
+  if (!row) {
+    return null;
+  }
+
+  return {
+    patientCode: row.patient_code,
+    lastExamDateRaw: row.last_exam_date_raw,
+    lastDiagnosisRaw: row.last_diagnosis_raw,
+  };
 }
 
 // ── Patient Files ──────────────────────────────────────────────────────────────

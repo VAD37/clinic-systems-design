@@ -30,7 +30,7 @@ Never import from `scheduler/` or `zalo/` (service layer).
 
 | Stage | Trigger | Action | Next stage |
 |---|---|---|---|
-| `new_import` | New prescription detected | Created by activities.ts | `medicine_delivery` (immediate) |
+| `new_import` | New prescription detected | Created by incremental-prescription-refresh.ts | `medicine_delivery` (immediate) |
 | `medicine_delivery` | `scheduled_at = prescription_time + 10 min` | Refresh data from vietmis → send medicine list via Zalo/ZBS | `return_reminder` |
 | `return_reminder` | `scheduled_at = next_exam_date - 1 day` | Send appointment reminder | `post_checkup` |
 | `post_checkup` | `scheduled_at = next_exam_date + 3 days` | Send follow-up question → await chatbot reply | `done` |

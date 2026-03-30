@@ -18,6 +18,11 @@ import { syncOnePatient, syncOnePrescription, type SyncSummary, emptySummary } f
 
 const SVC = "crawler/refresh";
 
+export type RefreshLimits = {
+  maxPatients?: number;
+  maxPrescriptions?: number;
+};
+
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
 function buildCutoffPrefix(days: number): string {
@@ -38,6 +43,7 @@ export async function runRefreshPatients(
   page: Page,
   context: BrowserContext,
   days: number,
+  limits: RefreshLimits = {},
 ): Promise<SyncSummary> {
   const cutoffPrefix = buildCutoffPrefix(days);
   const maxCode      = await getMaxPatientCode();
@@ -45,9 +51,13 @@ export async function runRefreshPatients(
   logger.info(SVC, `Refreshing patients — cutoff ${cutoffPrefix}, maxCode "${maxCode}"`);
 
   const rows = await collectRefreshRows(page, maxCode, cutoffPrefix);
-  const summary = emptySummary(rows.length);
+  const rowsToSync = limits.maxPatients ? rows.slice(0, limits.maxPatients) : rows;
+  if (limits.maxPatients && rows.length > rowsToSync.length) {
+    logger.warn(SVC, `Patient refresh cap applied: syncing ${rowsToSync.length}/${rows.length}`);
+  }
+  const summary = emptySummary(rowsToSync.length);
 
-  for (const row of rows) {
+  for (const row of rowsToSync) {
     try {
       await syncOnePatient(page, context, row.code, {
         createdDateRaw:  row.createdDateRaw,
@@ -74,13 +84,18 @@ export async function runRefreshPatients(
  */
 export async function runRefreshPrescriptions(
   page: Page,
+  limits: RefreshLimits = {},
 ): Promise<SyncSummary> {
   logger.info(SVC, "Refreshing prescriptions from list");
 
   const listRows = await extractPrescriptionListRows(page);
-  const summary  = emptySummary(listRows.length);
+  const rowsToSync = limits.maxPrescriptions ? listRows.slice(0, limits.maxPrescriptions) : listRows;
+  if (limits.maxPrescriptions && listRows.length > rowsToSync.length) {
+    logger.warn(SVC, `Prescription refresh cap applied: syncing ${rowsToSync.length}/${listRows.length}`);
+  }
+  const summary  = emptySummary(rowsToSync.length);
 
-  for (const row of listRows) {
+  for (const row of rowsToSync) {
     const code = row.prescriptionCode;
     try {
       await syncOnePrescription(page, row);
@@ -105,11 +120,12 @@ export async function runFullRefresh(
   page: Page,
   context: BrowserContext,
   days: number,
+  limits: RefreshLimits = {},
 ): Promise<{ patients: SyncSummary; prescriptions: SyncSummary }> {
   logger.info(SVC, `Full refresh — last ${days} day(s)`);
 
-  const patients      = await runRefreshPatients(page, context, days);
-  const prescriptions = await runRefreshPrescriptions(page);
+  const patients      = await runRefreshPatients(page, context, days, limits);
+  const prescriptions = await runRefreshPrescriptions(page, limits);
 
   logger.info(
     SVC,

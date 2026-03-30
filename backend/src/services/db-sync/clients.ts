@@ -10,8 +10,8 @@
  * They are managed by the cron/zalo operation system (patient_workflows).
  *
  * Called by:
- *   - cron sync-patients job: after runFullRefresh() completes
- *   - cron poll-new-patients job: syncSingleClient() for targeted per-patient refresh
+ *   - cron sync-patients job: after the daily patient mismatch refresh completes
+ *   - targeted repair flows that need to refresh one client from vietmis_patients
  */
 
 import { v7 as uuidv7 } from "uuid";
@@ -81,7 +81,7 @@ export async function syncClientsFromVietmis(): Promise<SyncSummary> {
 
 /**
  * Targeted sync: re-sync a single patient by vietmis_patients.id.
- * Called by the poll-new-patients job after detecting activity for a specific patient.
+ * Useful for one-off repair flows after a patient row has already been imported.
  */
 export async function syncSingleClient(vietmisPatientId: number): Promise<void> {
   const res = await query<VietmisPatient>(

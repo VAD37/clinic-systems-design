@@ -23,7 +23,13 @@
 import type { Page } from "playwright";
 import { parseViDateToUnix, parseGenderAge } from "./parse-utils";
 import { config } from "../../shared/config";
-import { setMaxPageSize, clearDateRange } from "./page-helpers";
+import {
+  setMaxPageSize,
+  clearDateRange,
+  getPageCount,
+  goToPage,
+  sortByCreatedDateDesc,
+} from "./page-helpers";
 import { logger } from "../../shared/logger";
 import type { CrawlerPrescriptionListRow } from "../../shared/schema";
 
@@ -141,6 +147,67 @@ export async function extractPrescriptionListRows(page: Page): Promise<CrawlerPr
     }
     return rows;
   `) as () => CrawlerPrescriptionListRow[]);
+}
+
+export type IncrementalPrescriptionCollectOpts = {
+  maxPages?: number;
+  maxRows?: number;
+};
+
+/** Return only DT rows that are newer than the current local max DT code. */
+export function selectNewPrescriptionRows(
+  rows: CrawlerPrescriptionListRow[],
+  maxCode: string,
+): CrawlerPrescriptionListRow[] {
+  if (!maxCode) return rows;
+  return rows.filter((row) => row.prescriptionCode > maxCode);
+}
+
+/**
+ * Collect new prescription rows by scanning the prescription list newest-first.
+ * Stops when a full page contains no DT code newer than the current local max.
+ */
+export async function collectIncrementalPrescriptionRows(
+  page: Page,
+  maxCode: string,
+  opts: IncrementalPrescriptionCollectOpts = {},
+): Promise<CrawlerPrescriptionListRow[]> {
+  await navigateToPrescriptionList(page);
+  await sortByCreatedDateDesc(page, SVC);
+
+  const totalPages = await getPageCount(page);
+  const maxPages = Math.min(opts.maxPages ?? totalPages, totalPages);
+  const seen = new Map<string, CrawlerPrescriptionListRow>();
+
+  logger.info(SVC, `Incremental prescription scan: maxCode="${maxCode}", pages=${maxPages}/${totalPages}`);
+
+  for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+    if (pageNum > 1) {
+      await goToPage(page, pageNum);
+    }
+
+    const rows = await extractPrescriptionListRows(page);
+    const newRows = selectNewPrescriptionRows(rows, maxCode);
+
+    for (const row of newRows) {
+      if (!seen.has(row.prescriptionCode)) {
+        seen.set(row.prescriptionCode, row);
+      }
+      if (opts.maxRows && seen.size >= opts.maxRows) {
+        logger.warn(SVC, `Incremental prescription cap reached at ${opts.maxRows} row(s)`);
+        return Array.from(seen.values());
+      }
+    }
+
+    logger.info(SVC, `Prescription page ${pageNum}/${totalPages}: ${rows.length} row(s), ${newRows.length} new`);
+
+    if (rows.length > 0 && newRows.length === 0) {
+      logger.info(SVC, `Prescription page ${pageNum} contains no new DT rows — stopping early`);
+      break;
+    }
+  }
+
+  return Array.from(seen.values());
 }
 
 // ── Convert to Excel row ──────────────────────────────────────────────────────

@@ -11,10 +11,10 @@ export function parseBirthYear(raw: string | null): number | null {
 }
 
 /** Map Vietnamese gender strings to app enum. */
-export function mapGender(raw: string | null): "male" | "female" | "unknown" {
-  if (!raw) return "unknown";
+export function mapGender(raw: string | null): "male" | "female" | "other" {
+  if (!raw) return "other";
   const lower = raw.toLowerCase();
   if (lower === "nam") return "male";
   if (lower === "nữ" || lower === "nu") return "female";
-  return "unknown";
+  return "other";  // "khác" and any unrecognised value
 }

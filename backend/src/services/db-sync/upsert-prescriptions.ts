@@ -72,7 +72,7 @@ export async function upsertVietmisPrescription(
 
 /**
  * Light upsert for the activity poller — only has activity-feed data, no detail scrape.
- * Used by scheduler/activities.ts. Preserves existing reason_for_visit if already scraped.
+ * Preserves existing reason_for_visit if already scraped.
  */
 export async function upsertVietmisPrescriptionRow(p: VietmisPrescriptionInsert): Promise<void> {
   await query(
@@ -152,4 +152,13 @@ export async function getAllPrescriptionCodes(): Promise<string[]> {
     [],
   );
   return res.rows.map((r) => r.prescription_code);
+}
+
+/** Return the highest prescription_code in the DB. Returns "" when the table is empty. */
+export async function getMaxPrescriptionCode(): Promise<string> {
+  const res = await query<{ max: string | null }>(
+    `SELECT MAX(prescription_code) AS max FROM vietmis_prescriptions`,
+    [],
+  );
+  return res.rows[0]?.max ?? "";
 }
