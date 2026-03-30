@@ -149,6 +149,57 @@ export async function extractPrescriptionListRows(page: Page): Promise<CrawlerPr
   `) as () => CrawlerPrescriptionListRow[]);
 }
 
+/**
+ * Collect prescription list rows across multiple pages.
+ *
+ * Keeps the list-page interaction model intact: navigate once, set max page size,
+ * then click pagination as needed until the requested limit is reached.
+ */
+export async function collectPrescriptionListRows(
+  page: Page,
+  limit?: number,
+  fromPage?: number,
+  toPage?: number,
+): Promise<CrawlerPrescriptionListRow[]> {
+  await navigateToPrescriptionList(page);
+
+  const totalPages = await getPageCount(page);
+  const from = Math.max(1, fromPage ?? 1);
+  const to = Math.min(totalPages, toPage ?? totalPages);
+  logger.info(SVC, `Prescription list: ${totalPages} total page(s), collecting pages ${from}-${to}`);
+
+  const seen = new Map<string, CrawlerPrescriptionListRow>();
+
+  for (let pageNum = from; pageNum <= to; pageNum++) {
+    if (limit && seen.size >= limit) {
+      logger.info(SVC, `Reached limit ${limit} at page ${pageNum - 1}, stopping`);
+      break;
+    }
+
+    if (pageNum > 1) {
+      await goToPage(page, pageNum);
+    }
+
+    const rows = await extractPrescriptionListRows(page);
+    let newCount = 0;
+
+    for (const row of rows) {
+      if (seen.has(row.prescriptionCode)) continue;
+      seen.set(row.prescriptionCode, row);
+      newCount++;
+      if (limit && seen.size >= limit) {
+        break;
+      }
+    }
+
+    logger.info(SVC, `Prescription page ${pageNum}/${totalPages}: ${rows.length} row(s), ${newCount} new (total: ${seen.size})`);
+  }
+
+  const result = limit ? Array.from(seen.values()).slice(0, limit) : Array.from(seen.values());
+  logger.info(SVC, `Total prescription list rows collected: ${result.length}`);
+  return result;
+}
+
 export type IncrementalPrescriptionCollectOpts = {
   maxPages?: number;
   maxRows?: number;

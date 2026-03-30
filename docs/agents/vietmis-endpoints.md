@@ -1,5 +1,5 @@
 # Vietmis Endpoint Discovery — Probe Results
-Date: 2026-03-21 16:35 (UTC)
+Date: 2026-03-30 02:20 (UTC)
 Target: https://clinic.vietmis.vn
 
 ---
@@ -8,12 +8,12 @@ Target: https://clinic.vietmis.vn
 
 | Entity | URL tested | Status | Fields found |
 |--------|-----------|--------|--------------|
-| Prescription | `/presc/DT990000003` | 200 | - |
-| Patient | `/patient/BN990000004` | 200 | 5 fields |
-| Invoice | `/bill/HD990000002` | 404 | - |
-| Invoice | `/bills/HD990000002` | 200 | 5 fields |
+| Prescription | `/presc/DT990000001` | 200 | - |
+| Patient | `/patient/BN990000001` | 200 | 5 fields |
+| Invoice | `/bill/HD990000001` | 404 | - |
+| Invoice | `/bills/HD990000001` | 200 | 4 fields |
 
-### Patient detail fields (`/patient/BN990000004`)
+### Patient detail fields (`/patient/BN990000001`)
 
 - Ngày
 - Mã đơn thuốc
@@ -21,13 +21,12 @@ Target: https://clinic.vietmis.vn
 - Lời dặn
 - Ngày tái khám
 
-### Invoice detail fields (`/bills/HD990000002`)
+### Invoice detail fields (`/bills/HD990000001`)
 
 - Thuốc / VTYT
 - Đơn giá
 - SL
 - Số tiền
-- Dịch vụ
 
 ## 2. 'Xem' (View) Button Detail URLs
 
@@ -58,7 +57,7 @@ Target: https://clinic.vietmis.vn
 
 **`action=activity&t=1`**:
 ```
-<ul><li class="item"><div class="t"><div class="code">DT990000003</div><div class="name">NGUỴ THỊ LÙNG (#BN990000004)<div>- Thoái hoá CSTL, loãng xương nặng, viêm cổ chân trái</div></div></div><div cl
+<ul><li class="item"><div class="t"><div class="code">DT990000001</div><div class="name">LÊ THỊ MẾN (#BN990000001)<div>- Nhiễm trùn vết mổ / KHX đùi phải 2 tháng</div></div></div><div class="
 ```
 
 **`action=activity&t=2`**:
@@ -68,7 +67,7 @@ Target: https://clinic.vietmis.vn
 
 **`action=activity&t=3`**:
 ```
-<ul><li class="item"><div class="t"><div class="code">HD990000002</div><div class="name">NGUỴ THỊ LÙNG (#BN990000004)</div></div><div class="f"><div class="date"> 15:31</div><div class="view"><div onc
+<ul><li class="item"><div class="t"><div class="code">HD990000001</div><div class="name">ĐINH VĂN THÌN (#BN990000003)</div></div><div class="f"><div class="date">28/3 12:39</div><div class="view"><di
 ```
 
 **`action=init`**:
@@ -100,7 +99,7 @@ Target: https://clinic.vietmis.vn
 | `__EVENTTARGET` | `` |
 | `__EVENTARGUMENT` | `` |
 | `__LASTFOCUS` | `` |
-| `__VIEWSTATE` | `I6c08fPbx+ZN2kMglNV6cI0JSM5YQdv8/vIR8/HEtpJWmf21uzY2U58Z3LGqMssRJKuv3fk2xU+iICzB6n6LtgOPIcY3huTlzWgP` |
+| `__VIEWSTATE` | `Nrzd+VENdJeQtOgr002m6p6eJTqoHX2L6BC3AIldZ2/sGB+fX+b+qnWKIQMv7WNXmO5k87/2vNF8sxbVbDMcvf8FBOMJWobktFFC` |
 | `__VIEWSTATEGENERATOR` | `CA0B0334` |
 | `ucDMDataManager2$List1$hdf_SelectTR` | `` |
 | `ucDMDataManager2$List1$hdf_EditID` | `0` |
@@ -124,9 +123,6 @@ Target: https://clinic.vietmis.vn
 | submit | `ucDMDataManager2$Search1$btn_Search` |  |
 | submit | `ucDMDataManager2$Search1$btn_Export` |  |
 | submit | `ucDMDataManager2$List1$btn_Command` |  |
-| button | `` |  |
-| button | `` |  |
-| button | `` |  |
 | text | `ucDMDataManager2$Paging21$txt_PageIndex` |  |
 | submit | `ucDMDataManager2$Paging21$btn_Go` |  |
 | select | `ucDMDataManager2$Paging21$ddl_PageSize` |  |
@@ -139,7 +135,7 @@ Target: https://clinic.vietmis.vn
 | `__EVENTTARGET` | `` |
 | `__EVENTARGUMENT` | `` |
 | `__LASTFOCUS` | `` |
-| `__VIEWSTATE` | `SF2eJ+ap+GzlqFJYy9+vWEefQiVE8nVU9CwLb7WeqDht35kZwn8IY4R46ZYLHKp8B4KV2pxvdpTP/4o+OuS82Yv4Fvvum3JKN0oN` |
+| `__VIEWSTATE` | `fiQAytL/nmblROMhU/Gwvz9F4pTiSc080KV5ucI1P2W+iWL2idWI1qw33sYburcFIseqW296uZp2fk++V880O1daH49joTSEdHBl` |
 | `__VIEWSTATEGENERATOR` | `CA0B0334` |
 | `ucDMDataManager2$List1$hdf_SelectTR` | `` |
 | `ucDMDataManager2$List1$hdf_EditID` | `0` |
@@ -183,7 +179,7 @@ Target: https://clinic.vietmis.vn
 | `__EVENTTARGET` | `` |
 | `__EVENTARGUMENT` | `` |
 | `__LASTFOCUS` | `` |
-| `__VIEWSTATE` | `Rx+sAbwQxoZnFVTCkNnbG0/W9AhrW/6Kptbw8o4DV/VLsqZcWBeryjmQqQ1bw6B/nyZzxs8fxHkVL2lWuYBp4hZjkdCB5EuB9Tuc` |
+| `__VIEWSTATE` | `PykeGWBO+Dw2HV2rnavkE3SR2zwhsr61XPZfaaQ2djDULsFKjn/SSXaKlAZBjWQ7Ay2+m7FTJddP3pdN7J+vMgprYytLBIrqISqT` |
 | `__VIEWSTATEGENERATOR` | `CA0B0334` |
 | `ucDMDataManager2$List1$hdf_SelectTR` | `` |
 | `ucDMDataManager2$List1$hdf_EditID` | `0` |
@@ -224,7 +220,7 @@ Target: https://clinic.vietmis.vn
 | `__EVENTTARGET` | `` |
 | `__EVENTARGUMENT` | `` |
 | `__LASTFOCUS` | `` |
-| `__VIEWSTATE` | `8S8HKpnP7m+hpDRq3AE7XQNUA500EHP6h+AsTn833NocGdURmC66ZHLZaMP7tsSpTiXygnxooryeTGT40/5ToRmE1iPO3KXolJZI` |
+| `__VIEWSTATE` | `rEj212MgLLsN3VVsD8adWa3Q9E+WmDqqoImJK+EAmJ4LOssZsh8pbrJUTVoRs6eQ8QbzerLQd/oILJg5R+WYGBXdruwm7Ugex3wP` |
 | `__VIEWSTATEGENERATOR` | `CA0B0334` |
 | `ucDMDataManager2$List1$hdf_SelectTR` | `` |
 | `ucDMDataManager2$List1$hdf_EditID` | `0` |
@@ -257,6 +253,7 @@ Target: https://clinic.vietmis.vn
 | button | `` |  |
 | button | `` |  |
 | button | `` |  |
+| button | `` |  |
 | text | `ucDMDataManager2$Paging21$txt_PageIndex` |  |
 | submit | `ucDMDataManager2$Paging21$btn_Go` |  |
 | select | `ucDMDataManager2$Paging21$ddl_PageSize` |  |
@@ -269,7 +266,7 @@ Target: https://clinic.vietmis.vn
 | `__EVENTTARGET` | `` |
 | `__EVENTARGUMENT` | `` |
 | `__LASTFOCUS` | `` |
-| `__VIEWSTATE` | `rBY+nD08yCy0Eb+cXjmid3hZNXbKnEqmQr8OrjJ0lFy64Z13D8KZ3Jf+4kC3eJxuGQcBemOhycHiC/+AQw3VMZGC2u5z4n5TQji3` |
+| `__VIEWSTATE` | `jz5CWhvpLojgSd5sB0XT9qTKBylrYX84+CSZ/O3JXCD6smEjnxVQiF4whg3VGhEOG+zEy43fd97dSTPkDTWuVlom1KXHY4USBHVx` |
 | `__VIEWSTATEGENERATOR` | `CA0B0334` |
 | `ucDMDataManager2$DM_QuickAddApm1$hdf_Value` | `` |
 | `ucDMDataManager2$List1$hdf_SelectTR` | `` |

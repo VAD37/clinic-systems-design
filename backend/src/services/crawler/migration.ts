@@ -10,7 +10,7 @@
 import type { Page, BrowserContext } from "playwright";
 import { logger } from "../../shared/logger";
 import { collectBnCodes, collectPatientListRows } from "../vietmis-crawler/patient-detail";
-import { extractPrescriptionListRows, navigateToPrescriptionList } from "../vietmis-crawler/prescriptions";
+import { collectPrescriptionListRows } from "../vietmis-crawler/prescriptions";
 import { syncOnePatient, syncOnePrescription, type SyncSummary, emptySummary } from "./single";
 
 const SVC = "crawler/migration";
@@ -67,7 +67,28 @@ export async function runMigratePatients(
 
 export type MigratePrescriptionsOpts = {
   limit?: number | "all";
+  concurrency?: number;
 };
+
+async function runWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let index = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, items.length));
+
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const currentIndex = index;
+      index++;
+      if (currentIndex >= items.length) {
+        return;
+      }
+      await worker(items[currentIndex]!);
+    }
+  }));
+}
 
 /**
  * Migrate all prescriptions: scrape list page → sync each one.
@@ -76,14 +97,17 @@ export async function runMigratePrescriptions(
   page: Page,
   opts: MigratePrescriptionsOpts = {},
 ): Promise<SyncSummary> {
-  await navigateToPrescriptionList(page);
-  const listRows = await extractPrescriptionListRows(page);
-  const rows = opts.limit === "all" || opts.limit === undefined
-    ? listRows
-    : listRows.slice(0, opts.limit);
+  const rows = await collectPrescriptionListRows(
+    page,
+    opts.limit === "all" ? undefined : opts.limit,
+  );
+  const concurrency = Math.max(1, opts.concurrency ?? 6);
 
   const summary = emptySummary(rows.length);
-  for (const row of rows) {
+
+  logger.info(SVC, `Migrating ${rows.length} prescriptions with GET detail fetch and concurrency=${concurrency}`);
+
+  await runWithConcurrency(rows, concurrency, async (row) => {
     const code = row.prescriptionCode;
     try {
       await syncOnePrescription(page, row);
@@ -94,6 +118,7 @@ export async function runMigratePrescriptions(
       summary.errors.push({ code, error: String(err) });
       logger.error(SVC, `✗ ${code}: ${err instanceof Error ? err.message : String(err)}`);
     }
-  }
+  });
+
   return summary;
 }

@@ -61,11 +61,12 @@ async function migratePatients(): Promise<void> {
 async function migratePrescriptions(): Promise<void> {
   const argv  = parseArgv();
   const limit = parseInt(argv["limit"] as string ?? "0", 10) || undefined;
+  const concurrency = Math.max(1, parseInt(argv["concurrency"] as string ?? "8", 10) || 8);
 
   await runService("migrate-prescriptions", async () => {
     const ctx     = await getBrowserContext();
     const page    = await getLoggedInPage(ctx);
-    const summary = await runMigratePrescriptions(page, { limit });
+    const summary = await runMigratePrescriptions(page, { limit, concurrency });
     await closeBrowser();
     console.log(`Done: ${summary.passed}/${summary.total} prescriptions migrated`);
   });

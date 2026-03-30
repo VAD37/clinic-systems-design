@@ -27,6 +27,7 @@
 
 import fs from "fs/promises";
 import path from "path";
+import { load } from "cheerio";
 import type { BrowserContext, Page } from "playwright";
 import { getBrowserContext, closeBrowser } from "./browser";
 import { getLoggedInPage } from "./auth";
@@ -82,6 +83,187 @@ export interface PatientProfile {
     revisitDate:    string;
   }>;
   qualityIssues: DataQualityIssue[]; // populated by sanitizeProfile() — empty means clean
+}
+
+function isLikelyLoginHtml(html: string): boolean {
+  const lowered = html.toLowerCase();
+  return (
+    lowered.includes("a_login_username") ||
+    lowered.includes("a_login_password") ||
+    lowered.includes("quên mật khẩu") ||
+    lowered.includes("forgot password") ||
+    lowered.includes("tên đăng nhập")
+  );
+}
+
+function absolutizeUrl(url: string): string {
+  if (!url) return "";
+  if (/^https?:\/\//i.test(url)) return url;
+  return new URL(url, config.vietmis.baseUrl).toString();
+}
+
+export async function fetchPatientProfileHtml(page: Page, patientId: string): Promise<string> {
+  const url = `${config.vietmis.baseUrl}/patient/${patientId}`;
+  const response = await page.request.get(url, { timeout: 30000 });
+  if (response.status() >= 400) {
+    throw new Error(`GET ${url} failed with status ${response.status()}`);
+  }
+
+  const html = await response.text();
+  if (isLikelyLoginHtml(html)) {
+    throw new Error(`GET ${url} returned login page instead of patient detail`);
+  }
+
+  return html;
+}
+
+export function parsePatientProfileHtml(html: string, patientId: string): PatientProfile {
+  const $ = load(html);
+  const result: PatientProfile = {
+    patientId,
+    name: "",
+    ageBirth: "",
+    gender: "",
+    phone: "",
+    address: "",
+    job: "",
+    notes: "",
+    imageUrl: "",
+    attachedFiles: [],
+    exams: [],
+    qualityIssues: [],
+  };
+
+  const imageSrc = $("img[src*='/_HS_/']").first().attr("src") ?? "";
+  result.imageUrl = absolutizeUrl(imageSrc);
+
+  const labelMap: Record<string, keyof Pick<PatientProfile, "patientId" | "name" | "ageBirth" | "gender" | "phone" | "address" | "job">> = {
+    "mã số": "patientId",
+    "họ tên": "name",
+    "tuổi": "ageBirth",
+    "năm sinh": "ageBirth",
+    "giới tính": "gender",
+    "điện thoại": "phone",
+    "địa chỉ": "address",
+    "nghề nghiệp": "job",
+  };
+
+  for (const row of $("tr").toArray()) {
+    const cells = $(row).find("td");
+    if (cells.length < 2) continue;
+
+    const labelText = cells.eq(0).text().replace(/:/g, "").trim().toLowerCase();
+    const rawSecond = cells.eq(1).text().trim();
+    const valueText = cells.length >= 3 && (rawSecond === ":" || rawSecond === "")
+      ? cells.eq(2).text().trim()
+      : rawSecond;
+
+    for (const [label, field] of Object.entries(labelMap)) {
+      if (labelText.includes(label) && !String(result[field] ?? "")) {
+        result[field] = valueText as never;
+        break;
+      }
+    }
+  }
+
+  if (!result.phone) {
+    const bodyText = $("body").text();
+    const phoneMatch = bodyText.match(/\b(0[3-9][0-9]{8})\b/);
+    if (phoneMatch) {
+      result.phone = phoneMatch[1] ?? "";
+    }
+  }
+
+  let examTable: ReturnType<typeof $> | null = null;
+  for (const table of $("table").toArray()) {
+    const headerText = $(table).find("tr").first().text().toLowerCase();
+    if (headerText.includes("đơn thuốc") || headerText.includes("mã đơn thuốc")) {
+      examTable = $(table);
+      break;
+    }
+  }
+
+  if (examTable) {
+    const headerCells = examTable.find("tr").first().find("th, td");
+    let colDate = 0;
+    let colPresc = 1;
+    let colDiag = 2;
+    let colNote = 3;
+    let colRevisit = 4;
+
+    headerCells.each((index, element) => {
+      const text = $(element).text().toLowerCase().trim();
+      if (text.includes("ngày") && colDate === 0 && index > 0) colDate = index;
+      else if (text.includes("đơn thuốc") || text.includes("mã đơn")) colPresc = index;
+      else if (text.includes("chẩn đoán")) colDiag = index;
+      else if (text.includes("lời dặn") || text.includes("ghi chú")) colNote = index;
+      else if (text.includes("tái khám")) colRevisit = index;
+    });
+
+    const rows = examTable.find("tbody tr").length > 0
+      ? examTable.find("tbody tr").toArray()
+      : examTable.find("tr").slice(1).toArray();
+
+    for (const row of rows) {
+      const cells = $(row).find("td");
+      if (cells.length < 2) continue;
+
+      const get = (idx: number): string => cells.eq(idx).text().trim();
+      const prescriptionId = get(colPresc);
+      if (!/^DT/.test(prescriptionId)) continue;
+
+      result.exams.push({
+        date: get(colDate),
+        prescriptionId,
+        diagnosis: get(colDiag),
+        note: get(colNote),
+        revisitDate: get(colRevisit),
+      });
+    }
+  }
+
+  let fileTable: ReturnType<typeof $> | null = null;
+  for (const table of $("table").toArray()) {
+    const headerText = $(table).find("tr").first().text().toLowerCase();
+    if (headerText.includes("tiêu đề file")) {
+      fileTable = $(table);
+      break;
+    }
+  }
+
+  if (fileTable) {
+    const rows = fileTable.find("tbody tr").length > 0
+      ? fileTable.find("tbody tr").toArray()
+      : fileTable.find("tr").slice(1).toArray();
+
+    for (const row of rows) {
+      const cells = $(row).find("td");
+      if (cells.length < 2) continue;
+      const get = (idx: number): string => cells.eq(idx).text().trim();
+      const viewDiv = cells.eq(4).find("[data-v]").first();
+
+      result.attachedFiles.push({
+        date: get(0),
+        title: get(1),
+        group: get(2),
+        note: get(3),
+        downloadPath: viewDiv.attr("data-v") ?? "",
+        fileType: viewDiv.attr("data-e") ?? "",
+      });
+    }
+  }
+
+  let notesText = "";
+  for (const noteDiv of $("div[style*='border-radius']").toArray()) {
+    const text = $(noteDiv).text().replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+    if (text.length > 0) {
+      notesText = text;
+      break;
+    }
+  }
+  result.notes = notesText;
+
+  return result;
 }
 
 // ── Text sanitization ──────────────────────────────────────────────────────────
@@ -343,167 +525,8 @@ export async function collectPatientListRows(
  * Returns unsanitized raw data — call sanitizeProfile() before any export or DB write.
  */
 export async function scrapePatientProfile(page: Page, patientId: string): Promise<PatientProfile> {
-  const url = `${config.vietmis.baseUrl}/patient/${patientId}`;
-  await page.goto(url, { waitUntil: "networkidle" });
-
-  return page.evaluate(new Function("patId", `
-    var result = {
-      patientId: patId,
-      name: "", ageBirth: "", gender: "", phone: "", address: "", job: "",
-      notes: "",
-      imageUrl: "",
-      attachedFiles: [],
-      exams: [],
-      qualityIssues: []
-    };
-
-    // ── 1. Patient image ──────────────────────────────────────────────────────
-    var imgEl = document.querySelector('img[src*="/_HS_/"]');
-    if (imgEl) result.imageUrl = imgEl.src || "";
-
-    // ── 2. Info fields ────────────────────────────────────────────────────────
-    // Page uses 3-column rows: <td>Label</td><td>:</td><td>Value</td>
-    // Fall back to 2-column: <td>Label</td><td>Value</td>
-    var labelMap = {
-      "mã số":       "patientId",
-      "họ tên":      "name",
-      "tuổi":        "ageBirth",
-      "năm sinh":    "ageBirth",
-      "giới tính":   "gender",
-      "điện thoại":  "phone",
-      "địa chỉ":     "address",
-      "nghề nghiệp": "job"
-    };
-
-    var allTrs = document.querySelectorAll("tr");
-    for (var i = 0; i < allTrs.length; i++) {
-      var tds = allTrs[i].querySelectorAll("td");
-      if (tds.length < 2) continue;
-
-      var labelText = (tds[0].textContent || "").replace(/:/g, "").trim().toLowerCase();
-
-      // 3-col: td[0]=label, td[1]=":", td[2]=value
-      // 2-col: td[0]=label, td[1]=value
-      var rawVal1 = (tds[1].textContent || "").trim();
-      var valueText = (tds.length >= 3 && (rawVal1 === ":" || rawVal1 === ""))
-        ? (tds[2].textContent || "").trim()
-        : rawVal1;
-
-      for (var label in labelMap) {
-        if (labelText.indexOf(label) >= 0) {
-          var field = labelMap[label];
-          if (!result[field]) result[field] = valueText;
-          break;
-        }
-      }
-    }
-
-    // Phone fallback: regex search in body text
-    if (!result.phone) {
-      var bodyText = document.body ? (document.body.innerText || "") : "";
-      var pm = bodyText.match(/\\b(0[3-9][0-9]{8})\\b/);
-      if (pm) result.phone = pm[1];
-    }
-
-    // ── 3. Exam history table ─────────────────────────────────────────────────
-    // Find table whose header row contains "Mã đơn thuốc"
-    var tables = document.querySelectorAll("table");
-    var examTable = null;
-    for (var t = 0; t < tables.length; t++) {
-      var firstRowCells = tables[t].querySelectorAll("tr:first-child th, tr:first-child td");
-      for (var h = 0; h < firstRowCells.length; h++) {
-        var ct = (firstRowCells[h].textContent || "").toLowerCase();
-        if (ct.indexOf("đơn thuốc") >= 0) { examTable = tables[t]; break; }
-      }
-      if (examTable) break;
-    }
-
-    if (examTable) {
-      var headerRow = examTable.querySelector("tr");
-      var hCells = headerRow ? headerRow.querySelectorAll("th, td") : [];
-      var colDate = 0, colPresc = 1, colDiag = 2, colNote = 3, colRevisit = 4;
-      for (var h = 0; h < hCells.length; h++) {
-        var ht = (hCells[h].textContent || "").toLowerCase().trim();
-        if (ht.indexOf("ngày") >= 0 && colDate === 0 && h > 0) colDate = h;
-        else if (ht.indexOf("đơn thuốc") >= 0 || ht.indexOf("mã đơn") >= 0) colPresc = h;
-        else if (ht.indexOf("chẩn đoán") >= 0) colDiag = h;
-        else if (ht.indexOf("lời dặn") >= 0 || ht.indexOf("ghi chú") >= 0) colNote = h;
-        else if (ht.indexOf("tái khám") >= 0) colRevisit = h;
-      }
-
-      var dataRows = examTable.querySelectorAll("tbody tr");
-      // Fallback: all tr if no tbody
-      if (dataRows.length === 0) {
-        var allRows = examTable.querySelectorAll("tr");
-        dataRows = Array.prototype.slice.call(allRows, 1);
-      }
-      for (var r = 0; r < dataRows.length; r++) {
-        var tds = dataRows[r].querySelectorAll("td");
-        if (tds.length < 2) continue;
-        var get = function(idx) { return idx < tds.length ? (tds[idx].textContent || "").trim() : ""; };
-        var prescId = get(colPresc);
-        if (!prescId.match(/^DT/)) continue;
-        result.exams.push({
-          date:           get(colDate),
-          prescriptionId: prescId,
-          diagnosis:      get(colDiag),
-          note:           get(colNote),
-          revisitDate:    get(colRevisit)
-        });
-      }
-    }
-
-    // ── 4. Attached files ("File liên quan") ─────────────────────────────────
-    // Find table whose header row contains "Tiêu đề file".
-    // The "Xem" column (index 4) has: <div data-v="/Pages/Download.aspx?f=...&open=1" data-e="pdf">
-    var fileTable = null;
-    for (var t = 0; t < tables.length; t++) {
-      var cells = tables[t].querySelectorAll("tr:first-child th, tr:first-child td");
-      for (var h = 0; h < cells.length; h++) {
-        if ((cells[h].textContent || "").toLowerCase().indexOf("tiêu đề") >= 0) {
-          fileTable = tables[t]; break;
-        }
-      }
-      if (fileTable) break;
-    }
-    if (fileTable) {
-      var fileRows = fileTable.querySelectorAll("tbody tr");
-      if (fileRows.length === 0) fileRows = Array.prototype.slice.call(fileTable.querySelectorAll("tr"), 1);
-      for (var r = 0; r < fileRows.length; r++) {
-        var tds = fileRows[r].querySelectorAll("td");
-        if (tds.length < 2) continue;
-        var g = function(i) { return i < tds.length ? (tds[i].textContent || "").trim() : ""; };
-        // Extract download URL from data-v attribute on the view button div (5th column)
-        var xemCell = tds.length > 4 ? tds[4] : null;
-        var viewDiv = xemCell ? xemCell.querySelector("[data-v]") : null;
-        var downloadPath = viewDiv ? (viewDiv.getAttribute("data-v") || "") : "";
-        var fileType     = viewDiv ? (viewDiv.getAttribute("data-e") || "") : "";
-        result.attachedFiles.push({
-          date: g(0), title: g(1), group: g(2), note: g(3),
-          downloadPath: downloadPath,
-          fileType:     fileType
-        });
-      }
-    }
-
-    // ── 5. Patient notes (optional — rich HTML free-text area after file table) ─
-    // Identified by border+border-radius inline style on the containing div.
-    // innerText flattens rich HTML to plain text, &nbsp; replaced with space.
-    // Returns "" if absent — notes are optional on patient pages.
-    var notesText = "";
-    try {
-      var noteDivs = document.querySelectorAll('div[style*="border-radius"]');
-      for (var n = 0; n < noteDivs.length; n++) {
-        var inner = (noteDivs[n].innerText || noteDivs[n].textContent || "")
-          .replace(/\u00a0/g, " ")
-          .trim();
-        if (inner.length > 0) { notesText = inner; break; }
-      }
-    } catch (e) { /* notes optional — silently skip */ }
-    result.notes = notesText;
-
-    return result;
-  `) as (id: string) => PatientProfile, patientId);
+  const html = await fetchPatientProfileHtml(page, patientId);
+  return parsePatientProfileHtml(html, patientId);
 }
 
 // ── Console debug printer ──────────────────────────────────────────────────────

@@ -1,5 +1,5 @@
 # Vietmis XHR/API Map — Deep Discovery
-Date: 2026-03-23 10:04 (UTC)
+Date: 2026-03-30 02:19 (UTC)
 Target: https://clinic.vietmis.vn
 
 ---
@@ -7,7 +7,7 @@ Target: https://clinic.vietmis.vn
 ## Summary
 
 - **Pages visited**: 42
-- **Total XHR/fetch calls captured**: 76
+- **Total XHR/fetch calls captured**: 72
 - **Unique endpoints**: 5
 - **Ajax brute-force results with content**: 6
 
@@ -17,13 +17,13 @@ Target: https://clinic.vietmis.vn
 |--------|------|---------------------|--------------|---------------|
 | GET | `/Scripts/FM/jquery.form.js` | `` | page-load | application/javascript |
 | POST | `/fmgr.axd` | `action=init` | page-load | JSON |
-| POST | `/fmgr.axd` | `action=dirfile&dir=%2F&sort=4&sortAsc=false&search=` | page-load | HTML |
 | POST | `/fmgr.axd` | `action=info` | page-load | JSON |
+| POST | `/fmgr.axd` | `action=dirfile&dir=%2F&sort=4&sortAsc=false&search=` | page-load | HTML |
 | GET | `/Pages/Export.aspx` | `` | button: Xuất chi tiết ra Excel | application/vnd.ms-excel; charset=utf-16 |
-| POST | `/ajaxh.axd` | `action=exportlog&qtype=67&d1=2026_2_21&d2=2026_3_23&dt=7&fname=L_Code&fval=` | button: Xuất ra Excel | HTML |
-| POST | `/ajaxh.axd` | `action=exportlog&qtype=68&d1=2026_2_21&d2=2026_3_23&dt=7&fname=L_Code&fval=` | button: Xuất ra Excel | HTML |
+| POST | `/ajaxh.axd` | `action=exportlog&qtype=67&d1=2026_2_28&d2=2026_3_30&dt=7&fname=L_Code&fval=` | button: Xuất ra Excel | HTML |
+| POST | `/ajaxh.axd` | `action=exportlog&qtype=68&d1=2026_2_28&d2=2026_3_30&dt=7&fname=L_Code&fval=` | button: Xuất ra Excel | HTML |
 | GET | `/Pages/Download.aspx` | `` | button: Xuất ra Excel | application/vnd.ms-excel; charset=UTF-8 |
-| POST | `/ajaxh.axd` | `action=exportlog&qtype=58&d1=2026_3_23&d2=2026_3_23&dt=7&fname=Drug_Name&fval=` | button: Xuất ra Excel | HTML |
+| POST | `/ajaxh.axd` | `action=exportlog&qtype=58&d1=2026_3_30&d2=2026_3_30&dt=7&fname=Drug_Name&fval=` | button: Xuất ra Excel | HTML |
 | POST | `/ajaxh.axd` | `action=statistic1&d1=2018_1_1&d2=2018_1_1&dt=4` | page-load | HTML |
 | POST | `/ajaxh.axd` | `action=statistic2&d1=2018_1_1&d2=2018_1_1&dt=4` | page-load | HTML |
 | POST | `/ajaxh.axd` | `action=exportlog&qtype=2&d1=2018_1_1&d2=2018_1_1&dt=4` | button: Xuất ra Excel | HTML |
@@ -46,7 +46,7 @@ URL: `/_a1_1-117_14-patient_2-1.html` | XHR calls: 0 | 124 pages | 20 rows
 **Action buttons**: Tìm kiếm, 1, 2, 3, 4, 5, 6, 7, 8, 122, 123, 124, ››
 
 #### Quản lý file
-URL: `/_a1_1-117_14-files_2-1.html` | XHR calls: 0
+URL: `/_a1_1-117_14-files_2-1.html` | XHR calls: 0 | 4 rows
 
 **Action buttons**: Tìm kiếm, ››
 
@@ -90,24 +90,20 @@ URL: `/_a1_1-117_14-src2_2-1.html` | XHR calls: 0 | 1 rows
 ### Khám bệnh
 
 #### Đơn thuốc
-URL: `/_a1_1-117_14-presc_2-1.html` | XHR calls: 12 | 2 pages | 20 rows
+URL: `/_a1_1-117_14-presc_2-1.html` | XHR calls: 8 | 13 rows
 
 | Method | Path | Post Body | Status | Content-Type |
 |--------|------|-----------|--------|--------------|
 | GET | `/Scripts/FM/jquery.form.js` | `` | 200 | application/javascript |
 | POST | `/fmgr.axd` | `action=init` | 200 | application/json; charset=utf- |
-| POST | `/fmgr.axd` | `action=dirfile&dir=%2F&sort=4&sortAsc=false&search=` | 200 | text/html; charset=utf-8 |
 | POST | `/fmgr.axd` | `action=info` | 200 | application/json; charset=utf- |
-| GET | `/Scripts/FM/jquery.form.js` | `` | 200 | application/javascript |
-| POST | `/fmgr.axd` | `action=init` | 200 | application/json; charset=utf- |
 | POST | `/fmgr.axd` | `action=dirfile&dir=%2F&sort=4&sortAsc=false&search=` | 200 | text/html; charset=utf-8 |
-| POST | `/fmgr.axd` | `action=info` | 200 | application/json; charset=utf- |
 | GET | `/Scripts/FM/jquery.form.js` | `` | 200 | application/javascript |
 | POST | `/fmgr.axd` | `action=init` | 200 | application/json; charset=utf- |
 | POST | `/fmgr.axd` | `action=dirfile&dir=%2F&sort=4&sortAsc=false&search=` | 200 | text/html; charset=utf-8 |
 | POST | `/fmgr.axd` | `action=info` | 200 | application/json; charset=utf- |
 
-**Action buttons**: Tìm kiếm, Xuất ra Excel, 1, 2, ››
+**Action buttons**: Tìm kiếm, Xuất ra Excel, ››
 
 #### Phiếu chỉ định CLS
 URL: `/_a1_1-117_14-pcd_2-1.html` | XHR calls: 8 | 5 rows
@@ -144,13 +140,13 @@ URL: `/_a1_1-117_14-ppt_2-1.html` | XHR calls: 8 | 5 rows
 ### Thu Chi
 
 #### Hóa đơn
-URL: `/_a1_1-117_14-bills_2-1.html` | XHR calls: 1 | 8 pages | 20 rows
+URL: `/_a1_1-117_14-bills_2-1.html` | XHR calls: 1 | 9 pages | 20 rows
 
 | Method | Path | Post Body | Status | Content-Type |
 |--------|------|-----------|--------|--------------|
 | GET | `/Pages/Export.aspx` | `` | 200 | application/vnd.ms-excel; char |
 
-**Action buttons**: Tìm kiếm, Xuất ra Excel, Xuất chi tiết ra Excel, 1, 2, 3, 4, 5, 6, 7, 8, ››
+**Action buttons**: Tìm kiếm, Xuất ra Excel, Xuất chi tiết ra Excel, 1, 2, 3, 4, 5, 6, 7, 8, 9, ››
 
 #### Phiếu thu
 URL: `/_a1_1-117_14-rvoucher_2-1.html` | XHR calls: 14 | 8 pages | 20 rows
@@ -167,9 +163,9 @@ URL: `/_a1_1-117_14-rvoucher_2-1.html` | XHR calls: 14 | 8 pages | 20 rows
 | POST | `/fmgr.axd` | `action=info` | 200 | application/json; charset=utf- |
 | GET | `/Scripts/FM/jquery.form.js` | `` | 200 | application/javascript |
 | POST | `/fmgr.axd` | `action=init` | 200 | application/json; charset=utf- |
-| POST | `/fmgr.axd` | `action=dirfile&dir=%2F&sort=4&sortAsc=false&search=` | 200 | text/html; charset=utf-8 |
 | POST | `/fmgr.axd` | `action=info` | 200 | application/json; charset=utf- |
-| POST | `/ajaxh.axd` | `action=exportlog&qtype=67&d1=2026_2_21&d2=2026_3_23&dt=7&fname=L_Code&fval=` | 200 | text/html; charset=utf-8 |
+| POST | `/fmgr.axd` | `action=dirfile&dir=%2F&sort=4&sortAsc=false&search=` | 200 | text/html; charset=utf-8 |
+| POST | `/ajaxh.axd` | `action=exportlog&qtype=67&d1=2026_2_28&d2=2026_3_30&dt=7&fname=L_Code&fval=` | 200 | text/html; charset=utf-8 |
 | GET | `/Pages/Export.aspx` | `` | 200 | text/html; charset=utf-8 |
 
 **Action buttons**: Tìm kiếm, Xuất ra Excel, 1, 2, 3, 4, 5, 6, 7, 8, ››
@@ -181,21 +177,21 @@ URL: `/_a1_1-117_14-pvoucher_2-1.html` | XHR calls: 10 | 7 rows
 |--------|------|-----------|--------|--------------|
 | GET | `/Scripts/FM/jquery.form.js` | `` | 200 | application/javascript |
 | POST | `/fmgr.axd` | `action=init` | 200 | application/json; charset=utf- |
-| POST | `/fmgr.axd` | `action=info` | 200 | application/json; charset=utf- |
 | POST | `/fmgr.axd` | `action=dirfile&dir=%2F&sort=4&sortAsc=false&search=` | 200 | text/html; charset=utf-8 |
+| POST | `/fmgr.axd` | `action=info` | 200 | application/json; charset=utf- |
 | GET | `/Scripts/FM/jquery.form.js` | `` | 200 | application/javascript |
 | POST | `/fmgr.axd` | `action=init` | 200 | application/json; charset=utf- |
 | POST | `/fmgr.axd` | `action=dirfile&dir=%2F&sort=4&sortAsc=false&search=` | 200 | text/html; charset=utf-8 |
 | POST | `/fmgr.axd` | `action=info` | 200 | application/json; charset=utf- |
-| POST | `/ajaxh.axd` | `action=exportlog&qtype=68&d1=2026_2_21&d2=2026_3_23&dt=7&fname=L_Code&fval=` | 200 | text/html; charset=utf-8 |
+| POST | `/ajaxh.axd` | `action=exportlog&qtype=68&d1=2026_2_28&d2=2026_3_30&dt=7&fname=L_Code&fval=` | 200 | text/html; charset=utf-8 |
 | GET | `/Pages/Export.aspx` | `` | 200 | text/html; charset=utf-8 |
 
 **Action buttons**: Tìm kiếm, Xuất ra Excel, ››
 
 #### Sổ quỹ
-URL: `/_a1_1-117_14-ledger_2-1.html` | XHR calls: 0 | 8 pages | 20 rows
+URL: `/_a1_1-117_14-ledger_2-1.html` | XHR calls: 0 | 9 pages | 20 rows
 
-**Action buttons**: Tìm kiếm, 1, 2, 3, 4, 5, 6, 7, 8, ››
+**Action buttons**: Tìm kiếm, 1, 2, 3, 4, 5, 6, 7, 8, 9, ››
 
 ### Thuốc
 
@@ -214,14 +210,14 @@ URL: `/_a1_1-117_14-wi_2-1.html` | XHR calls: 0 | 27 pages | 20 rows
 **Action buttons**: Tìm kiếm, 1, 2, 3, 4, 5, 6, 7, 8, 25, 26, 27, ››
 
 #### Tình trạng lô thuốc
-URL: `/_a1_1-117_14-dblock_2-1.html` | XHR calls: 2 | 52 pages | 20 rows
+URL: `/_a1_1-117_14-dblock_2-1.html` | XHR calls: 2 | 53 pages | 20 rows
 
 | Method | Path | Post Body | Status | Content-Type |
 |--------|------|-----------|--------|--------------|
-| POST | `/ajaxh.axd` | `action=exportlog&qtype=58&d1=2026_3_23&d2=2026_3_23&dt=7&fname=Drug_Name&fval=` | 200 | text/html; charset=utf-8 |
+| POST | `/ajaxh.axd` | `action=exportlog&qtype=58&d1=2026_3_30&d2=2026_3_30&dt=7&fname=Drug_Name&fval=` | 200 | text/html; charset=utf-8 |
 | GET | `/Pages/Export.aspx` | `` | 200 | application/vnd.ms-excel; char |
 
-**Action buttons**: Tìm kiếm, Xuất ra Excel, 1, 2, 3, 4, 5, 6, 7, 8, 50, 51, 52, ››
+**Action buttons**: Tìm kiếm, Xuất ra Excel, 1, 2, 3, 4, 5, 6, 7, 8, 51, 52, 53, ››
 
 ### Báo cáo
 
@@ -256,14 +252,14 @@ URL: `/_a1_1-117_14-congnoncc_2-1.html` | XHR calls: 0
 **Action buttons**: Tìm kiếm, ››
 
 #### Thống kê thuốc - vật tư
-URL: `/_a1_1-117_14-druglist01_2-1.html` | XHR calls: 0 | 13 pages | 20 rows
+URL: `/_a1_1-117_14-druglist01_2-1.html` | XHR calls: 0 | 9 pages | 20 rows
 
-**Action buttons**: Tìm kiếm, Xuất ra Excel, 1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, ››
+**Action buttons**: Tìm kiếm, Xuất ra Excel, 1, 2, 3, 4, 5, 6, 7, 8, 9, ››
 
 #### Thống kê Dịch vụ
-URL: `/_a1_1-117_14-srvlist01_2-1.html` | XHR calls: 0 | 2 pages | 20 rows
+URL: `/_a1_1-117_14-srvlist01_2-1.html` | XHR calls: 0 | 16 rows
 
-**Action buttons**: Tìm kiếm, Xuất ra Excel, 1, 2, ››
+**Action buttons**: Tìm kiếm, Xuất ra Excel, ››
 
 #### Thống kê Chỉ định CLS
 URL: `/_a1_1-117_14-statistic_6-54_2-1.html` | XHR calls: 3 | 5 rows
@@ -277,7 +273,7 @@ URL: `/_a1_1-117_14-statistic_6-54_2-1.html` | XHR calls: 3 | 5 rows
 **Action buttons**: Xem, Xuất ra Excel
 
 #### Nhập-Xuất-Tồn Thuốc
-URL: `/_a1_1-117_14-statistic_6-56_2-1.html` | XHR calls: 3 | 11 rows
+URL: `/_a1_1-117_14-statistic_6-56_2-1.html` | XHR calls: 3 | 5 rows
 
 | Method | Path | Post Body | Status | Content-Type |
 |--------|------|-----------|--------|--------------|
@@ -288,9 +284,9 @@ URL: `/_a1_1-117_14-statistic_6-56_2-1.html` | XHR calls: 3 | 11 rows
 **Action buttons**: Xem, Xuất ra Excel
 
 #### Danh sách BN khám
-URL: `/_a1_1-117_14-plist01_2-1.html` | XHR calls: 0 | 3 pages | 20 rows
+URL: `/_a1_1-117_14-plist01_2-1.html` | XHR calls: 0 | 2 pages | 20 rows
 
-**Action buttons**: Tìm kiếm, Xuất ra Excel, 1, 2, 3, ››
+**Action buttons**: Tìm kiếm, Xuất ra Excel, 1, 2, ››
 
 ### Cài đặt
 
@@ -310,9 +306,9 @@ URL: `/_a1_1-117_14-groupadm_2-1.html` | XHR calls: 0 | 7 rows
 **Action buttons**: Tìm kiếm, ››
 
 #### Gợi ý mẫu
-URL: `/_a1_1-117_14-tips_2-1.html` | XHR calls: 0 | 133 pages | 20 rows
+URL: `/_a1_1-117_14-tips_2-1.html` | XHR calls: 0 | 134 pages | 20 rows
 
-**Action buttons**: Tìm kiếm, 1, 2, 3, 4, 5, 6, 7, 8, 131, 132, 133, ››
+**Action buttons**: Tìm kiếm, 1, 2, 3, 4, 5, 6, 7, 8, 132, 133, 134, ››
 
 #### Đơn thuốc mẫu
 URL: `/_a1_1-117_14-presctmp_2-1.html` | XHR calls: 8 | 4 rows
@@ -325,8 +321,8 @@ URL: `/_a1_1-117_14-presctmp_2-1.html` | XHR calls: 8 | 4 rows
 | POST | `/fmgr.axd` | `action=info` | 200 | application/json; charset=utf- |
 | GET | `/Scripts/FM/jquery.form.js` | `` | 200 | application/javascript |
 | POST | `/fmgr.axd` | `action=init` | 200 | application/json; charset=utf- |
-| POST | `/fmgr.axd` | `action=dirfile&dir=%2F&sort=4&sortAsc=false&search=` | 200 | text/html; charset=utf-8 |
 | POST | `/fmgr.axd` | `action=info` | 200 | application/json; charset=utf- |
+| POST | `/fmgr.axd` | `action=dirfile&dir=%2F&sort=4&sortAsc=false&search=` | 200 | text/html; charset=utf-8 |
 
 **Action buttons**: Tìm kiếm, ››
 
@@ -389,9 +385,9 @@ Only showing actions that returned content (status 200, body > 10 chars).
 
 | Endpoint | Action | Content-Type | Preview |
 |----------|--------|--------------|---------|
-| `/ajaxh.axd` | `action=activity&t=1` | text/html; charset=utf-8 | <ul><li class="item"><div class="t"><div class="code">DT260323002</div><div class="name">NGUYỄN THỊ TUYẾT (#BN2402220... |
+| `/ajaxh.axd` | `action=activity&t=1` | text/html; charset=utf-8 | <ul><li class="item"><div class="t"><div class="code">DT990000001</div><div class="name">LÊ THỊ MẾN (#BN990000001)<div... |
 | `/ajaxh.axd` | `action=activity&t=2` | text/html; charset=utf-8 | <ul><li class="item"><div class="t"><div class="code">XN990000001</div><div class="name">Nguyễn Văn An (#BN990000002... |
-| `/ajaxh.axd` | `action=activity&t=3` | text/html; charset=utf-8 | <ul><li class="item"><div class="t"><div class="code">HD260323002</div><div class="name">NGUYỄN THỊ TUYẾT (#BN2402220... |
+| `/ajaxh.axd` | `action=activity&t=3` | text/html; charset=utf-8 | <ul><li class="item"><div class="t"><div class="code">HD990000001</div><div class="name">ĐINH VĂN THÌN (#BN990000003)</... |
 | `/fmgr.axd` | `action=init` | application/json; charset | {"cookieDir":"__tv_ck_fmgr_84","rootUploadUrl":"/images/upload","flvHasLicensed":false,"picture_ext":"*.jpg;*.jpeg;*.png... |
 | `/fmgr.axd` | `action=info` | application/json; charset | {"allowText":"500 MB","currentText":"1.03 MB","percentText":"0.21"}... |
 | `/fmgr.axd` | `action=dirfile&dir=%2F` | text/html; charset=utf-8 |  <tr class='item tr_0'> 										<td><input type='checkbox' name='row' value='1'/></td> 										<td class='file_ico... |
@@ -400,7 +396,7 @@ Only showing actions that returned content (status 200, body > 10 chars).
 
 **`/ajaxh.axd` — `action=activity&t=1`**:
 ```
-<ul><li class="item"><div class="t"><div class="code">DT260323002</div><div class="name">NGUYỄN THỊ TUYẾT (#BN240222001)<div>- Viêm tụ dịch mặt ngoài gối P / Thoái hoá khớp gối hai bên T > P</div></div></div><div class="f"><div class="date"> 13:45</div><div class="view"><div onclick="__view_(this)" data-t="presc" data-v="DT260323002" data-lbl="Đơn thuốc: DT260323002">Chi tiết</div></div><div class="status">Bs. Nguyễn Văn B</div></div></li><li class="item"><div class="t"><div class
+<ul><li class="item"><div class="t"><div class="code">DT990000001</div><div class="name">LÊ THỊ MẾN (#BN990000001)<div>- Nhiễm trùn vết mổ / KHX đùi phải 2 tháng</div></div></div><div class="f"><div class="date"> 09:11</div><div class="view"><div onclick="__view_(this)" data-t="presc" data-v="DT990000001" data-lbl="Đơn thuốc: DT990000001">Chi tiết</div></div><div class="status">Bs. Nguyễn Văn B</div></div></li><li class="item"><div class="t"><div class="code">DT260330001</div><div cl
 ```
 
 **`/ajaxh.axd` — `action=activity&t=2`**:
@@ -410,7 +406,7 @@ Only showing actions that returned content (status 200, body > 10 chars).
 
 **`/ajaxh.axd` — `action=activity&t=3`**:
 ```
-<ul><li class="item"><div class="t"><div class="code">HD260323002</div><div class="name">NGUYỄN THỊ TUYẾT (#BN240222001)</div></div><div class="f"><div class="date"> 13:58</div><div class="view"><div onclick="__view_(this)" data-t="bills" data-v="HD260323002" data-lbl="Hóa đơn: HD260323002">Chi tiết</div></div><div class="status">660,000</div></div></li><li class="item"><div class="t"><div class="code">HD260323001</div><div class="name">LÊ THỊ BIẾT (#BN250224001)</div></div><div class="f"><
+<ul><li class="item"><div class="t"><div class="code">HD990000001</div><div class="name">ĐINH VĂN THÌN (#BN990000003)</div></div><div class="f"><div class="date">28/3 12:39</div><div class="view"><div onclick="__view_(this)" data-t="bills" data-v="HD990000001" data-lbl="Hóa đơn: HD990000001">Chi tiết</div></div><div class="status">510,000</div></div></li><li class="item"><div class="t"><div class="code">HD260328003</div><div class="name">LƯƠNG THỊ VÂN (#BN250830001)</div></div><div class="f"><
 ```
 
 **`/fmgr.axd` — `action=init`**:

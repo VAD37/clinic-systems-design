@@ -4,6 +4,7 @@
 
 COMPOSE = docker compose -f docker-compose.dev.yml
 BACKEND = cd backend &&
+PRESC_CONCURRENCY ?= 16
 
 # ── First-time setup ───────────────────────────────────────────────────────────
 
@@ -104,16 +105,16 @@ test-prescription:
 
 # Migration test: 40 prescriptions scraped from list → DB (keeps rows for inspection)
 test-prescriptions-40:
-	$(BACKEND) npm run migrate -- --action=migrate-prescriptions --limit=40
+	$(BACKEND) npm run migrate -- --action=migrate-prescriptions --limit=40 --concurrency=$(PRESC_CONCURRENCY)
 
 # Full prescription migration to DB (all prescriptions)
 migrate-prescriptions:
-	$(BACKEND) npm run migrate:prescriptions
+	$(BACKEND) npm run migrate -- --action=migrate-prescriptions --concurrency=$(PRESC_CONCURRENCY)
 
 # Bounded prescription migration (safe test run)
-# Usage: make migrate-prescriptions-limit LIMIT=100
+# Usage: make migrate-prescriptions-limit LIMIT=100 [PRESC_CONCURRENCY=8]
 migrate-prescriptions-limit:
-	$(BACKEND) npm run migrate -- --action=migrate-prescriptions --limit=$(LIMIT)
+	$(BACKEND) npm run migrate -- --action=migrate-prescriptions --limit=$(LIMIT) --concurrency=$(PRESC_CONCURRENCY)
 
 # Migration test: 40 patients in 2 batches, no cache cleanup (keeps files for inspection)
 migrate-test-40:
@@ -152,8 +153,8 @@ jobs-help:
 	@echo "Migration jobs:"
 	@echo "  make migrate-patients"
 	@echo "  make migrate-patients-limit LIMIT=100"
-	@echo "  make migrate-prescriptions"
-	@echo "  make migrate-prescriptions-limit LIMIT=100"
+	@echo "  make migrate-prescriptions            (default PRESC_CONCURRENCY=$(PRESC_CONCURRENCY))"
+	@echo "  make migrate-prescriptions-limit LIMIT=100 [PRESC_CONCURRENCY=8]"
 	@echo "  make migrate-all"
 	@echo "  make migrate-test-40"
 

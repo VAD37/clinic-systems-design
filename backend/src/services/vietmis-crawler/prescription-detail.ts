@@ -18,6 +18,7 @@
  *   npm run crawler -- --action=scrape-presc-details  (auto-finds latest prescriptions export)
  */
 
+import { load } from "cheerio";
 import type { Page } from "playwright";
 import { getBrowserContext, closeBrowser } from "./browser";
 import { getLoggedInPage } from "./auth";
@@ -52,6 +53,125 @@ export interface PrescDetail {
   medicineHeaders: string[];         // column headers for the medicine table
 }
 
+function isLikelyLoginHtml(html: string): boolean {
+  const lowered = html.toLowerCase();
+  return (
+    lowered.includes("a_login_username") ||
+    lowered.includes("a_login_password") ||
+    lowered.includes("quên mật khẩu") ||
+    lowered.includes("forgot password") ||
+    lowered.includes("tên đăng nhập")
+  );
+}
+
+export async function fetchPrescDetailHtml(page: Page, code: string): Promise<string> {
+  const url = `${config.vietmis.baseUrl}/presc/${code}`;
+  const response = await page.request.get(url, { timeout: 30000 });
+  if (response.status() >= 400) {
+    throw new Error(`GET ${url} failed with status ${response.status()}`);
+  }
+
+  const html = await response.text();
+  if (isLikelyLoginHtml(html)) {
+    throw new Error(`GET ${url} returned login page instead of prescription detail`);
+  }
+
+  return html;
+}
+
+export function parsePrescDetailHtml(html: string): PrescDetail {
+  const $ = load(html);
+  const result: PrescDetail = {
+    header: {},
+    medicineRows: [],
+    medicineHeaders: [],
+  };
+
+  const tables = $("table").toArray();
+  let infoTable: ReturnType<typeof $> | null = null;
+
+  for (const table of tables) {
+    const firstRowCells = $(table).find("tr").first().find("td, th");
+    const colCount = firstRowCells.length;
+    const secondCell = firstRowCells.eq(1).text().trim();
+
+    if ((colCount === 3 || colCount === 6) && secondCell === ":") {
+      infoTable = $(table);
+      break;
+    }
+  }
+
+  if (infoTable) {
+    for (const row of infoTable.find("tr").toArray()) {
+      const cells = $(row).find("td");
+      const len = cells.length;
+
+      if (len === 3) {
+        const key = cells.eq(0).text().replace(/:/g, "").trim();
+        const value = cells.eq(2).text().trim();
+        if (key) result.header[key] = value;
+      }
+
+      if (len === 6) {
+        const key1 = cells.eq(0).text().replace(/:/g, "").trim();
+        const value1 = cells.eq(2).text().trim();
+        const key2 = cells.eq(3).text().replace(/:/g, "").trim();
+        const value2 = cells.eq(5).text().trim();
+        if (key1) result.header[key1] = value1;
+        if (key2) result.header[key2] = value2;
+      }
+    }
+  }
+
+  const footer = $(".ioc66_foot");
+  const createdDate = footer.find(".r .d").first().text().trim().replace(/^Ngày\s+/i, "");
+  const doctor = footer.find(".r .b").first().text().trim();
+  if (createdDate) result.header["Ngày tạo"] = createdDate;
+  if (doctor) result.header["Bác sĩ"] = doctor;
+
+  result.medicineHeaders = ["STT", "Tên thuốc", "SL", "ĐVT", "Cách dùng"];
+
+  let drugTable = $("table.print_drugtable").first();
+  if (drugTable.length === 0) {
+    for (const table of tables) {
+      if (infoTable && table === infoTable.get(0)) continue;
+      const rows = $(table).find("tr");
+      if (rows.length > 0) {
+        drugTable = $(table);
+        break;
+      }
+    }
+  }
+
+  if (drugTable.length > 0) {
+    for (const row of drugTable.find("tr").toArray()) {
+      const cells = $(row).find("td");
+      if (cells.length < 2) continue;
+
+      const idx = cells.eq(0).text().replace(/\.$/, "").trim();
+      const medCell = cells.eq(1);
+      const strongs = medCell.find("strong");
+      const medName = strongs.eq(0).text().trim();
+      const qty = strongs.eq(1).text().trim();
+
+      let unit = "";
+      if (strongs.length > 1) {
+        const qtyContainerText = strongs.eq(1).parent().text().trim();
+        unit = qtyContainerText.replace(qty, "").trim();
+      }
+
+      const divs = medCell.find("div");
+      const instructions = divs.length >= 3
+        ? divs.last().text().trim()
+        : medCell.text().replace(medName, "").replace(qty, "").replace(unit, "").trim();
+
+      result.medicineRows.push([idx, medName, qty, unit, instructions]);
+    }
+  }
+
+  return result;
+}
+
 /**
  * Scrape a single /presc/{code} detail page.
  *
@@ -64,108 +184,8 @@ export interface PrescDetail {
  * all table data.
  */
 export async function scrapePrescDetail(page: Page, code: string): Promise<PrescDetail> {
-  const url = `${config.vietmis.baseUrl}/presc/${code}`;
-  await page.goto(url, { waitUntil: "networkidle" });
-
-  return page.evaluate(new Function("prescCode", `
-    var result = { header: {}, medicineRows: [], medicineHeaders: [] };
-
-    // ── 1. Extract header info using 3-column pattern (same as patient page) ──
-    // Row structure: <td>Label</td><td>:</td><td>Value</td>
-    // OR 6-column rows: label | : | val | label | : | val (two pairs per row)
-    var allTables = document.querySelectorAll("table");
-    var infoTable = null;
-    var medTable = null;
-
-    for (var t = 0; t < allTables.length; t++) {
-      var trs = allTables[t].querySelectorAll("tr");
-      if (trs.length === 0) continue;
-
-      // Detect info table: rows with 3 or 6 columns where col[1] or col[4] is ":"
-      var firstRow = trs[0].querySelectorAll("td, th");
-      var colCount = firstRow.length;
-      if ((colCount === 3 || colCount === 6) && (firstRow[1] && (firstRow[1].textContent || "").trim() === ":")) {
-        infoTable = allTables[t];
-        continue;
-      }
-
-      // Detect medicine table: has a header row containing "thuốc" or "Mã" or "SL"
-      // "Lý do khám" rows are in the info table, not medicine table — excluded here.
-      var headerText = trs[0].textContent || "";
-      if (/thuốc|Mã|SL|ĐVT|Cách dùng/i.test(headerText)) {
-        medTable = allTables[t];
-      }
-    }
-
-    // Extract key-value pairs from info table
-    if (infoTable) {
-      var trs = infoTable.querySelectorAll("tr");
-      for (var i = 0; i < trs.length; i++) {
-        var tds = trs[i].querySelectorAll("td");
-        var len = tds.length;
-        // 3-column: label | : | value
-        if (len === 3) {
-          var key = (tds[0].textContent || "").replace(/:/g, "").trim();
-          var val = (tds[2].textContent || "").trim();
-          if (key) result.header[key] = val;
-        }
-        // 6-column: label | : | value | label | : | value
-        if (len === 6) {
-          var k1 = (tds[0].textContent || "").replace(/:/g, "").trim();
-          var v1 = (tds[2].textContent || "").trim();
-          var k2 = (tds[3].textContent || "").replace(/:/g, "").trim();
-          var v2 = (tds[5].textContent || "").trim();
-          if (k1) result.header[k1] = v1;
-          if (k2) result.header[k2] = v2;
-        }
-      }
-    }
-
-    // ── 2. Extract medicine table ─────────────────────────────────────────────
-    // Medicine table has class "print_drugtable". Row format:
-    //   <td>1.</td>
-    //   <td><div><strong>Name</strong></div><div><strong>Qty</strong> Unit</div><div>Instructions</div></td>
-    result.medicineHeaders = ["STT", "Tên thuốc", "SL", "ĐVT", "Cách dùng"];
-
-    var drugTable = document.querySelector("table.print_drugtable");
-    if (!drugTable) {
-      // Fallback: first non-info table
-      for (var t = 0; t < allTables.length; t++) {
-        if (allTables[t] !== infoTable) { drugTable = allTables[t]; break; }
-      }
-    }
-
-    if (drugTable) {
-      var medTrs = drugTable.querySelectorAll("tr");
-      for (var ri = 0; ri < medTrs.length; ri++) {
-        var tds = medTrs[ri].querySelectorAll("td");
-        if (tds.length < 2) continue;
-        var idx = (tds[0].textContent || "").replace(/\.$/, "").trim();
-        var medCell = tds[1];
-        // Name: text of first <strong> in the cell
-        var strongs = medCell.querySelectorAll("strong");
-        var medName = strongs.length > 0 ? (strongs[0].textContent || "").trim() : "";
-        // Qty: text of second <strong>
-        var qty = strongs.length > 1 ? (strongs[1].textContent || "").trim() : "";
-        // Unit: text node immediately after second strong (within same div)
-        var unit = "";
-        if (strongs.length > 1 && strongs[1].parentNode) {
-          var unitText = "";
-          var nodes = strongs[1].parentNode.childNodes;
-          for (var ni = 0; ni < nodes.length; ni++) {
-            if (nodes[ni].nodeType === 3) unitText += nodes[ni].textContent || "";
-          }
-          unit = unitText.trim();
-        }
-        // Instructions: text of divs after the first two (third div)
-        var divs = medCell.querySelectorAll("div");
-        var instructions = divs.length >= 3 ? (divs[divs.length - 1].textContent || "").trim() : "";
-        result.medicineRows.push([idx, medName, qty, unit, instructions]);
-      }
-    }
-
-    return result;
-  `) as (code: string) => PrescDetail, code);
+  const html = await fetchPrescDetailHtml(page, code);
+  return parsePrescDetailHtml(html);
 }
 
 /**
