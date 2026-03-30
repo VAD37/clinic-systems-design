@@ -2,8 +2,8 @@
  * minio-client.ts — MinIO S3-compatible upload service for crawler assets.
  *
  * Object key conventions:
- *   Patient images: patients/{patientCode}/profile.jpg
- *   Patient files:  patients/{patientCode}/files/{index:02d}-{safeTitle}.{ext}
+ *   Patient images: patients/{patientCode}/{uuid}.jpg
+ *   Patient files:  patients/{patientCode}/files/{uuid}-{safeTitle}.{ext}
  *   Test objects:   _test/{name}
  *
  * All functions return the public URL on success and throw on unrecoverable errors.

@@ -15,6 +15,7 @@
 
 import fs from "fs/promises";
 import path from "path";
+import { randomUUID } from "crypto";
 import sharp from "sharp";
 import type { Page, BrowserContext } from "playwright";
 import { logger } from "../../shared/logger";
@@ -151,7 +152,7 @@ export async function syncOnePatient(
       const needsUpload = !stored?.image_minio_key || stored.image_url_vietmis !== profile.imageUrl;
       if (needsUpload) {
         await ensureBucket();
-        const key      = `patients/${code}/profile.jpg`;
+        const key      = `patients/${code}/${randomUUID()}.jpg`;
         const cacheDir = config.cache.dir;
         const filename = await downloadImage(context, profile.imageUrl, code, cacheDir);
         if (filename) {
@@ -203,7 +204,7 @@ export async function syncOnePatient(
 
     const ext   = file.fileType ?? "bin";
     const safe  = safeObjectKeyPart(file.title ?? `file_${i}`);
-    const key   = `patients/${code}/files/${String(i + 1).padStart(2, "0")}-${safe}.${ext}`;
+    const key   = `patients/${code}/files/${randomUUID()}-${safe}.${ext}`;
 
     try {
       const cacheDir = config.cache.dir;

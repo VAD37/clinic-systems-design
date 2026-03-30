@@ -28,6 +28,7 @@ import { query } from "../../../db/client";
 import { logger } from "../../../shared/logger";
 import fs from "fs/promises";
 import path from "path";
+import { randomUUID } from "crypto";
 import type { VietmisPatientInsert, VietmisPatientFileInsert, CrawlerPatientProfile } from "../../../shared/schema";
 
 // ── Safety guard ──────────────────────────────────────────────────────────────
@@ -144,7 +145,7 @@ async function migrateOne(
       const local = await downloadImage(context, anyP.imageUrl, code, CACHE_DIR);
       if (local) {
         const lp  = path.join(CACHE_DIR, "images", local);
-        const key = `patients/${code}/profile.jpg`;
+        const key = `patients/${code}/${randomUUID()}.jpg`;
         try { imageUrl = await uploadFile(lp, key, "image/jpeg"); imageMiniKey = key; r.imageUploaded = true; }
         catch (e) { logger.warn(SVC, `Image upload ${code}: ${e}`); }
       }
@@ -189,7 +190,7 @@ async function migrateOne(
         if (local) {
           const lp  = path.join(CACHE_DIR, "files", code, local);
           const ext = f.fileType || "bin";
-          const key = `patients/${code}/files/${String(i+1).padStart(2,"0")}-${safeObjectKeyPart(f.title||`f${i+1}`)}.${ext}`;
+          const key = `patients/${code}/files/${randomUUID()}-${safeObjectKeyPart(f.title||`f${i+1}`)}.${ext}`;
           const url = await uploadFile(lp, key, contentTypeForExt(ext));
           await upsertFile({ ...base, minio_key: key, file_url: url, upload_status: "uploaded" });
           r.filesUploaded++;
