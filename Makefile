@@ -123,6 +123,10 @@ prod-blueprint:
 prod-noco-bootstrap:
 	$(COMPOSE_PROD) run --rm --no-deps -e DB_HOST=db -e NOCODB_URL=http://nocodb:8080 backend-zalo node dist/db/noco-bootstrap.js
 
+# Run the backup script immediately (don't wait for 23:00 cron)
+prod-backup-now:
+	docker exec clinic_backup /backup.sh
+
 # Hard reset: destroy all volumes (DESTRUCTIVE — deletes all data)
 prod-clean:
 	$(COMPOSE_PROD) down -v --remove-orphans
@@ -304,7 +308,7 @@ report-db:
 clean:
 	$(COMPOSE) down -v --remove-orphans
 
-.PHONY: prod-setup prod-migrate prod-up prod-down prod-logs prod-db-init prod-db-create prod-deploy prod-restart-auth prod-blueprint prod-noco-bootstrap prod-clean \
+.PHONY: prod-setup prod-migrate prod-up prod-down prod-logs prod-db-init prod-db-create prod-deploy prod-restart-auth prod-blueprint prod-noco-bootstrap prod-backup-now prod-clean \
         setup dev down logs db-init noco-bootstrap noco-sync scout crawl-debug crawl-activities xhr-map \
         crawl-patients-300 crawl-prescriptions-500 crawl-battle-test \
 	crawl-snapshot-patients crawl-snapshot-prescriptions crawl-test-pagination crawl-test-paginate-40 \
