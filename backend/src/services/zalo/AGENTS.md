@@ -1,7 +1,7 @@
 # Zalo Service — Agent Instructions
 
 Handles incoming Zalo Official Account (OA) webhook events.
-Mounted on the main Express server in [src/index.ts](../../../index.ts).
+Mounted on the Express server in [src/index-zalo.ts](../../../index-zalo.ts) (prod: `backend-zalo` container).
 
 **Up:** [AGENTS.md](../../../../AGENTS.md)
 **Siblings:** [vietmis-crawler/AGENTS.md](../vietmis-crawler/AGENTS.md) · [scheduler/AGENTS.md](../scheduler/AGENTS.md)

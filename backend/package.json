@@ -6,6 +6,8 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
+    "start:scheduler": "node dist/index-scheduler.js",
+    "start:zalo": "node dist/index-zalo.js",
     "crawler": "tsx --env-file=../.env src/services/vietmis-crawler/index.ts",
     "crawl:debug": "tsx --env-file=../.env src/services/vietmis-crawler/index.ts --action=debug",
     "scheduler:once": "tsx --env-file=../.env src/services/scheduler/run-once.ts",

@@ -27,6 +27,7 @@ Read in this order:
 
 - `Makefile`
 - `docker-compose.dev.yml`
+- `docker-compose.prod.yml`
 - `backend/package.json`
 
 If command behavior changes, update source first, then sync `README.md`, then sync `AGENTS.md`.

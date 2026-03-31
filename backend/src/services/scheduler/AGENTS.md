@@ -1,6 +1,6 @@
 # services/scheduler — Cron Trigger Orchestration
 
-Scheduled background jobs. `startCronScheduler()` is called once at server boot from [src/index.ts](../../../index.ts).
+Scheduled background jobs. `startCronScheduler()` is called once at server boot from [src/index-scheduler.ts](../../../index-scheduler.ts).
 
 **Role:** Timer orchestration only. No business logic — delegates to `services/workflows/` for all patient pipeline work.
 
@@ -46,12 +46,20 @@ handles logging and prevents unhandled rejections from crashing the server proce
 
 ## Status
 
-**Scaffold only.** No production jobs registered.
+**Active.** 5 jobs registered. Toggle any without restart via `clinic_config` table.
 
-| Planned job | Calls | Phase |
-|---|---|---|
-| Daily patient refresh | [crawler/refresh-patients.ts](../crawler/refresh-patients.ts) | 2 |
-| Daily reminder sends via Zalo OA | Zalo API client (not built) | 3 |
+| Job key | Cadence | Status | Delegates to |
+|---|---|---|---|
+| `cron-sync-patients` | Daily 02:00 VN | Active | `crawler/` |
+| `cron-poll-new-patients` | Every 5 min | Active | `crawler/` |
+| `cron-reminder-check` | Daily 15:00 VN | Stub | `workflows/` |
+| `cron-post-exam-check` | Daily 16:00 VN | Stub | `workflows/` |
+| `cron-admin-digest` | Daily 14:00 VN | Stub | `workflows/` |
+
+Toggle without restart:
+```sql
+UPDATE clinic_config SET value='false' WHERE key='cron_sync_patients_enabled';
+```
 
 ---
 

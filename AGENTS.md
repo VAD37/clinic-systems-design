@@ -21,8 +21,9 @@ backend services, and future reminders/automation.
 Phase 2 (active): backend foundations + crawler development.
 
 - Stage 1 docs are archived under `docs/archive/`
-- Current runnable local stack: Postgres + NocoDB via `docker-compose.dev.yml`
-- Backend server and crawler run from local Node scripts in `backend/`
+- Dev stack: Postgres + NocoDB via `docker-compose.dev.yml`
+- Production stack: full services (Traefik, Authentik, MinIO, cloudflared) via `docker-compose.prod.yml`
+- Backend runs as two separate containers in prod: `backend-zalo` (webhook) and `backend-scheduler` (cron + crawler)
 
 ## Repository Map
 
@@ -32,11 +33,16 @@ Phase 2 (active): backend foundations + crawler development.
 | [README.md](README.md) | Human onboarding, command matrix |
 | [Makefile](Makefile) | All `make` shortcuts — source of truth for commands |
 | [docker-compose.dev.yml](docker-compose.dev.yml) | Dev stack: Postgres + NocoDB |
-| [.env.example](.env.example) | All env var definitions with descriptions |
+| [docker-compose.prod.yml](docker-compose.prod.yml) | Production stack: full services |
+| [.env.example](.env.example) | Dev env var definitions |
+| [.env.example.prod](.env.example.prod) | Production env var definitions |
+| [infra/db/init-prod-dbs.sql](infra/db/init-prod-dbs.sql) | Creates `noco` + `authentik` DBs on first Postgres boot |
+| [infra/authentik/blueprints/clinic.yaml](infra/authentik/blueprints/clinic.yaml) | Authentik OIDC setup — groups, Google login, OAuth2 provider |
 | [.github/copilot-instructions.md](.github/copilot-instructions.md) | Workspace-level AI instructions |
 | [.github/skills/ts-backend-dev/SKILL.md](.github/skills/ts-backend-dev/SKILL.md) | TypeScript coding skill for this repo |
 | [backend/package.json](backend/package.json) | npm scripts — source of truth for backend commands |
-| [backend/src/index.ts](backend/src/index.ts) | Express server entrypoint + scheduler startup |
+| [backend/src/index-zalo.ts](backend/src/index-zalo.ts) | Zalo webhook server entrypoint (prod: `backend-zalo` container) |
+| [backend/src/index-scheduler.ts](backend/src/index-scheduler.ts) | Scheduler + crawler entrypoint (prod: `backend-scheduler` container) |
 | [backend/src/db/](backend/src/db/) | DB client, schema SQL, init script |
 | [backend/src/shared/](backend/src/shared/) | Config, logger, runner, schema types, shared libraries |
 | [backend/src/shared/schema.ts](backend/src/shared/schema.ts) | **Single source of truth** for all types |
@@ -197,7 +203,8 @@ Read these files first before updating docs:
 
 1. [Makefile](Makefile)
 2. [docker-compose.dev.yml](docker-compose.dev.yml)
-3. [backend/package.json](backend/package.json)
+3. [docker-compose.prod.yml](docker-compose.prod.yml)
+4. [backend/package.json](backend/package.json)
 
 Sync order when commands change:
 

@@ -31,6 +31,24 @@ COPY --from=builder /app/dist ./dist
 EXPOSE 3000
 CMD ["node", "dist/index.js"]
 
+# ─── production-scheduler (cron jobs only, no Playwright) ────────────────────
+FROM node:22-alpine AS production-scheduler
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY --from=builder /app/dist ./dist
+EXPOSE 3001
+CMD ["node", "dist/index-scheduler.js"]
+
+# ─── production-zalo (webhook server only) ────────────────────────────────────
+FROM node:22-alpine AS production-zalo
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY --from=builder /app/dist ./dist
+EXPOSE 3000
+CMD ["node", "dist/index-zalo.js"]
+
 # ─── production-crawler (includes Chromium) ──────────────────────────────────
 FROM node:22-alpine AS production-crawler
 RUN apk add --no-cache chromium nss freetype harfbuzz ca-certificates ttf-freefont

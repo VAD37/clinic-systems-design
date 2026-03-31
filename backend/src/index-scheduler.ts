@@ -1,0 +1,20 @@
+import express from "express";
+import { startCronScheduler } from "./services/scheduler/scheduler";
+
+const app = express();
+const port = Number(process.env.PORT) || 3001;
+
+app.use(express.json());
+
+app.get("/health", (_req, res) => {
+  res.json({ status: "ok", mode: "scheduler" });
+});
+
+app.listen(port, () => {
+  console.log(`Scheduler service running on port ${port}`);
+});
+
+startCronScheduler().catch((err) => {
+  console.error("[cron] Failed to start scheduler:", err);
+  process.exit(1);
+});

@@ -2,60 +2,269 @@
 
 Backend system for Phong Kham Co Xuong Khop (Musculoskeletal and Spine Clinic, Q5 HCMC).
 
-Current stage focuses on crawler + backend foundations.
+---
+
+## Production Services
+
+| Service | Subdomain | Purpose |
+|---|---|---|
+| NocoDB | `pk.DOMAIN` | Admin data grid — patient/prescription management |
+| MinIO console | `pks3.DOMAIN` | S3 object storage UI — prescription images |
+| MinIO S3 API | `pkobj.DOMAIN` | S3 API endpoint — backend uploads here |
+| Authentik | `pkoauth.DOMAIN` | OIDC provider — login page, user/group management |
+| OIDC callback | `pklogin.DOMAIN` | traefik-forward-auth callback — do not open directly |
+| Zalo webhook | `pkz7r.DOMAIN` | Public endpoint — Zalo OA server POSTs inbound messages here |
+| Traefik dashboard | SSH tunnel only | Reverse proxy admin — `ssh -L 8080:localhost:8080 user@host` |
+
+All services except the Zalo webhook are protected by Authentik OIDC (Google login or username/password).
+Users must be in the `admins` or `staff` group in Authentik to access them.
+
+---
+
+## Production Stack
+
+```
+Internet → Cloudflare edge (HTTPS)
+         → Cloudflare Tunnel (cloudflared, dials out — no inbound ports needed)
+         → Traefik :80 (routes by Host header)
+         → service container
+```
+
+TLS terminates at Cloudflare. All internal traffic is plain HTTP.
+
+### Containers
+
+| Container | Image | Role |
+|---|---|---|
+| `clinic_db_prod` | postgres:16 | Primary database (clinic, noco, authentik schemas) |
+| `clinic_redis` | redis:7 | Session/cache store for Authentik |
+| `clinic_authentik_server` | goauthentik/server | OIDC provider web server |
+| `clinic_authentik_worker` | goauthentik/server | Background jobs — blueprint apply, emails |
+| `clinic_forward_auth` | thomseddon/traefik-forward-auth | OIDC auth middleware for Traefik |
+| `clinic_nocodb_prod` | nocodb/nocodb | Data grid UI |
+| `clinic_minio_prod` | minio/minio | Object storage (prescription images) |
+| `clinic_traefik` | traefik:v3 | Reverse proxy — routes by Host header, reads Docker labels |
+| `clinic_cloudflared` | cloudflare/cloudflared | Tunnel agent — dials out to Cloudflare edge |
+| `clinic_backend_zalo` | (local build) | Zalo inbound webhook server |
+| `clinic_backend_scheduler` | (local build) | Cron jobs + crawler |
+
+---
 
 ## Prerequisites
 
-| Tool | Version | Purpose |
+| Tool | Notes |
+|---|---|
+| Linux (amd64 or arm64) | Native Linux required — Docker socket mounting does not work on Docker Desktop for Windows |
+| Docker + Docker Compose v2 | `curl -fsSL https://get.docker.com \| sh` then `sudo usermod -aG docker $USER` |
+| Git | To pull the repo |
+| Cloudflare account | Free tier is enough — you need a domain managed by Cloudflare |
+
+---
+
+## Cloudflare Tunnel Setup
+
+Do this once before first deploy.
+
+1. Go to **Cloudflare Zero Trust → Networks → Tunnels → Create a tunnel**
+2. Choose **Cloudflared** connector, name it anything (e.g. `clinic`)
+3. Copy the tunnel token from the install command shown — paste it into `.env.production` as `CF_TUNNEL_TOKEN`
+4. In the tunnel's **Public Hostnames** tab, add one entry per service:
+
+| Subdomain | Domain | Service URL |
 |---|---|---|
-| Docker Desktop | latest | Runs Postgres + NocoDB |
-| Node.js | 22+ | Runs backend scripts locally |
-| npm | 10+ | Package manager |
+| `pk` | `yourdomain.com` | `http://traefik:80` |
+| `pks3` | `yourdomain.com` | `http://traefik:80` |
+| `pkobj` | `yourdomain.com` | `http://traefik:80` |
+| `pkoauth` | `yourdomain.com` | `http://traefik:80` |
+| `pklogin` | `yourdomain.com` | `http://traefik:80` |
+| `pkz7r` | `yourdomain.com` | `http://traefik:80` |
 
-## First-Time Setup
+All entries point to `http://traefik:80`. Traefik reads the Host header and routes to the correct container.
 
-1. Create env file.
+> Cloudflare Tunnel does not support 3-level subdomains (e.g. `pk.s3.domain.com`) — use flat names like `pks3`.
+
+---
+
+## First-Time Production Deploy
+
+### 1. Clone and configure
 
 ```bash
-cp .env.example .env
+git clone <repo> && cd clinic-backend
+cp .env.example.prod .env.production
 ```
 
-2. Fill required variables in `.env`.
-
-- `DB_PASSWORD`
-- `ADMIN_USER`
-- `ADMIN_PASSWORD`
-- `NC_AUTH_JWT_SECRET`
-- `VIETMIS_USER` and `VIETMIS_PASS` (required for crawler actions)
-
-3. Run setup.
+Edit `.env.production` and fill in every value. Values that must be pre-generated:
 
 ```bash
-make setup
+# AUTHENTIK_SECRET_KEY
+openssl rand -hex 32
+
+# OIDC_CLIENT_ID (any UUID — must match what the blueprint will create)
+python3 -c "import uuid; print(uuid.uuid4())"
+
+# OIDC_CLIENT_SECRET
+openssl rand -hex 32
+
+# FORWARD_AUTH_SECRET
+openssl rand -hex 32
+
+# NC_AUTH_JWT_SECRET
+openssl rand -hex 32
+
+# TRAEFIK_DASHBOARD_AUTH (replace $ with $$ in the output)
+htpasswd -nb admin yourpassword
+# example output: admin:$apr1$xyz$abc → store as admin:$$apr1$$xyz$$abc
 ```
 
-`make setup` installs backend deps, starts local containers, and runs `db:init`.
-
-4. Register clinic DB in NocoDB (one-time, manual UI).
-
-- Open http://localhost:8010
-- Login with NocoDB admin credentials from `.env`
-- Create Base -> Connect to existing database -> Postgres
-- Use clinic database credentials from `.env`
-
-## Daily Workflow
+### 2. Start the stack
 
 ```bash
-make dev      # start db + nocodb
+make prod-setup
+```
+
+What `prod-setup` does:
+1. `npm install` — installs backend Node dependencies
+2. `docker compose up -d db` — starts Postgres only
+3. `npm run db:init` — creates the `clinic` schema tables (patients, prescriptions, workflows, etc.)
+4. `docker compose up -d` — starts all containers (Authentik, NocoDB, MinIO, Traefik, cloudflared, backends)
+
+### 3. Apply the Authentik OIDC blueprint
+
+Wait ~30 seconds for the Authentik worker to finish its migrations, then:
+
+```bash
+make prod-blueprint
+```
+
+What `prod-blueprint` does:
+1. `ak apply_blueprint /blueprints/custom/clinic.yaml` — creates inside Authentik:
+   - Groups: `admins`, `staff`
+   - Google Social Login source (new Google logins auto-join `staff`)
+   - OAuth2/OpenID provider with `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` from env
+   - Application `clinic` with group-access policy (must be in `admins` or `staff`)
+2. Restarts `traefik-forward-auth` so it picks up the new OIDC discovery endpoint
+
+> Safe to re-run at any time — all blueprint entries are idempotent (`state: present`).
+
+### 4. Bootstrap NocoDB
+
+```bash
+make prod-noco-bootstrap
+```
+
+Registers the `clinic` Postgres database as a data source inside NocoDB and creates the base. Runs inside a one-off container on the production network so it reaches `db` and `nocodb` by Docker service name.
+
+### 5. Add yourself to the admins group
+
+1. Open `https://pkoauth.DOMAIN` and log in with `AUTHENTIK_BOOTSTRAP_EMAIL` / `AUTHENTIK_BOOTSTRAP_PASSWORD`
+2. Go to **Admin UI → Directory → Groups → admins → Add member** → add your user
+
+After this, you can log in to NocoDB and MinIO via Google or password.
+
+### 6. Run the initial patient migration (optional)
+
+```bash
+make prod-migrate
+```
+
+Runs the full Playwright crawler in a temporary container — scrapes all patients and prescriptions from vietmis.vn and writes them to Postgres + MinIO. Takes a long time. Requires `VIETMIS_USER` and `VIETMIS_PASS`.
+
+---
+
+## Daily Production Operations
+
+```bash
+make prod-up               # start stack
+make prod-down             # stop stack (keeps volumes)
+make prod-logs             # tail all logs
+make prod-logs SVC=traefik # tail one service
+make prod-deploy           # rebuild + restart backend containers after code change
+make prod-restart-auth     # restart Authentik + forward-auth (after OIDC secret rotation)
+make prod-blueprint        # re-apply Authentik blueprint (fix broken OIDC app)
+make prod-clean            # DESTRUCTIVE: removes all containers and volumes
+```
+
+### Traefik dashboard
+
+Not publicly exposed. Access via SSH port-forward:
+
+```bash
+ssh -L 8080:localhost:8080 user@your-server
+# then open http://localhost:8080/dashboard/
+```
+
+### Manually create missing databases
+
+If Postgres was not fully fresh on first boot and `noco`/`authentik` databases are missing:
+
+```bash
+make prod-db-create
+```
+
+---
+
+## Local Dev Setup
+
+Uses a lightweight stack (Postgres + NocoDB only). No Authentik, Traefik, or MinIO.
+
+### Prerequisites
+
+| Tool | Version |
+|---|---|
+| Docker Desktop | latest |
+| Node.js | 22+ |
+| npm | 10+ |
+
+### First-time setup
+
+```bash
+cp .env.example .env       # fill in DB_PASSWORD, ADMIN_USER, ADMIN_PASSWORD, NC_AUTH_JWT_SECRET
+make setup                 # installs deps, starts containers, inits DB schema, bootstraps NocoDB
+```
+
+`make setup` runs: `npm install` → `docker compose up -d` → `db:init` → `db:init:test` → `noco:bootstrap`
+
+Verify at http://localhost:8010 — bases `Main` and `Test` should exist.
+
+### Daily dev workflow
+
+```bash
+make dev      # start Postgres + NocoDB
 make logs     # tail compose logs
-make down     # stop services
+make down     # stop
 ```
 
-Backend service and crawler run locally from `backend/` scripts, not from compose in current phase.
+Backend service and crawler run locally from `backend/` scripts:
+
+```bash
+cd backend
+npm run dev              # watch mode — Express server + scheduler
+npm run crawler -- --action=<action>
+```
+
+---
 
 ## Command Matrix
 
-### Make targets
+### Production make targets
+
+```bash
+make prod-setup
+make prod-blueprint
+make prod-migrate
+make prod-up
+make prod-down
+make prod-logs [SVC=<name>]
+make prod-db-init
+make prod-db-create
+make prod-deploy
+make prod-restart-auth
+make prod-noco-bootstrap
+make prod-clean
+```
+
+### Dev make targets
 
 ```bash
 make setup
@@ -66,11 +275,8 @@ make db-init
 make noco-bootstrap
 make scout
 make crawl-debug
-make crawl-activities
-make xhr-map
 make crawl-patients-300
 make crawl-prescriptions-500
-make crawl-battle-test
 make clean
 ```
 
@@ -82,92 +288,66 @@ npm run dev
 npm run build
 npm run start
 npm run db:init
+npm run db:init:test
 npm run noco:bootstrap
 npm run crawler -- --action=<action>
 ```
 
-### Current crawler actions
+### Crawler actions
 
 ```bash
-cd backend
-npm run crawler -- --action=debug
-npm run crawler -- --action=snapshot-activities
 npm run crawler -- --action=scout
-npm run crawler -- --action=probe
-npm run crawler -- --action=xhr-map
-npm run crawler -- --action=scrape-presc-details --codes=DT260323001
-npm run crawler -- --action=scrape-presc-details --discover=html --limit=500
-npm run crawler -- --action=debug-presc-details --codes=DT260323001
-npm run crawler -- --action=scrape-prescriptions --limit=500 --output=prescriptions-500
-npm run crawler -- --action=scrape-patient-details --codes=BN990000005
+npm run crawler -- --action=debug
 npm run crawler -- --action=scrape-patient-details --limit=300
-npm run crawler -- --action=debug-patient-details --codes=BN990000005
-npm run crawler -- --action=debug-inspect
-npm run crawler -- --action=migrate-patients [--limit=N] [--batch-size=N] [--cleanup]
-npm run crawler -- --action=refresh-patients [--days=N] [--dry-run]
-npm run crawl:patients:300
-npm run crawl:prescriptions:500
-npm run crawl:battle-test
-npm run migrate:patients
-npm run refresh:patients
+npm run crawler -- --action=scrape-presc-details --discover=html --limit=500
+npm run crawler -- --action=migrate-patients [--limit=N]
+npm run crawler -- --action=migrate-prescriptions [--limit=N] [--concurrency=N]
+npm run crawler -- --action=refresh-patients [--days=N]
 ```
 
 ### Integration tests
 
 ```bash
 cd backend
-npm run test:infra                          # DB + MinIO reachable
-npm run test:crawler:pagination             # pagination counts
-npm run test:crawler:paginate-40            # collect 40 patient codes
-npm run migrate:test:40                     # migrate 40 patients end-to-end
+npm run test:infra                   # DB + MinIO reachable
+npm run test:crawler:pagination      # pagination counts
+npm run test:crawler:paginate-40     # collect 40 patient codes
+npm run migrate:test:40              # migrate 40 patients end-to-end
 ```
 
-Battle-test output files:
-- `backend/exports/patients-300.xlsx`
-- `backend/exports/prescriptions-500.xlsx`
-- `backend/exports/prescription-items-500.xlsx`
+---
 
 ## Project Structure
 
 | Path | Purpose |
 |---|---|
 | [AGENTS.md](AGENTS.md) | AI operating contract |
-| [Makefile](Makefile) | All `make` shortcuts |
+| [Makefile](Makefile) | All `make` shortcuts — source of truth for commands |
 | [docker-compose.dev.yml](docker-compose.dev.yml) | Dev stack: Postgres + NocoDB |
-| [.env.example](.env.example) | All env var definitions |
-| [backend/package.json](backend/package.json) | npm scripts |
-| [backend/src/index.ts](backend/src/index.ts) | Express entrypoint + cron startup |
-| [backend/src/db/](backend/src/db/) | DB client, schema SQL, init script |
+| [docker-compose.prod.yml](docker-compose.prod.yml) | Production stack: full services |
+| [.env.example](.env.example) | Dev env var definitions |
+| [.env.example.prod](.env.example.prod) | Production env var definitions |
+| [infra/db/init-prod-dbs.sql](infra/db/init-prod-dbs.sql) | Creates `noco` + `authentik` databases on first Postgres boot |
+| [infra/authentik/blueprints/clinic.yaml](infra/authentik/blueprints/clinic.yaml) | Authentik OIDC setup — groups, Google login, OAuth2 provider |
+| [backend/src/index-zalo.ts](backend/src/index-zalo.ts) | Zalo webhook server entrypoint |
+| [backend/src/index-scheduler.ts](backend/src/index-scheduler.ts) | Scheduler + crawler entrypoint |
 | [backend/src/shared/schema.ts](backend/src/shared/schema.ts) | Single source of truth for all types |
 | [backend/src/shared/config.ts](backend/src/shared/config.ts) | Centralized env access |
-| [backend/src/shared/logger.ts](backend/src/shared/logger.ts) | Logging |
-| [backend/src/shared/runner.ts](backend/src/shared/runner.ts) | Async job wrapper |
-| [backend/src/services/crawler/](backend/src/services/crawler/) | Playwright crawler — [AGENTS.md](backend/src/services/crawler/AGENTS.md) |
-| [backend/src/services/zalo/](backend/src/services/zalo/) | Zalo webhook — [AGENTS.md](backend/src/services/zalo/AGENTS.md) |
-| [backend/src/services/cron/](backend/src/services/cron/) | Cron scheduler — [AGENTS.md](backend/src/services/cron/AGENTS.md) |
+| [backend/src/services/vietmis-crawler/](backend/src/services/vietmis-crawler/) | Playwright scraper — HTML → typed structs |
+| [backend/src/services/crawler/](backend/src/services/crawler/) | Migration + refresh orchestrator |
+| [backend/src/services/db-sync/](backend/src/services/db-sync/) | Typed structs → SQL |
+| [backend/src/services/zalo/](backend/src/services/zalo/) | Zalo inbound webhook |
+| [backend/src/services/scheduler/](backend/src/services/scheduler/) | Cron job triggers |
+| [backend/src/services/workflows/](backend/src/services/workflows/) | Patient workflow runners |
 | [docs/clinic/](docs/clinic/) | Clinic info, FAQs |
-| [docs/dev/](docs/dev/) | Dev workflows |
+| [docs/dev/](docs/dev/) | Dev workflows, architecture notes |
 
-## Known Gaps (Current Phase)
-
-- Zalo command handlers are not fully implemented.
-- Scheduler jobs are still scaffold-level.
-- NocoDB datasource bootstrap via API is still unstable; use UI path.
-- Production deployment workflow is not finalized in this branch.
-
-## AI Customization Files
-
-| File | Purpose |
-|---|---|
-| [AGENTS.md](AGENTS.md) | Canonical AI operating contract |
-| [.github/copilot-instructions.md](.github/copilot-instructions.md) | Workspace-level AI instructions |
-| [.github/skills/ts-backend-dev/SKILL.md](.github/skills/ts-backend-dev/SKILL.md) | TypeScript backend coding skill |
-| [.github/agents/project-docs-maintainer.agent.md](.github/agents/project-docs-maintainer.agent.md) | Docs maintenance agent |
+---
 
 ## Command Maintenance Rule
 
 When command behavior changes, update in this order:
 
-1. [Makefile](Makefile), [docker-compose.dev.yml](docker-compose.dev.yml), [backend/package.json](backend/package.json)
+1. [Makefile](Makefile), [docker-compose.dev.yml](docker-compose.dev.yml), [docker-compose.prod.yml](docker-compose.prod.yml), [backend/package.json](backend/package.json)
 2. [README.md](README.md)
-3. [AGENTS.md](AGENTS.md) only if behavior assumptions changed
+3. [AGENTS.md](AGENTS.md) only if AI behavior assumptions changed

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+exports/
+logs/
+.vietmis-session.json
+npm-debug.log
+yarn-error.log
+# macOS
+.DS_Store

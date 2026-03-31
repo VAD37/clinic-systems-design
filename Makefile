@@ -2,7 +2,9 @@
 # Requires: Docker Desktop, Node 22+, npm 10+
 # See README.md for full setup instructions.
 
-COMPOSE = docker compose -f docker-compose.dev.yml
+COMPOSE      = docker compose -f docker-compose.dev.yml
+COMPOSE_PROD = docker compose -f docker-compose.prod.yml --env-file .env.production
+PROD_NETWORK = clinic-backend_prodnet
 BACKEND = cd backend &&
 PRESC_CONCURRENCY ?= 16
 
@@ -27,6 +29,103 @@ setup:
 	@echo "  Bases created: Main (DB_NAME), Test (DB_NAME_test)"
 	@echo "  Run 'make scout' to explore the vietmis.vn website"
 
+
+# ── Production ────────────────────────────────────────────────────────────────
+# Prerequisites on the RPI:
+#   1. cp .env.example.prod .env.production  and fill in all values
+#   2. Run: make prod-setup
+
+# First-time production setup: install deps, init DB schema, bring up full stack.
+# Does NOT run patient/prescription migrations — run `make prod-migrate` separately
+# once the stack is healthy (migrations need Playwright and take a long time).
+prod-setup:
+	@echo "==> Installing backend dependencies..."
+	$(BACKEND) npm install
+	@echo "==> Starting Postgres..."
+	$(COMPOSE_PROD) up -d db
+	@echo "==> Waiting for Postgres to be healthy (port 5432 on localhost)..."	
+	@echo "==> Initialising clinic schema..."
+	$(BACKEND) DB_HOST=localhost npm run db:init
+	@echo "==> Starting full production stack..."
+	$(COMPOSE_PROD) up -d
+	@echo ""
+	@echo "Stack is starting. Services available once Cloudflare tunnel connects:"
+	@echo "  NocoDB    → https://pk.vad37.com"
+	@echo "  Authentik → https://pk.oauth.vad37.com"
+	@echo ""
+	@echo "Next steps:"
+	@echo "  1. make prod-blueprint        (apply Authentik OIDC config — run once after stack is up)"
+	@echo "  2. Log into Authentik → Directory → Groups → admins → add your user"
+	@echo "  3. make prod-noco-bootstrap   (register clinic DB in NocoDB)"
+	@echo "  4. make prod-migrate          (first-time patient + prescription migration)"
+
+# First-time patient + prescription migration.
+# Runs the full Playwright crawler in a temporary container on prodnet.
+# Requires the full stack running and healthy (run make prod-setup first).
+prod-migrate:
+	@echo "==> Building crawler image..."
+	docker build --target production-crawler -t clinic-crawler ./backend
+	@echo "==> Migrating patients (full scrape → DB + MinIO)..."
+	docker run --rm \
+		--network $(PROD_NETWORK) \
+		--env-file .env.production \
+		-e DB_HOST=db \
+		-e MINIO_ENDPOINT=http://minio:9000 \
+		clinic-crawler node dist/services/crawler/index.js --action=migrate-patients
+	@echo "==> Migrating prescriptions (concurrency=$(PRESC_CONCURRENCY))..."
+	docker run --rm \
+		--network $(PROD_NETWORK) \
+		--env-file .env.production \
+		-e DB_HOST=db \
+		-e MINIO_ENDPOINT=http://minio:9000 \
+		clinic-crawler node dist/services/crawler/index.js --action=migrate-prescriptions --concurrency=$(PRESC_CONCURRENCY)
+	@echo "==> Migration complete."
+
+# Start production stack (already configured)
+prod-up:
+	$(COMPOSE_PROD) up -d
+
+# Stop production stack
+prod-down:
+	$(COMPOSE_PROD) down
+
+# Tail logs (all services); optionally filter: make prod-logs SVC=backend-zalo
+prod-logs:
+	$(COMPOSE_PROD) logs -f $(SVC)
+
+# Re-init DB schema without destroying data (safe to re-run)
+prod-db-init:
+	$(BACKEND) DB_HOST=localhost npm run db:init
+
+# Manually create noco + authentik databases when init-prod-dbs.sql didn't run
+# (e.g. volume was not fully fresh, or first boot failed). Safe to re-run — skips existing databases.
+prod-db-create:
+	docker exec $$(docker ps -qf "name=clinic_db") psql -U $${DB_USER:-admin} -d postgres -c 'CREATE DATABASE "noco";' || true
+	docker exec $$(docker ps -qf "name=clinic_db") psql -U $${DB_USER:-admin} -d postgres -c 'CREATE DATABASE "authentik";' || true
+
+# Rebuild and restart both backend containers (after a code deploy)
+prod-deploy:
+	$(COMPOSE_PROD) build backend-zalo backend-scheduler
+	$(COMPOSE_PROD) up -d --no-deps backend-zalo backend-scheduler
+
+# Restart only the OIDC auth stack (after updating OIDC_CLIENT_SECRET)
+prod-restart-auth:
+	$(COMPOSE_PROD) restart authentik-server authentik-worker traefik-forward-auth
+
+# Force-apply the Authentik blueprint (safe to re-run — idempotent).
+# Use when: first boot, after prod-clean, or if OIDC app is missing/broken.
+prod-blueprint:
+	docker exec clinic_authentik_worker sh -c "ak apply_blueprint /blueprints/custom/clinic.yaml"
+	$(COMPOSE_PROD) restart traefik-forward-auth
+
+# Bootstrap NocoDB from a one-off backend container on prodnet.
+# Uses Docker service names so NocoDB and Postgres are reached internally.
+prod-noco-bootstrap:
+	$(COMPOSE_PROD) run --rm --no-deps -e DB_HOST=db -e NOCODB_URL=http://nocodb:8080 backend-zalo node dist/db/noco-bootstrap.js
+
+# Hard reset: destroy all volumes (DESTRUCTIVE — deletes all data)
+prod-clean:
+	$(COMPOSE_PROD) down -v --remove-orphans
 
 # ── Local dev ─────────────────────────────────────────────────────────────────
 
@@ -205,7 +304,8 @@ report-db:
 clean:
 	$(COMPOSE) down -v --remove-orphans
 
-.PHONY: setup dev down logs db-init noco-bootstrap noco-sync scout crawl-debug crawl-activities xhr-map \
+.PHONY: prod-setup prod-migrate prod-up prod-down prod-logs prod-db-init prod-db-create prod-deploy prod-restart-auth prod-blueprint prod-noco-bootstrap prod-clean \
+        setup dev down logs db-init noco-bootstrap noco-sync scout crawl-debug crawl-activities xhr-map \
         crawl-patients-300 crawl-prescriptions-500 crawl-battle-test \
 	crawl-snapshot-patients crawl-snapshot-prescriptions crawl-test-pagination crawl-test-paginate-40 \
 	test-infra test-prescription test-prescriptions-40 migrate-prescriptions migrate-test-40 migrate-patients migrate-all \
