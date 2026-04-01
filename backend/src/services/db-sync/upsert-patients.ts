@@ -107,6 +107,53 @@ export async function upsertVietmisPatient(
 }
 
 /**
+ * True when vietmis_patients has a valid linked client row for this patient_code,
+ * and both rows agree on the same patient_code business key.
+ */
+export async function hasHealthyPatientClientLink(
+  patientCode: string,
+): Promise<boolean> {
+  const res = await query<{ ok: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+       FROM vietmis_patients vp
+       JOIN clients c ON c.id = vp.client_id
+       WHERE vp.patient_code = $1
+         AND c.patient_code = vp.patient_code
+     ) AS ok`,
+    [patientCode],
+  );
+  return res.rows[0]?.ok === true;
+}
+
+/**
+ * Force-correct the vietmis_patients.client_id link for a patient_code.
+ * Safe to call repeatedly; updates only when current link is missing or inconsistent.
+ */
+export async function forcePatientClientLink(
+  patientCode: string,
+  clientId: string,
+): Promise<void> {
+  await query(
+    `UPDATE vietmis_patients vp
+        SET client_id = $2,
+            last_synced_at = NOW()
+      WHERE vp.patient_code = $1
+        AND (
+          vp.client_id IS NULL
+          OR vp.client_id <> $2
+          OR NOT EXISTS (
+            SELECT 1
+            FROM clients c
+            WHERE c.id = vp.client_id
+              AND c.patient_code = vp.patient_code
+          )
+        )`,
+    [patientCode, clientId],
+  );
+}
+
+/**
  * Write NocoDB attachment JSON to clients.profile_photo.
  * attachmentJson is the raw array returned by NocoDB's /storage/upload API,
  * already serialised as a JSON string.

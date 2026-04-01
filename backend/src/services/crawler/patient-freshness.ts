@@ -54,11 +54,13 @@ export function detectPatientFreshnessMismatch(
   }
 
   const remoteDiagnosis = normalizeDiagnosisRaw(listRow.lastDiagnosisRaw);
-  if (remoteDiagnosis !== null) {
-    const localDiagnosis = normalizeDiagnosisRaw(snapshot.lastDiagnosisRaw);
-    if (remoteDiagnosis !== localDiagnosis) {
-      reasons.push("last-diagnosis");
-    }
+  const localDiagnosis = normalizeDiagnosisRaw(snapshot.lastDiagnosisRaw);
+  const remoteHasExamSignal = remoteExam !== null || remoteDiagnosis !== null;
+
+  if (localDiagnosis === null && remoteHasExamSignal) {
+    reasons.push("missing-last-diagnosis");
+  } else if (remoteDiagnosis !== null && remoteDiagnosis !== localDiagnosis) {
+    reasons.push("last-diagnosis");
   }
 
   return {

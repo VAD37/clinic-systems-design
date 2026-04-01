@@ -92,6 +92,32 @@ check(
 );
 
 check(
+  "missing local diagnosis refreshes when remote has exam signal",
+  detectPatientFreshnessMismatch(baseRow, {
+    ...baseSnapshot,
+    lastDiagnosisRaw: "",
+  }),
+  { needsRefresh: true, reasons: ["missing-last-diagnosis"] },
+);
+
+check(
+  "missing local diagnosis with no remote exam signal does not refresh",
+  detectPatientFreshnessMismatch(
+    {
+      ...baseRow,
+      lastExamDateRaw: "",
+      lastDiagnosisRaw: "",
+    },
+    {
+      ...baseSnapshot,
+      lastExamDateRaw: "",
+      lastDiagnosisRaw: "",
+    },
+  ),
+  { needsRefresh: false, reasons: [] },
+);
+
+check(
   "exam and diagnosis mismatch accumulate reasons",
   detectPatientFreshnessMismatch({
     ...baseRow,

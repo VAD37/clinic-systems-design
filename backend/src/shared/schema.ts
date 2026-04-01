@@ -336,6 +336,9 @@ export type Client = {
   zalo_contact_id:  number | null;   // FK → zalo_contacts.id
   full_name:        string | null;   // for Zalo message templates
   phone_normalized: string | null;   // E.164 "+84..." — required for Zalo delivery
+  last_examination_date: string | null; // latest exam date in ISO format (YYYY-MM-DD)
+  next_examination_date: string | null; // next exam date in ISO format (YYYY-MM-DD)
+  last_diagnosis:   string | null;   // latest diagnosis text (from prescription/exam)
   // ── Operational state — managed by cron/zalo, NOT overwritten by vietmis sync ──
   tags:             string[];        // derived cache of patient_workflows status
   agent_notes:      string | null;   // AI agent memory / patient context
@@ -345,7 +348,14 @@ export type Client = {
 };
 
 // id included — app generates UUIDv7 before insert
-export type ClientInsert = Omit<Client, "created_at" | "updated_at">;
+export type ClientInsert = Omit<
+  Client,
+  "created_at" | "updated_at" | "last_examination_date" | "next_examination_date" | "last_diagnosis"
+> & {
+  last_examination_date?: string | null;
+  next_examination_date?: string | null;
+  last_diagnosis?: string | null;
+};
 
 // Tag naming convention (cache of patient_workflows, not source of truth):
 //   Format: '{workflow}_{stage}_{status}' — e.g. "checkin_medicine_sms_pending"

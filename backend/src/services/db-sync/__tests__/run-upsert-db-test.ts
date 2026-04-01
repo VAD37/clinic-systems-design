@@ -17,6 +17,8 @@ import { query } from "../../../db/client";
 import {
   upsertClientFromProfile,
   upsertVietmisPatient,
+  hasHealthyPatientClientLink,
+  forcePatientClientLink,
   upsertPatientFile,
 } from "../upsert-patients";
 import {
@@ -273,6 +275,44 @@ async function testUpsertVietmisPatientCoalesceCreatedDate(): Promise<void> {
   check("last_exam_date_raw preserved when new is empty", row.rows[0]?.last_exam_date_raw, "15/03/2026");
 }
 
+async function testForcePatientClientLinkRepair(): Promise<void> {
+  console.log("\n── forcePatientClientLink: repair broken patient-client UUID link ──");
+
+  const clientId = await upsertClientFromProfile(PROFILE_MALE);
+  await upsertVietmisPatient(PROFILE_MALE, clientId);
+
+  // Create an inconsistent link: point vietmis_patients.client_id to an unrelated client UUID.
+  const wrongClientId = "00000000-0000-7000-8000-000000000042";
+  await query(
+    `INSERT INTO clients (id, patient_code, full_name, phone_normalized, tags, agent_notes)
+     VALUES ($1, NULL, 'ORPHAN TEST', NULL, '{}', NULL)
+     ON CONFLICT (id) DO NOTHING`,
+    [wrongClientId],
+  );
+  await query(
+    `UPDATE vietmis_patients
+        SET client_id = $1
+      WHERE patient_code = $2`,
+    [wrongClientId, PATIENT_CODE],
+  );
+
+  const healthyBefore = await hasHealthyPatientClientLink(PATIENT_CODE);
+  check("link marked unhealthy before repair", healthyBefore, false);
+
+  await forcePatientClientLink(PATIENT_CODE, clientId);
+
+  const healthyAfter = await hasHealthyPatientClientLink(PATIENT_CODE);
+  check("link healthy after force repair", healthyAfter, true);
+
+  const linkRow = await query<{ client_id: string }>(
+    "SELECT client_id FROM vietmis_patients WHERE patient_code = $1",
+    [PATIENT_CODE],
+  );
+  check("vietmis_patients.client_id restored", linkRow.rows[0]?.client_id, clientId);
+
+  await query("DELETE FROM clients WHERE id = $1", [wrongClientId]);
+}
+
 async function testUpsertVietmisPrescription(): Promise<void> {
   console.log("\n── upsertVietmisPrescription ────────────────────────────");
 
@@ -286,11 +326,13 @@ async function testUpsertVietmisPrescription(): Promise<void> {
     reason_for_visit:   string;
     diagnosis:          string;
     next_exam_date_raw: string;
+    next_exam_date:     number | null;
     doctor_name:        string;
+    created_at_unix:    number | null;
     vietmis_patient_id: number | null;
   }>(
     `SELECT prescription_code, patient_code, reason_for_visit, diagnosis,
-            next_exam_date_raw, doctor_name, vietmis_patient_id
+            next_exam_date_raw, next_exam_date, doctor_name, created_at_unix, vietmis_patient_id
        FROM vietmis_prescriptions WHERE prescription_code = $1`,
     [PRESC_CODE_1],
   );
@@ -304,6 +346,33 @@ async function testUpsertVietmisPrescription(): Promise<void> {
   check("doctor_name",                          row.rows[0]?.doctor_name,          "BS. Nguyen");
   checkApprox("vietmis_patient_id FK populated", row.rows[0]?.vietmis_patient_id,
     (v) => v !== null && v !== undefined && parseInt(String(v), 10) > 0);
+
+  const clientDates = await query<{
+    last_examination_date: string | null;
+    next_examination_date: string | null;
+    last_diagnosis: string | null;
+  }>(
+    `SELECT last_examination_date, next_examination_date, last_diagnosis
+       FROM clients
+      WHERE patient_code = $1`,
+    [PATIENT_CODE],
+  );
+
+  check(
+    "client.last_examination_date is ISO date from latest prescription",
+    clientDates.rows[0]?.last_examination_date,
+    "2026-03-15",
+  );
+  check(
+    "client.next_examination_date is ISO date from prescription revisit date",
+    clientDates.rows[0]?.next_examination_date,
+    "2026-04-01",
+  );
+  check(
+    "client.last_diagnosis mirrors latest diagnosis",
+    clientDates.rows[0]?.last_diagnosis,
+    DETAIL.diagnosis,
+  );
 }
 
 async function testUpsertVietmisPrescriptionDateParsing(): Promise<void> {
@@ -577,6 +646,7 @@ async function run(): Promise<void> {
   await cleanup();
 
   await testUpsertVietmisPatientCoalesceCreatedDate();
+  await testForcePatientClientLinkRepair();
 
   // ── Prescription upserts (patient already in DB from above) ──────────────
   await testUpsertVietmisPrescription();

@@ -8,6 +8,7 @@
  */
 
 import { query } from "../../db/client";
+import { refreshClientExamDatesByPatientCode } from "./clients";
 import type {
   CrawlerPrescriptionListRow,
   CrawlerPrescriptionDetail,
@@ -68,6 +69,7 @@ export async function upsertVietmisPrescription(
         AND pr.vietmis_patient_id IS NULL`,
     [],
   );
+  await refreshClientExamDatesByPatientCode(listRow.patient.patientCode);
 }
 
 /**
@@ -102,6 +104,7 @@ export async function upsertVietmisPrescriptionRow(p: VietmisPrescriptionInsert)
         AND pr.vietmis_patient_id IS NULL`,
     [],
   );
+  await refreshClientExamDatesByPatientCode(p.patient_code);
 }
 
 // ── Medicines ──────────────────────────────────────────────────────────────────

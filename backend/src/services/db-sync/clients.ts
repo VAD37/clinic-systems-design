@@ -18,29 +18,52 @@ import { v7 as uuidv7 } from "uuid";
 import { query } from "../../db/client";
 import { logger } from "../../shared/logger";
 import type { VietmisPatient } from "../../shared/schema";
+import { getPatientFreshnessSnapshot } from "./upsert-patients";
 
 const SVC = "sync-clients";
 
 // ── DB queries ────────────────────────────────────────────────────────────────
 
 async function syncOnePatient(p: VietmisPatient): Promise<void> {
+  const snapshot = await getPatientFreshnessSnapshot(p.patient_code);
+  const lastDiagnosis = snapshot?.lastDiagnosisRaw ?? null;
+
   const result = await query(
     `INSERT INTO clients
-       (id, patient_code, full_name, phone_normalized, tags, agent_notes)
-     VALUES ($1,$2,$3,$4,'{}',NULL)
+       (id, patient_code, full_name, phone_normalized,
+        last_examination_date, next_examination_date, last_diagnosis,
+        tags, agent_notes)
+     VALUES (
+       $1,$2,$3,$4,
+       (SELECT to_char(to_timestamp(created_at_unix) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+          FROM vietmis_prescriptions
+         WHERE patient_code = $2
+         ORDER BY created_at_unix DESC NULLS LAST, id DESC
+         LIMIT 1),
+       (SELECT to_char(to_timestamp(MAX(next_exam_date)) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+          FROM vietmis_prescriptions
+         WHERE patient_code = $2),
+       $5,
+       '{}',NULL
+     )
      ON CONFLICT (patient_code) DO UPDATE SET
        full_name        = EXCLUDED.full_name,
        phone_normalized = EXCLUDED.phone_normalized,
+       last_examination_date = EXCLUDED.last_examination_date,
+       next_examination_date = EXCLUDED.next_examination_date,
+       last_diagnosis   = EXCLUDED.last_diagnosis,
        updated_at       = NOW()
      RETURNING id`,
-    [uuidv7(), p.patient_code, p.full_name, p.phone_normalized],
+    [uuidv7(), p.patient_code, p.full_name, p.phone_normalized, lastDiagnosis],
   );
   const clientId = result.rows[0].id as string;
 
-  // Link vietmis_patients.client_id if not yet set (idempotent)
+  // Re-link by authoritative patient_code mapping.
+  // This repairs stale non-null client_id values after accidental client-row deletion/recreate.
   await query(
     `UPDATE vietmis_patients SET client_id = $1
-      WHERE id = $2 AND client_id IS NULL`,
+      WHERE id = $2
+        AND (client_id IS NULL OR client_id <> $1)`,
     [clientId, p.id],
   );
 }
@@ -51,6 +74,42 @@ export interface SyncSummary {
   total:  number;
   synced: number;
   failed: number;
+}
+
+/**
+ * Refresh sortable exam timestamps on clients from vietmis_prescriptions.
+ * last_examination_date: latest created_at_unix converted to YYYY-MM-DD.
+ * next_examination_date: highest next_exam_date converted to YYYY-MM-DD.
+ */
+export async function refreshClientExamDatesByPatientCode(patientCode: string): Promise<void> {
+  const snapshot = await getPatientFreshnessSnapshot(patientCode);
+  const lastDiagnosis = snapshot?.lastDiagnosisRaw ?? null;
+
+  await query(
+    `UPDATE clients c
+        SET last_examination_date = src.last_examination_date,
+            next_examination_date = src.next_examination_date,
+            last_diagnosis = $2,
+            updated_at = NOW()
+       FROM (
+         SELECT
+           $1::text AS patient_code,
+           (
+             SELECT to_char(to_timestamp(created_at_unix) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+               FROM vietmis_prescriptions
+              WHERE patient_code = $1
+              ORDER BY created_at_unix DESC NULLS LAST, id DESC
+              LIMIT 1
+           ) AS last_examination_date,
+           (
+             SELECT to_char(to_timestamp(MAX(next_exam_date)) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+               FROM vietmis_prescriptions
+              WHERE patient_code = $1
+           ) AS next_examination_date
+       ) src
+      WHERE c.patient_code = src.patient_code`,
+    [patientCode, lastDiagnosis],
+  );
 }
 
 /** Full sync: all vietmis_patients → clients. Called after heavy crawl. */

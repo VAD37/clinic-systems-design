@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS clients (
   zalo_contact_id  BIGINT,                             -- FK to zalo_contacts.id (added in section 6)
   full_name        TEXT,
   phone_normalized TEXT,                               -- E.164 "+84..." — required for Zalo delivery
+  last_examination_date TEXT,                          -- sortable ISO date "YYYY-MM-DD"
+  next_examination_date TEXT,                          -- sortable ISO date "YYYY-MM-DD"
+  last_diagnosis   TEXT,                               -- latest diagnosis for quick triage
   profile_photo    TEXT,                               -- NocoDB attachment JSON for patient profile image
   -- Operational state — managed by cron/zalo, NOT touched by vietmis sync
   tags             TEXT[]       NOT NULL DEFAULT '{}', -- derived cache of patient_workflows status
@@ -40,6 +43,13 @@ CREATE TABLE IF NOT EXISTS clients (
   created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
+
+-- Existing deployments: add new exam timestamp columns without dropping data.
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS last_examination_date TEXT;
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS next_examination_date TEXT;
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS last_diagnosis TEXT;
+ALTER TABLE clients DROP COLUMN IF EXISTS last_examination_unix;
+ALTER TABLE clients DROP COLUMN IF EXISTS next_examination_unix;
 
 -- ── 3. Vietmis Patients ───────────────────────────────────────────────────────
 -- Raw patient profiles scraped from /patient/{BN...} pages.

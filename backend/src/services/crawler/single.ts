@@ -38,6 +38,8 @@ import type { CrawlerPrescriptionListRow } from "../../shared/schema";
 import {
   upsertClientFromProfile,
   upsertVietmisPatient,
+  hasHealthyPatientClientLink,
+  forcePatientClientLink,
   updatePatientImage,
   updateClientProfilePhoto,
   upsertPatientFile,
@@ -140,10 +142,25 @@ export async function syncOnePatient(
   const profile = toSchemaProfile(cleaned, code, opts);
 
   // 2. Upsert client (must come first — provides clientId FK)
-  const clientId = await upsertClientFromProfile(profile);
+  let clientId = await upsertClientFromProfile(profile);
 
   // 3. Upsert vietmis_patients (stores image_url_vietmis for change detection)
   await upsertVietmisPatient(profile, clientId);
+
+  // 3b. Safety self-heal: if patient-client link is missing/broken, retry immediately
+  // in the same crawl run while we already have fresh GET /patient/{BN...} data.
+  let linkHealthy = await hasHealthyPatientClientLink(code);
+  if (!linkHealthy) {
+    logger.warn(SVC, `Detected broken patient-client link for ${code}; running immediate repair`);
+    clientId = await upsertClientFromProfile(profile);
+    await upsertVietmisPatient(profile, clientId);
+    await forcePatientClientLink(code, clientId);
+    linkHealthy = await hasHealthyPatientClientLink(code);
+    if (!linkHealthy) {
+      throw new Error(`patient-client link repair failed for ${code}`);
+    }
+    logger.info(SVC, `Patient-client link repaired for ${code}`);
+  }
 
   // 4. Profile image — only download/upload if URL changed or not yet in MinIO
   if (profile.imageUrl) {
