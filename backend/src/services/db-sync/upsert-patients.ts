@@ -143,10 +143,13 @@ export async function updatePatientImage(
 export async function getPatientImageInfo(patientCode: string): Promise<{
   image_url_vietmis: string | null;
   image_minio_key:   string | null;
+  profile_photo:     string | null;
 } | null> {
-  const res = await query<{ image_url_vietmis: string | null; image_minio_key: string | null }>(
-    `SELECT image_url_vietmis, image_minio_key
-       FROM vietmis_patients WHERE patient_code = $1`,
+  const res = await query<{ image_url_vietmis: string | null; image_minio_key: string | null; profile_photo: string | null }>(
+    `SELECT vp.image_url_vietmis, vp.image_minio_key, c.profile_photo
+       FROM vietmis_patients vp
+       LEFT JOIN clients c ON c.id = vp.client_id
+      WHERE vp.patient_code = $1`,
     [patientCode],
   );
   return res.rows[0] ?? null;

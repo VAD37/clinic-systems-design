@@ -31,11 +31,16 @@ COPY --from=builder /app/dist ./dist
 EXPOSE 3000
 CMD ["node", "dist/index.js"]
 
-# ─── production-scheduler (cron jobs only, no Playwright) ────────────────────
-FROM node:22-alpine AS production-scheduler
+# ─── production-scheduler (cron + crawler jobs — requires Playwright) ────────
+# Uses Debian (bookworm-slim) — Playwright's prebuilt Chromium is glibc-only,
+# won't run on Alpine (musl). Matches production-crawler base.
+FROM node:22-bookworm-slim AS production-scheduler
 WORKDIR /app
 COPY package*.json ./
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 RUN npm ci --omit=dev
+RUN npx playwright install --with-deps chromium
+RUN mkdir -p /data/cache
 COPY --from=builder /app/dist ./dist
 EXPOSE 3001
 CMD ["node", "dist/index-scheduler.js"]

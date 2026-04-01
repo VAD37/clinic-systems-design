@@ -1,0 +1,15 @@
+{
+  "_comment": "Source of truth for clinic_config table. Sync to DB: npm run db:sync-config (from backend/). Plain strings for static clinic info; JSON objects for all operational/cron configs.",
+
+  "clinic_name":    "Phòng Khám Cơ Xương Khớp",
+  "clinic_address": "907/9 Trần Hưng Đạo, Q5, TP.HCM",
+  "clinic_phone":   "0968945045",
+  "cron_sync_patients":                    { "enabled": true,  "cron": "0 19 * * *", "note": "02:00 VN (UTC+7)" },
+  "cron_incremental_prescription_refresh": { "enabled": true,  "minutes": 5 },
+  "cron_poll_new_patients":                { "enabled": false, "note": "legacy alias — unused" },
+  "cron_reminder_check":                   { "enabled": false, "cron": "0 8 * * *",  "note": "15:00 VN (UTC+7) — Zalo, disabled until integration complete" },
+  "cron_post_exam_check":                  { "enabled": false, "cron": "0 9 * * *",  "note": "16:00 VN (UTC+7) — Zalo, disabled until integration complete" },
+  "cron_admin_digest":                     { "enabled": false, "cron": "0 7 * * *",  "note": "14:00 VN (UTC+7) — Zalo, disabled until integration complete" },
+
+  "cron_last_seen_activity_code": { "code": null }
+}

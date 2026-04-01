@@ -18,8 +18,13 @@ backend services, and future reminders/automation.
 
 ## Current Phase
 
-Phase 2 (active): backend foundations + crawler development.
+Phase 2 (active): Zalo integration + live production validation.
 
+- Backend foundations and crawler complete
+- Production deployment live on Linux — daily/hourly cron jobs awaiting real-time validation
+- RPI4 self-hosting delayed (hardware parts pending) — Linux VM is the current prod target
+- **Active work: Zalo integration** — test message → webhook → ZBS template → full DB integration
+  - All Zalo work must use `clinic_test` DB until validated end-to-end
 - Stage 1 docs are archived under `docs/archive/`
 - Dev stack: Postgres + NocoDB via `docker-compose.dev.yml`
 - Production stack: full services (Traefik, Authentik, MinIO, cloudflared) via `docker-compose.prod.yml`
@@ -153,10 +158,10 @@ site change before updating the expected values. Expected values are ground trut
 
 - `services/vietmis-crawler/`: active. Patient + prescription migration complete. FK columns added in v0.5.0.
 - `services/db-sync/clients.ts`: active. Syncs vietmis_patients → clients after each crawl.
-- `services/zalo/webhook.ts`: inbound webhook scaffold; imports Zalo primitives from `shared/zalo/`.
-- `services/scheduler/`: 5 jobs (sync-patients, poll-new-patients, reminder-check, post-exam-check, admin-digest). reminder/post-exam/admin delegate to `services/workflows/`.
+- `services/zalo/webhook.ts`: **active development**. Inbound webhook + admin command dispatch. Next: end-to-end test with live Zalo OA.
+- `services/scheduler/`: 5 jobs deployed (sync-patients, poll-new-patients, reminder-check, post-exam-check, admin-digest). Live cron validation pending.
 - `services/workflows/`: in progress. post-exam workflow (medicine_delivery → return_reminder → post_checkup).
-- `shared/zalo/`: send.ts + contacts.ts (Zalo OA API client).
+- `shared/zalo/`: send.ts + contacts.ts (Zalo OA API client). Next: integration test against `clinic_test` DB.
 - `shared/db/`: workflows.ts + patients.ts + prescriptions.ts (type-safe DB helpers).
 - Schema: v0.5.0 — `patient_workflows` is source of truth; `clients.tags` = derived cache.
 

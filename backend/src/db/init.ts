@@ -12,6 +12,7 @@ import { Client } from "pg";
 import { config } from "../shared/config.js";
 import { getPool, closePool } from "./client.js";
 import { nocoSync } from "./noco-sync.js";
+import { ensureBucket } from "../services/db-sync/minio.js";
 
 // ── 0. Ensure the 'clinic' database exists ────────────────────────────────────
 // Connects to the Postgres default admin DB so we can CREATE DATABASE if needed.
@@ -101,9 +102,18 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // ── 4. Ensure MinIO bucket exists with public-read policy ────────────────────
+  try {
+    await ensureBucket();
+    console.log(`[db:init] MinIO bucket "${config.minio.bucket}" ready ✓`);
+  } catch (err: unknown) {
+    // MinIO may not be running in all dev environments — warn but don't abort
+    console.warn("[db:init] MinIO not reachable — skipping bucket init:", String(err));
+  }
+
   console.log("\n[db:init] Done.");
 
-  // ── 4. Auto-sync NocoDB schema ─────────────────────────────────────────────
+  // ── 5. Auto-sync NocoDB schema ─────────────────────────────────────────────
   await nocoSync();
 }
 

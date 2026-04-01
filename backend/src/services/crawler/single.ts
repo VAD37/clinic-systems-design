@@ -51,10 +51,10 @@ import {
 } from "../db-sync/upsert-prescriptions";
 import {
   uploadFile,
-  ensureBucket,
   safeObjectKeyPart,
   contentTypeForExt,
 } from "../db-sync/minio";
+import { shouldUploadPatientImage } from "./patient-image-sync";
 
 const SVC = "crawler/single";
 
@@ -149,9 +149,8 @@ export async function syncOnePatient(
   if (profile.imageUrl) {
     try {
       const stored = await getPatientImageInfo(code);
-      const needsUpload = !stored?.image_minio_key || stored.image_url_vietmis !== profile.imageUrl;
+      const needsUpload = shouldUploadPatientImage(stored, profile.imageUrl);
       if (needsUpload) {
-        await ensureBucket();
         const key      = `patients/${code}/${randomUUID()}.jpg`;
         const cacheDir = config.cache.dir;
         const filename = await downloadImage(context, profile.imageUrl, code, cacheDir);

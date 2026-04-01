@@ -14,6 +14,8 @@
  */
 
 import cron from "node-cron";
+import fs   from "fs/promises";
+import path from "path";
 import { appCache }                      from "../../shared/cache-file";
 import { runService }                    from "../../shared/runner";
 import { logger }                        from "../../shared/logger";
@@ -38,15 +40,56 @@ const SVC = "cron";
 
 const lockState = createSchedulerLockState();
 
-/** Read per-job enabled flag from clinic_config. Defaults to true if key is missing. */
+const CONFIG_FILE = path.resolve(__dirname, "../../../../config/clinic-config.prod.json");
+
+/**
+ * Seed any missing cron config keys from clinic-config.prod.json.
+ * Uses ON CONFLICT DO NOTHING — existing DB values are never overwritten.
+ * This ensures NocoDB always shows every key, ready to edit.
+ */
+async function ensureConfigDefaults(): Promise<void> {
+  let entries: Record<string, unknown>;
+  try {
+    const raw = await fs.readFile(CONFIG_FILE, "utf-8");
+    entries = JSON.parse(raw) as Record<string, unknown>;
+  } catch (err) {
+    logger.warn(SVC, "could not read clinic-config.prod.json — skipping config seed", { err: String(err) });
+    return;
+  }
+
+  try {
+    for (const [key, value] of Object.entries(entries)) {
+      if (key.startsWith("_")) continue;
+      const serialized = typeof value === "string" ? value : JSON.stringify(value);
+      await query(
+        `INSERT INTO clinic_config (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO NOTHING`,
+        [key, serialized],
+      );
+    }
+    logger.info(SVC, "config defaults ensured", { file: CONFIG_FILE });
+  } catch (err) {
+    logger.warn(SVC, "could not seed config defaults — continuing with in-memory defaults", { err: String(err) });
+  }
+}
+
+/** Read per-job enabled flag from clinic_config. Defaults to true if key is missing.
+ *  Supports both JSON struct format {"enabled": bool} and legacy plain "true"/"false" strings. */
 async function isEnabled(key: ClinicConfigKey): Promise<boolean> {
   try {
-    const res = await query<{ value: unknown }>(
+    const res = await query<{ value: string }>(
       "SELECT value FROM clinic_config WHERE key = $1",
       [key],
     );
-    const val = res.rows[0]?.value;
-    return val !== false;  // missing key → enabled; explicit false → disabled
+    const raw = res.rows[0]?.value;
+    if (!raw) return true;  // missing key → enabled
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed !== null && typeof parsed === "object" && "enabled" in parsed) {
+        return (parsed as { enabled: boolean }).enabled !== false;
+      }
+    } catch { /* not JSON — fall through to legacy check */ }
+    return raw !== "false";  // legacy plain-string format
   } catch {
     return true;  // DB error → default enabled
   }
@@ -81,13 +124,14 @@ function releaseJob(jobName: JobName): void {
 }
 
 export async function startCronScheduler(): Promise<void> {
+  await ensureConfigDefaults();
   await appCache.refresh();
   const { cronConfig } = appCache.get();
 
   // ── 1. sync-patients: daily mismatch refresh + client sync ────────────────
   cron.schedule(cronConfig.syncPatientsSchedule, () => {
     const job: JobName = "cron-sync-patients";
-    tryAcquireCrawler(job, "cron_sync_patients_enabled").then((ok) => {
+    tryAcquireCrawler(job, "cron_sync_patients").then((ok) => {
       if (!ok) return;
       runService("cron:sync-patients", async () => {
         const refreshResult = await runPatientMismatchRefresh();
@@ -126,7 +170,7 @@ export async function startCronScheduler(): Promise<void> {
   const pollMs = cronConfig.incrementalPrescriptionRefreshIntervalMinutes * 60 * 1000;
   setInterval(() => {
     const job: JobName = "cron-incremental-prescription-refresh";
-    tryAcquireCrawler(job, "cron_incremental_prescription_refresh_enabled").then((ok) => {
+    tryAcquireCrawler(job, "cron_incremental_prescription_refresh").then((ok) => {
       if (!ok) return;
       runService("cron:incremental-prescription-refresh", async () => {
         const summary = await runIncrementalPrescriptionRefresh();
@@ -139,7 +183,7 @@ export async function startCronScheduler(): Promise<void> {
   // ── 3. reminder-check: daily Zalo reminder sending ────────────────────────
   cron.schedule(cronConfig.reminderCheckSchedule, () => {
     const job: JobName = "cron-reminder-check";
-    tryAcquire(job, "cron_reminder_check_enabled").then((ok) => {
+    tryAcquire(job, "cron_reminder_check").then((ok) => {
       if (!ok) return;
       runService("cron:reminder-check", async () => {
         // TODO: implement Zalo reminder logic
@@ -151,7 +195,7 @@ export async function startCronScheduler(): Promise<void> {
   // ── 4. post-exam-check: daily post-examination follow-ups ─────────────────
   cron.schedule(cronConfig.postExamCheckSchedule, () => {
     const job: JobName = "cron-post-exam-check";
-    tryAcquire(job, "cron_post_exam_check_enabled").then((ok) => {
+    tryAcquire(job, "cron_post_exam_check").then((ok) => {
       if (!ok) return;
       runService("cron:post-exam-check", () => runPostExamWorkflows())
         .finally(() => releaseJob(job));
@@ -161,7 +205,7 @@ export async function startCronScheduler(): Promise<void> {
   // ── 5. admin-digest: daily admin summary ──────────────────────────────────
   cron.schedule(cronConfig.adminDigestSchedule, () => {
     const job: JobName = "cron-admin-digest";
-    tryAcquire(job, "cron_admin_digest_enabled").then((ok) => {
+    tryAcquire(job, "cron_admin_digest").then((ok) => {
       if (!ok) return;
       runService("cron:admin-digest", async () => {
         // TODO: implement admin digest logic

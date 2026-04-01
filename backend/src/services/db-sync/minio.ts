@@ -42,25 +42,27 @@ export function getMinioClient(): MinioClient {
 
 // ── Bucket setup ──────────────────────────────────────────────────────────────
 
-/** Ensure the configured bucket exists; create it if not. */
+/** Ensure the configured bucket exists and has a public-read policy. */
 export async function ensureBucket(bucket = config.minio.bucket): Promise<void> {
   const client = getMinioClient();
   const exists = await client.bucketExists(bucket);
   if (!exists) {
     await client.makeBucket(bucket);
-    // Make bucket publicly readable so stored URLs work in browser / NocoDB
-    const policy = JSON.stringify({
-      Version: "2012-10-17",
-      Statement: [{
-        Effect:    "Allow",
-        Principal: { AWS: ["*"] },
-        Action:    ["s3:GetObject"],
-        Resource:  [`arn:aws:s3:::${bucket}/*`],
-      }],
-    });
-    await client.setBucketPolicy(bucket, policy);
-    logger.info(SVC, `Bucket "${bucket}" created with public-read policy`);
+    logger.info(SVC, `Bucket "${bucket}" created`);
   }
+  // Always apply public-read policy — safe to re-run on existing buckets.
+  // Without this, GET requests return 403 Access Denied in browser / NocoDB.
+  const policy = JSON.stringify({
+    Version: "2012-10-17",
+    Statement: [{
+      Effect:    "Allow",
+      Principal: { AWS: ["*"] },
+      Action:    ["s3:GetObject"],
+      Resource:  [`arn:aws:s3:::${bucket}/*`],
+    }],
+  });
+  await client.setBucketPolicy(bucket, policy);
+  logger.info(SVC, `Bucket "${bucket}" public-read policy applied`);
 }
 
 // ── Upload helpers ─────────────────────────────────────────────────────────────

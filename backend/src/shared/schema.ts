@@ -126,22 +126,16 @@ export type ClinicConfigKey =
   | "working_hours"
   | "override_closed"
   | "clinic_holidays"
-  // ── Cron schedule overrides (loaded into AppCache at startup) ──────────────
-  | "cron_sync_patients_schedule"       // cron expr, default "0 19 * * *" (02:00 VN)
-  | "cron_incremental_prescription_refresh_interval_minutes" // integer, default 5
-  | "cron_poll_interval_minutes"        // legacy alias, integer, default 5
-  | "cron_reminder_check_schedule"      // cron expr, default "0 8 * * *"
-  | "cron_post_exam_check_schedule"     // cron expr, default "0 9 * * *"
-  | "cron_admin_digest_schedule"        // cron expr, default "0 7 * * *"
-  // ── Per-job enabled toggles (checked on each tick, no restart needed) ──────
-  | "cron_sync_patients_enabled"
-  | "cron_incremental_prescription_refresh_enabled"
-  | "cron_poll_new_patients_enabled"    // legacy alias
-  | "cron_reminder_check_enabled"
-  | "cron_post_exam_check_enabled"
-  | "cron_admin_digest_enabled"
+  // ── Cron job configs — merged enabled+schedule per job ──────────────────────
+  // Each value is a JSON object: { enabled, cron?, minutes?, note? }
+  | "cron_sync_patients"                    // { enabled, cron, note }
+  | "cron_incremental_prescription_refresh" // { enabled, minutes }
+  | "cron_poll_new_patients"                // { enabled, note } — legacy alias, unused
+  | "cron_reminder_check"                   // { enabled, cron, note }
+  | "cron_post_exam_check"                  // { enabled, cron, note }
+  | "cron_admin_digest"                     // { enabled, cron, note }
   // ── Poll cursor ─────────────────────────────────────────────────────────────
-  | "cron_last_seen_activity_code"      // string | null — latest DT... code seen by poll job
+  | "cron_last_seen_activity_code"          // { code: string | null }
   // ── Zalo access token rotation ───────────────────────────────────────────────
   | "zalo_access_token"                 // overrides ZALO_ACCESS_TOKEN env var (rotated at runtime)
   | "zalo_access_token_expires_at";     // unix timestamp (seconds) when the token expires

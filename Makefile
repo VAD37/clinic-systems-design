@@ -8,7 +8,7 @@ PROD_NETWORK = clinic-backend_prodnet
 BACKEND = cd backend &&
 PRESC_CONCURRENCY ?= 16
 
-# ── First-time setup ───────────────────────────────────────────────────────────
+# ── First-time DEV setup ───────────────────────────────────────────────────────────
 
 # Full first-time setup in one command
 setup:
@@ -59,6 +59,8 @@ prod-setup:
 	@echo "  3. make prod-noco-bootstrap   (register clinic DB in NocoDB)"
 	@echo "  4. make prod-migrate          (first-time patient + prescription migration)"
 
+prod-setup-full: prod-setup prod-noco-bootstrap
+
 # First-time patient + prescription migration.
 # Runs the full Playwright crawler in a temporary container on prodnet.
 # Requires the full stack running and healthy (run make prod-setup first).
@@ -71,6 +73,7 @@ prod-migrate:
 		--env-file .env.production \
 		-e DB_HOST=db \
 		-e MINIO_ENDPOINT=http://minio:9000 \
+		-e NOCODB_URL=http://nocodb:8080 \
 		clinic-crawler node dist/services/crawler/index.js --action=migrate-patients
 	@echo "==> Migrating prescriptions (concurrency=$(PRESC_CONCURRENCY))..."
 	docker run --rm \
@@ -78,6 +81,7 @@ prod-migrate:
 		--env-file .env.production \
 		-e DB_HOST=db \
 		-e MINIO_ENDPOINT=http://minio:9000 \
+		-e NOCODB_URL=http://nocodb:8080 \
 		clinic-crawler node dist/services/crawler/index.js --action=migrate-prescriptions --concurrency=$(PRESC_CONCURRENCY)
 	@echo "==> Migration complete."
 
@@ -142,11 +146,26 @@ down:
 logs:
 	$(COMPOSE) logs -f
 
-# ── Database ──────────────────────────────────────────────────────────────────
+# ── DEV Database ──────────────────────────────────────────────────────────────────
 
 db-init:
 	$(BACKEND) npm run db:init
 	$(BACKEND) npm run db:init:test
+
+# Preview config sync without writing (reads backend/config/clinic-config.prod.json)
+db-sync-config-dry:
+	$(BACKEND) npm run db:sync-config -- --dry-run
+
+# Push clinic-config.prod.json → clinic_config table (safe to re-run, never deletes keys)
+db-sync-config:
+	$(BACKEND) npm run db:sync-config
+
+# Same as db-sync-config but runs against the production stack on prodnet
+prod-sync-config:
+	$(COMPOSE_PROD) run --rm --no-deps \
+		-e DB_HOST=db \
+		backend-scheduler \
+		node dist/db/sync-config.js
 
 noco-bootstrap:
 	$(BACKEND) npm run noco:bootstrap
@@ -237,6 +256,38 @@ migrate-all:
 	$(BACKEND) npm run migrate:patients
 	$(BACKEND) npm run migrate:prescriptions
 
+# ── One-off prod containers (build → run → auto-destroy) ─────────────────────
+# prod-run         — uses backend-scheduler image (no Playwright — cron/DB/MinIO only)
+# prod-run-crawler — uses production-crawler image (Playwright + Chromium — migrations)
+#
+# Both run on prodnet so they reach db:5432 and minio:9000 by Docker service name.
+# Container is removed automatically on exit (--rm).
+#
+# Usage:
+#   make prod-run CMD="node dist/services/vietmis-crawler/integration/run-infra-test.js"
+#   make prod-run-crawler CMD="node dist/services/crawler/index.js --action=migrate-patients --limit=100"
+#
+prod-run:
+	$(COMPOSE_PROD) run --rm --no-deps \
+		-e DB_HOST=db \
+		-e MINIO_ENDPOINT=http://minio:9000 \
+		-e NOCODB_URL=http://nocodb:8080 \
+		backend-scheduler \
+		$(CMD)
+
+prod-run-crawler:
+	@echo "==> Building production-crawler image (Playwright + Chromium)..."
+	docker build --target production-crawler -t clinic-crawler ./backend
+	docker run --rm \
+		--network $(PROD_NETWORK) \
+		--env-file .env.production \
+		-e DB_HOST=db \
+		-e MINIO_ENDPOINT=http://minio:9000 \
+		-e NOCODB_URL=http://nocodb:8080 \
+		-v clinic-backend_cache_data:/data/cache \
+		clinic-crawler \
+		$(CMD)
+
 # ── Scheduler (run once, manual) ─────────────────────────────────────────────
 
 # List one-shot scheduler + migration commands
@@ -308,8 +359,8 @@ report-db:
 clean:
 	$(COMPOSE) down -v --remove-orphans
 
-.PHONY: prod-setup prod-migrate prod-up prod-down prod-logs prod-db-init prod-db-create prod-deploy prod-restart-auth prod-blueprint prod-noco-bootstrap prod-backup-now prod-clean \
-        setup dev down logs db-init noco-bootstrap noco-sync scout crawl-debug crawl-activities xhr-map \
+.PHONY: prod-setup prod-migrate prod-up prod-down prod-logs prod-db-init prod-db-create prod-deploy prod-restart-auth prod-blueprint prod-noco-bootstrap prod-backup-now prod-clean prod-run prod-run-crawler prod-sync-config \
+        setup dev down logs db-init db-sync-config db-sync-config-dry noco-bootstrap noco-sync scout crawl-debug crawl-activities xhr-map \
         crawl-patients-300 crawl-prescriptions-500 crawl-battle-test \
 	crawl-snapshot-patients crawl-snapshot-prescriptions crawl-test-pagination crawl-test-paginate-40 \
 	test-infra test-prescription test-prescriptions-40 migrate-prescriptions migrate-test-40 migrate-patients migrate-all \

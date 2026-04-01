@@ -78,25 +78,34 @@ class AppCacheStore {
 
     // 2. Merge schedule overrides from clinic_config
     try {
-      const rows = await query<{ key: string; value: unknown }>(
+      const rows = await query<{ key: string; value: string }>(
         `SELECT key, value FROM clinic_config
-         WHERE key IN ($1, $2, $3, $4, $5, $6)`,
+         WHERE key IN ($1, $2, $3, $4)`,
         [
-          "cron_sync_patients_schedule"  satisfies ClinicConfigKey,
-          "cron_incremental_prescription_refresh_interval_minutes" satisfies ClinicConfigKey,
-          "cron_poll_interval_minutes"   satisfies ClinicConfigKey,
-          "cron_reminder_check_schedule" satisfies ClinicConfigKey,
-          "cron_post_exam_check_schedule" satisfies ClinicConfigKey,
-          "cron_admin_digest_schedule"   satisfies ClinicConfigKey,
+          "cron_sync_patients"                    satisfies ClinicConfigKey,
+          "cron_incremental_prescription_refresh" satisfies ClinicConfigKey,
+          "cron_reminder_check"                   satisfies ClinicConfigKey,
+          "cron_post_exam_check"                  satisfies ClinicConfigKey,
         ],
       );
       for (const row of rows.rows) {
-        if (row.key === "cron_sync_patients_schedule"  && typeof row.value === "string") fromFile.cronConfig.syncPatientsSchedule  = row.value;
-        if (row.key === "cron_incremental_prescription_refresh_interval_minutes" && typeof row.value === "number") fromFile.cronConfig.incrementalPrescriptionRefreshIntervalMinutes = row.value;
-        if (row.key === "cron_poll_interval_minutes"   && typeof row.value === "number" && fromFile.cronConfig.incrementalPrescriptionRefreshIntervalMinutes === DEFAULT_CACHE.cronConfig.incrementalPrescriptionRefreshIntervalMinutes) fromFile.cronConfig.incrementalPrescriptionRefreshIntervalMinutes = row.value;
-        if (row.key === "cron_reminder_check_schedule" && typeof row.value === "string") fromFile.cronConfig.reminderCheckSchedule = row.value;
-        if (row.key === "cron_post_exam_check_schedule" && typeof row.value === "string") fromFile.cronConfig.postExamCheckSchedule = row.value;
-        if (row.key === "cron_admin_digest_schedule"   && typeof row.value === "string") fromFile.cronConfig.adminDigestSchedule   = row.value;
+        const v = row.value;
+        if (!v) continue;
+
+        let parsed: unknown = v;
+        try { parsed = JSON.parse(v); } catch { /* not JSON */ }
+        if (parsed === null || typeof parsed !== "object") continue;
+
+        const obj = parsed as Record<string, unknown>;
+        const cronExpr  = typeof obj.cron    === "string" ? obj.cron    : null;
+        const minutesVal = typeof obj.minutes === "number" ? obj.minutes : NaN;
+
+        if (row.key === "cron_sync_patients"   && cronExpr) fromFile.cronConfig.syncPatientsSchedule  = cronExpr;
+        if (row.key === "cron_reminder_check"  && cronExpr) fromFile.cronConfig.reminderCheckSchedule = cronExpr;
+        if (row.key === "cron_post_exam_check" && cronExpr) fromFile.cronConfig.postExamCheckSchedule = cronExpr;
+        if (row.key === "cron_incremental_prescription_refresh" && !isNaN(minutesVal) && minutesVal > 0) {
+          fromFile.cronConfig.incrementalPrescriptionRefreshIntervalMinutes = minutesVal;
+        }
       }
     } catch (err) {
       logger.warn(SVC, "could not read schedule config from DB — using file/defaults", { err: String(err) });

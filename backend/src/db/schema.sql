@@ -10,15 +10,15 @@
 
 CREATE TABLE IF NOT EXISTS clinic_config (
   key        VARCHAR(100) PRIMARY KEY,
-  value      JSONB        NOT NULL,
+  value      TEXT         NOT NULL,
   updated_at TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
 
 INSERT INTO clinic_config (key, value) VALUES
-  ('clinic_name',    '"Phòng Khám Cơ Xương Khớp"'),
-  ('clinic_phone',   '"0968945045"'),
-  ('db_status',      '"ok"'),
-  ('schema_version', '"0.9.2"')
+  ('clinic_name',    'Phòng Khám Cơ Xương Khớp'),
+  ('clinic_phone',   '0968945045'),
+  ('db_status',      'ok'),
+  ('schema_version', '0.9.2')
 ON CONFLICT (key) DO NOTHING;
 
 -- ── 2. Clients ────────────────────────────────────────────────────────────────
@@ -227,14 +227,13 @@ CREATE INDEX IF NOT EXISTS pw_status_active_idx  ON patient_workflows (status)
 -- Per-job enabled flags (toggle without restart) + refresh cursor.
 
 INSERT INTO clinic_config (key, value) VALUES
-  ('cron_sync_patients_enabled',     'false'),
-  ('cron_incremental_prescription_refresh_enabled', 'false'),
-  ('cron_incremental_prescription_refresh_interval_minutes', '5'),
-  ('cron_poll_new_patients_enabled', 'false'),
-  ('cron_reminder_check_enabled',    'false'),
-  ('cron_post_exam_check_enabled',   'false'),
-  ('cron_admin_digest_enabled',      'false'),
-  ('cron_last_seen_activity_code',   'null')
+  ('cron_sync_patients',                    '{"enabled":true,"cron":"0 19 * * *","note":"02:00 VN (UTC+7)"}'),
+  ('cron_incremental_prescription_refresh', '{"enabled":true,"minutes":5}'),
+  ('cron_poll_new_patients',                '{"enabled":false,"note":"legacy alias — unused"}'),
+  ('cron_reminder_check',                   '{"enabled":false,"cron":"0 8 * * *","note":"15:00 VN (UTC+7) — Zalo, disabled until integration complete"}'),
+  ('cron_post_exam_check',                  '{"enabled":false,"cron":"0 9 * * *","note":"16:00 VN (UTC+7) — Zalo, disabled until integration complete"}'),
+  ('cron_admin_digest',                     '{"enabled":false,"cron":"0 7 * * *","note":"14:00 VN (UTC+7) — Zalo, disabled until integration complete"}'),
+  ('cron_last_seen_activity_code',          '{"code":null}')
 ON CONFLICT (key) DO NOTHING;
 
 -- ── 10. Clients clinical view (v0.9.2) ──────────────────────────────────────
@@ -405,5 +404,5 @@ $$;
 
 -- ── Version bump ──────────────────────────────────────────────────────────────
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '"0.9.3"')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.9.3')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

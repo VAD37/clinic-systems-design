@@ -4,13 +4,32 @@ Backend system for Phong Kham Co Xuong Khop (Musculoskeletal and Spine Clinic, Q
 
 ---
 
+## Current Status (2026-04)
+
+### Done
+- Core backend services complete (crawler, db-sync, scheduler, workflows scaffold)
+- Production deployment tested live on Linux (Cloudflare Tunnel + Traefik + all containers)
+- Daily/hourly cron jobs deployed — awaiting live production testing over real time window
+
+### In Progress: Zalo Integration
+Main focus. Work order:
+1. Test message send (manual, against `clinic_test` DB)
+2. API + webhook end-to-end test (Zalo OA verification + inbound event)
+3. ZBS template send test
+4. Full Zalo ↔ DB integration (all paths use `clinic_test` DB until validated)
+
+### Blocked / Delayed
+- RPI4 self-hosting: waiting on hardware parts — Linux VM deployment is stand-in until then
+
+---
+
 ## Production Services
 
 | Service | Subdomain | Auth | Login credentials |
 |---|---|---|---|
 | NocoDB | `pk.DOMAIN` | NocoDB login | `ADMIN_USER` / `ADMIN_PASSWORD` |
-| MinIO console | `pks3.DOMAIN` | MinIO login | `ADMIN_USER` / `ADMIN_PASSWORD` |
-| MinIO S3 API | `pkobj.DOMAIN` | MinIO login | same as console |
+| MinIO console | `pkobj.DOMAIN` | MinIO login | `ADMIN_USER` / `ADMIN_PASSWORD` |
+| MinIO S3 API | `pks3.DOMAIN` | MinIO login | same as console |
 | Uptime Kuma | `pkmon.DOMAIN` | Kuma login | set `ADMIN_USER` / `ADMIN_PASSWORD` on first boot |
 | Authentik | `pkoauth.DOMAIN` | Authentik login | `ADMIN_USER` / `ADMIN_PASSWORD` (kept for future OIDC) |
 | OIDC callback | `pklogin.DOMAIN` | — | currently unused |

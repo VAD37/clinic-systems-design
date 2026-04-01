@@ -110,8 +110,8 @@ make prod-logs SVC=backend-zalo        # tail a specific service
 | URL | Service | Auth |
 |---|---|---|
 | `pk.vad37.com` | NocoDB | Authentik (admins + staff) |
-| `pks3.vad37.com` | MinIO console | Authentik (admins + staff) |
-| `pkobj.vad37.com` | MinIO S3 API | Authentik (admins + staff) |
+| `pkobj.vad37.com` | MinIO console | Authentik (admins + staff) |
+| `pks3.vad37.com` | MinIO S3 API | Authentik (admins + staff) |
 | `pkz7r.vad37.com` | Zalo webhook | Public (Zalo OA server calls this) |
 | `pkoauth.vad37.com` | Authentik | Public (OIDC provider) |
 | `pklogin.vad37.com` | OIDC callback | Public (traefik-forward-auth) |
