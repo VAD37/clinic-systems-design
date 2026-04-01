@@ -49,12 +49,17 @@ COPY --from=builder /app/dist ./dist
 EXPOSE 3000
 CMD ["node", "dist/index-zalo.js"]
 
-# ─── production-crawler (includes Chromium) ──────────────────────────────────
-FROM node:22-alpine AS production-crawler
-RUN apk add --no-cache chromium nss freetype harfbuzz ca-certificates ttf-freefont
-ENV PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium-browser
+# ─── production-crawler (Playwright-bundled Chromium, Debian-based) ──────────
+# Must use a glibc image — Playwright's prebuilt Chromium is glibc-only and
+# will not run on Alpine (musl). Playwright installs its own pinned Chromium
+# version so there's no dependency on the host system's browser package.
+FROM node:22-bookworm-slim AS production-crawler
 WORKDIR /app
 COPY package*.json ./
+# Skip postinstall download; we install explicitly below so the layer is cached.
+ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 RUN npm ci --omit=dev
+RUN npx playwright install --with-deps chromium
+RUN mkdir -p /data/cache
 COPY --from=builder /app/dist ./dist
 CMD ["node", "dist/services/crawler/index.js"]

@@ -1,14 +1,14 @@
 # Authentik blueprint — applied automatically on first boot by the worker.
 #
 # What this configures (zero manual UI setup needed):
-#   - Groups: admins, staff
-#   - Google Social Login source with auto-enrollment → staff group
-#     Every new Google login is automatically placed in 'staff'.
-#     To promote someone to admin: Admin UI → Directory → Groups → admins → add user.
+#   - Group: admins (single tier — all authenticated users are admins)
 #   - OAuth2/OpenID provider + application for traefik-forward-auth
-#     Access policy: user must be in 'admins' OR 'staff'
-#   - Bootstrap admin (AUTHENTIK_BOOTSTRAP_EMAIL) skips the setup wizard entirely.
-#     Add yourself to 'admins' group via Admin UI after first login.
+#     Access policy: user must be in 'admins' group
+#   - Bootstrap admin uses ADMIN_USER / ADMIN_PASSWORD (shared with NocoDB, MinIO)
+#
+# NOTE: No services currently use the OIDC middleware. Authentik is kept running
+# for future use. The oidc-auth@docker middleware is defined but not referenced
+# by any Traefik router.
 #
 # Pre-generate before first `docker compose up`:
 #   OIDC_CLIENT_ID     — python3 -c "import uuid; print(uuid.uuid4())"
@@ -24,118 +24,29 @@ metadata:
     blueprints.goauthentik.io/instantiate: "true"
 
 entries:
+  # ── Brand (sets external domain so OIDC issuer URLs use https://) ─────────────
+  # Without this, Authentik derives the issuer URL from the incoming request Host.
+  # Internal calls (traefik-forward-auth → authentik-server:9000) would return
+  # http://localhost:9000 issuer URLs → OIDC issuer mismatch error.
+  - model: authentik_brands.brand
+    state: present
+    identifiers:
+      domain: !Format ["%s", !Env DOMAIN]
+    attrs:
+      domain: !Format ["%s", !Env DOMAIN]
+      branding_title: Clinic
+      default: true
+
   # ── Groups ────────────────────────────────────────────────────────────────────
   - model: authentik_core.group
     state: present
     identifiers:
-      name: staff
-    attrs:
-      name: staff
-      is_superuser: false
-
-  - model: authentik_core.group
-    state: present
-    identifiers:
       name: admins
     attrs:
       name: admins
       is_superuser: false
 
-  # ── Enrollment flow for Google logins (auto-assigns to staff group) ───────────
-  # Stage 1: write the user and place them in the staff group automatically
-  - model: authentik_stages_user_write.userwritestage
-    state: present
-    identifiers:
-      name: clinic-google-write
-    attrs:
-      name: clinic-google-write
-      user_creation_mode: always_create
-      create_users_as_inactive: false
-      create_users_group: !Find
-        - authentik_core.group
-        - - name
-          - staff
-
-  # Stage 2: log the user in after enrollment
-  - model: authentik_stages_user_login.userloginstage
-    state: present
-    identifiers:
-      name: clinic-google-login
-    attrs:
-      name: clinic-google-login
-      session_duration: "seconds=0"
-
-  # The enrollment flow itself
-  - model: authentik_flows.flow
-    state: present
-    identifiers:
-      slug: clinic-google-enrollment
-    attrs:
-      name: Clinic Google Enrollment
-      slug: clinic-google-enrollment
-      title: Clinic
-      designation: enrollment
-      authentication: none
-
-  # Bind write stage (order 10) → enrollment flow
-  - model: authentik_flows.flowstagebinding
-    state: present
-    identifiers:
-      target: !Find
-        - authentik_flows.flow
-        - - slug
-          - clinic-google-enrollment
-      order: 10
-    attrs:
-      target: !Find
-        - authentik_flows.flow
-        - - slug
-          - clinic-google-enrollment
-      stage: !Find
-        - authentik_stages_user_write.userwritestage
-        - - name
-          - clinic-google-write
-      order: 10
-
-  # Bind login stage (order 20) → enrollment flow
-  - model: authentik_flows.flowstagebinding
-    state: present
-    identifiers:
-      target: !Find
-        - authentik_flows.flow
-        - - slug
-          - clinic-google-enrollment
-      order: 20
-    attrs:
-      target: !Find
-        - authentik_flows.flow
-        - - slug
-          - clinic-google-enrollment
-      stage: !Find
-        - authentik_stages_user_login.userloginstage
-        - - name
-          - clinic-google-login
-      order: 20
-
-  # ── Google Social Login source ─────────────────────────────────────────────
-  - model: authentik_sources_oauth.oauthsource
-    state: present
-    identifiers:
-      slug: google
-    attrs:
-      name: Google
-      slug: google
-      enabled: true
-      provider_type: google
-      consumer_key: !Env NC_GOOGLE_CLIENT_ID
-      consumer_secret: !Env NC_GOOGLE_CLIENT_SECRET
-      # New users via Google → auto-enrolled into staff group
-      enrollment_flow: !Find
-        - authentik_flows.flow
-        - - slug
-          - clinic-google-enrollment
-
-  # ── Access policy: must be in admins OR staff ─────────────────────────────────
+  # ── Access policy: must be in admins group ────────────────────────────────────
   - model: authentik_policies_expression.expressionpolicy
     state: present
     identifiers:
@@ -143,10 +54,7 @@ entries:
     attrs:
       name: clinic-group-access
       expression: |
-        return (
-          ak_is_group_member(request.user, name="admins") or
-          ak_is_group_member(request.user, name="staff")
-        )
+        return ak_is_group_member(request.user, name="admins")
 
   # ── OAuth2/OpenID provider for traefik-forward-auth ────────────────────────
   - model: authentik_providers_oauth2.oauth2provider
@@ -175,6 +83,11 @@ entries:
         - authentik_crypto.certificatekeypair
         - - name
           - authentik Self-signed Certificate
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-email]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-offline_access]]
 
   # ── Application ────────────────────────────────────────────────────────────
   - model: authentik_core.application

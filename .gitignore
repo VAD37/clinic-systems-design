@@ -52,3 +52,4 @@ venv/
 # Agents cache and tools bloat
 docs/agents/screenshots/
 .cache
+.claude/.fuse_hidden*

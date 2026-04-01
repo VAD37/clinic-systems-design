@@ -37,7 +37,7 @@ Phase 2 (active): backend foundations + crawler development.
 | [.env.example](.env.example) | Dev env var definitions |
 | [.env.example.prod](.env.example.prod) | Production env var definitions |
 | [infra/db/init-prod-dbs.sql](infra/db/init-prod-dbs.sql) | Creates `noco` + `authentik` DBs on first Postgres boot |
-| [infra/authentik/blueprints/clinic.yaml](infra/authentik/blueprints/clinic.yaml) | Authentik OIDC setup — groups, Google login, OAuth2 provider |
+| [infra/authentik/blueprints/clinic.yaml](infra/authentik/blueprints/clinic.yaml) | Authentik OIDC setup — admins group, OAuth2 provider (kept for future use) |
 | [.github/copilot-instructions.md](.github/copilot-instructions.md) | Workspace-level AI instructions |
 | [.github/skills/ts-backend-dev/SKILL.md](.github/skills/ts-backend-dev/SKILL.md) | TypeScript coding skill for this repo |
 | [backend/package.json](backend/package.json) | npm scripts — source of truth for backend commands |

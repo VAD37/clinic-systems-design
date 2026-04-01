@@ -7,14 +7,18 @@
 # TLS is terminated at Cloudflare. All internal traffic is plain HTTP.
 # No ports are opened on the RPI's firewall — cloudflared dials out.
 #
-# Protected services (Authentik OIDC via traefik-forward-auth):
-#   pk.DOMAIN          — NocoDB       (admins + staff)
-#   pks3.DOMAIN        — MinIO console (admins + staff)
-#   pkobj.DOMAIN       — MinIO S3 API  (admins + staff)
-# Public services (no auth — external callers require it):
-#   pkz7r.DOMAIN       — Zalo OA webhook (Zalo server POSTs here)
-#   pkoauth.DOMAIN     — Authentik OIDC provider
-#   pklogin.DOMAIN     — OIDC callback (traefik-forward-auth)
+# Service access model (each service handles its own auth):
+#   pk.DOMAIN          — NocoDB        (NocoDB login — ADMIN_USER/ADMIN_PASSWORD)
+#   pks3.DOMAIN        — MinIO console (MinIO login — ADMIN_USER/ADMIN_PASSWORD)
+#   pkobj.DOMAIN       — MinIO S3 API  (MinIO login — same credentials)
+#   pkmon.DOMAIN       — Uptime Kuma   (Kuma login — set ADMIN_USER/ADMIN_PASSWORD on first boot)
+#   pkz7r.DOMAIN       — Zalo webhook  (public — Zalo OA server POSTs here)
+#   pkoauth.DOMAIN     — Authentik     (admin UI — ADMIN_USER/ADMIN_PASSWORD, kept for future OIDC)
+#   pklogin.DOMAIN     — OIDC callback (traefik-forward-auth — currently unused)
+#
+# Shared admin credentials: ADMIN_USER + ADMIN_PASSWORD (from .env.production)
+# are used by NocoDB, Authentik, and MinIO. Uptime Kuma must be set manually
+# on first boot via the web UI.
 #
 # Traefik dashboard: NOT publicly routed. SSH tunnel only:
 #   ssh -L 8080:localhost:8080 pi@<rpi-ip>
@@ -26,7 +30,6 @@ services:
     container_name: clinic_db_prod
     image: postgres:16.3-alpine
     restart: unless-stopped
-    env_file: .env.production
     environment:
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
@@ -52,7 +55,6 @@ services:
     container_name: clinic_redis
     image: redis:7-alpine
     restart: unless-stopped
-    env_file: .env.production
     networks:
       - prodnet
     healthcheck:
@@ -61,17 +63,13 @@ services:
       timeout: 5s
       retries: 5
 
-  # ── Authentik (OIDC provider) ─────────────────────────────────────────────────
-  # No interactive setup needed — AUTHENTIK_BOOTSTRAP_* skips the wizard entirely.
-  # On first boot:
-  #   1. Authentik creates the admin account from AUTHENTIK_BOOTSTRAP_* env vars
-  #   2. Worker auto-applies infra/authentik/blueprints/clinic.yaml which:
-  #      - Creates groups: admins, staff
-  #      - Configures Google Social Login — every new Google login → staff group
-  #      - Creates OAuth2 provider + application with group-based access policy
-  # After first boot:
-  #   - Log in at https://pkoauth.DOMAIN with AUTHENTIK_BOOTSTRAP_EMAIL
-  #   - Add yourself to the 'admins' group: Admin UI → Directory → Groups → admins
+  # ── Authentik (OIDC provider — kept for future use) ───────────────────────────
+  # Currently no service uses OIDC middleware. Authentik is retained so the
+  # oidc-auth@docker middleware can be re-enabled on any router later.
+  #
+  # Admin login: ADMIN_USER / ADMIN_PASSWORD (shared with NocoDB, MinIO).
+  # On first boot Authentik creates the admin from AUTHENTIK_BOOTSTRAP_* vars.
+  # Blueprint (clinic.yaml) creates the 'admins' group + OAuth2 provider.
   authentik-server:
     container_name: clinic_authentik_server
     image: ghcr.io/goauthentik/server:2025.2.4
@@ -93,10 +91,14 @@ services:
       AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
       AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
       AUTHENTIK_DISABLE_STARTUP_ANALYTICS: "true"
-      # Bootstrap — skips the setup wizard, creates admin on first boot
-      AUTHENTIK_BOOTSTRAP_EMAIL: ${AUTHENTIK_BOOTSTRAP_EMAIL:?AUTHENTIK_BOOTSTRAP_EMAIL is required}
-      AUTHENTIK_BOOTSTRAP_PASSWORD: ${AUTHENTIK_BOOTSTRAP_PASSWORD:?AUTHENTIK_BOOTSTRAP_PASSWORD is required}
+      AUTHENTIK_HOST: "https://pkoauth.${DOMAIN}"
+      # Bootstrap — skips the setup wizard, creates admin on first boot (shared credentials)
+      AUTHENTIK_BOOTSTRAP_EMAIL: ${ADMIN_USER:?ADMIN_USER is required}
+      AUTHENTIK_BOOTSTRAP_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
       AUTHENTIK_BOOTSTRAP_TOKEN: ${AUTHENTIK_BOOTSTRAP_TOKEN}
+      # Trust X-Forwarded-Proto from Traefik (172.18.0.0/16 = Docker bridge network).
+      # Without this Authentik ignores the forwarded https scheme and builds http:// issuer URLs.
+      AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS: "172.16.0.0/12,127.0.0.1/32"
     volumes:
       - authentik_media:/media
       - authentik_certs:/certs
@@ -138,9 +140,11 @@ services:
       AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
       AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
       AUTHENTIK_DISABLE_STARTUP_ANALYTICS: "true"
-      AUTHENTIK_BOOTSTRAP_EMAIL: ${AUTHENTIK_BOOTSTRAP_EMAIL}
-      AUTHENTIK_BOOTSTRAP_PASSWORD: ${AUTHENTIK_BOOTSTRAP_PASSWORD}
+      AUTHENTIK_BOOTSTRAP_EMAIL: ${ADMIN_USER}
+      AUTHENTIK_BOOTSTRAP_PASSWORD: ${ADMIN_PASSWORD}
+      AUTHENTIK_HOST: "https://pkoauth.${DOMAIN}"
       AUTHENTIK_BOOTSTRAP_TOKEN: ${AUTHENTIK_BOOTSTRAP_TOKEN}
+      AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS: "172.16.0.0/12,127.0.0.1/32"
     volumes:
       - authentik_media:/media
       - authentik_certs:/certs
@@ -151,14 +155,18 @@ services:
     networks:
       - prodnet
 
-  # ── OIDC middleware (protects NocoDB, MinIO) ───────────────────────────────────
-  # All requests to protected services pass through this before reaching the backend.
-  # Only users in 'admins' or 'staff' groups (enforced by Authentik policy) get a token.
+  # ── OIDC middleware (currently unused — kept for future use) ────────────────────
+  # Defines the oidc-auth@docker forwardAuth middleware. No router currently
+  # references it. To re-enable OIDC on any service, add to its Traefik labels:
+  #   traefik.http.routers.<name>.middlewares=oidc-auth@docker
   traefik-forward-auth:
     container_name: clinic_forward_auth
     image: thomseddon/traefik-forward-auth:2
     restart: unless-stopped
-    env_file: .env.production
+    # NOTE: no env_file here — forward-auth interprets DOMAIN as an email domain
+    # whitelist, which conflicts with our DOMAIN=vad37.com. All needed vars are
+    # passed explicitly below. ${DOMAIN} references are resolved by docker compose
+    # from the --env-file flag, not from the container's runtime environment.
     depends_on:
       authentik-server:
         condition: service_healthy
@@ -166,23 +174,26 @@ services:
         condition: service_healthy
     environment:
       DEFAULT_PROVIDER: oidc
-      # Use internal Docker hostname for OIDC discovery so startup works without
-      # depending on the Cloudflare tunnel being configured first.
-      # Browser redirects still use the public domain (sourced from Authentik's own config).
-      # PROVIDERS_OIDC_ISSUER_URL: https://pkoauth.${DOMAIN}/application/o/clinic/
-      PROVIDERS_OIDC_ISSUER_URL: http://authentik-server:9000/application/o/clinic/
+      # Use public URL so Authentik builds authorization_endpoint with https:// and the
+      # public domain (not internal hostname). Authentik trusts X-Forwarded-Proto: https
+      # from Traefik via AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS. Discovery is cached at
+      # startup so the Cloudflare hairpin only happens once, not per-request.
+      PROVIDERS_OIDC_ISSUER_URL: https://pkoauth.${DOMAIN}/application/o/clinic/
       PROVIDERS_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?OIDC_CLIENT_ID is required}
       PROVIDERS_OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?OIDC_CLIENT_SECRET is required}
       SECRET: ${FORWARD_AUTH_SECRET:?FORWARD_AUTH_SECRET is required}
       AUTH_HOST: pklogin.${DOMAIN}
       COOKIE_DOMAIN: ${DOMAIN}
-      LOG_LEVEL: info
+      LOG_LEVEL: debug
+      INSECURE_COOKIE: "false"
+      # URL_PATH defaults to /_oauth — matches the strict redirect_uri in clinic.yaml blueprint
     networks:
       - prodnet
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.forward-auth.rule=Host(`pklogin.${DOMAIN}`)"
       - "traefik.http.routers.forward-auth.entrypoints=web"
+      - "traefik.http.routers.forward-auth.middlewares=oidc-auth@docker"
       - "traefik.http.services.forward-auth.loadbalancer.server.port=4181"
       - "traefik.http.middlewares.oidc-auth.forwardauth.address=http://traefik-forward-auth:4181"
       - "traefik.http.middlewares.oidc-auth.forwardauth.authResponseHeaders=X-Forwarded-User"
@@ -193,7 +204,6 @@ services:
     container_name: clinic_nocodb_prod
     image: nocodb/nocodb:0.301.5
     restart: unless-stopped
-    env_file: .env.production
     depends_on:
       db:
         condition: service_healthy
@@ -206,12 +216,6 @@ services:
       DB_QUERY_LIMIT_DEFAULT: 100
       NC_ALLOW_LOCAL_HOOKS: "true"
       NC_ALLOW_LOCAL_EXTERNAL_DBS: "true"
-      # Google OAuth — same credentials as Authentik's Google source.
-      # Users get "Sign in with Google" in NocoDB; Google session from Authentik login
-      # means no second password prompt. Add to Google Cloud Console:
-      #   Authorised redirect URI: https://pk.DOMAIN/api/v1/auth/google/callback
-      NC_GOOGLE_CLIENT_ID: ${NC_GOOGLE_CLIENT_ID}
-      NC_GOOGLE_CLIENT_SECRET: ${NC_GOOGLE_CLIENT_SECRET}
     volumes:
       - nocodb_data:/usr/app/data
     networks:
@@ -221,7 +225,7 @@ services:
       - "traefik.http.routers.nocodb.rule=Host(`pk.${DOMAIN}`)"
       - "traefik.http.routers.nocodb.entrypoints=web"
       - "traefik.http.services.nocodb.loadbalancer.server.port=8080"
-      - "traefik.http.routers.nocodb.middlewares=oidc-auth@docker"
+      # No OIDC middleware — NocoDB handles its own login (ADMIN_USER/ADMIN_PASSWORD)
 
   # ── MinIO ─────────────────────────────────────────────────────────────────────
   minio:
@@ -229,10 +233,10 @@ services:
     image: minio/minio:latest
     restart: unless-stopped
     command: server /data --console-address ":9001"
-    env_file: .env.production
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+      # Shared admin credentials — same ADMIN_USER/ADMIN_PASSWORD as NocoDB + Authentik
+      MINIO_ROOT_USER: ${ADMIN_USER:?ADMIN_USER is required}
+      MINIO_ROOT_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
     volumes:
       - minio_data:/data
     networks:
@@ -245,32 +249,34 @@ services:
       start_period: 10s
     labels:
       - "traefik.enable=true"
-      # Console (UI) — admins + staff
+      # Console (UI) — MinIO built-in login (ADMIN_USER/ADMIN_PASSWORD)
       - "traefik.http.routers.minio-console.rule=Host(`pks3.${DOMAIN}`)"
       - "traefik.http.routers.minio-console.entrypoints=web"
       - "traefik.http.routers.minio-console.service=minio-console-svc"
       - "traefik.http.services.minio-console-svc.loadbalancer.server.port=9001"
-      - "traefik.http.routers.minio-console.middlewares=oidc-auth@docker"
-      # S3 API — admins + staff (backend uses internal http://minio:9000 directly)
+      # No OIDC middleware — MinIO handles its own auth
+      # S3 API — public via Traefik (backend uses internal http://minio:9000 directly)
       - "traefik.http.routers.minio-s3.rule=Host(`pkobj.${DOMAIN}`)"
       - "traefik.http.routers.minio-s3.entrypoints=web"
       - "traefik.http.routers.minio-s3.service=minio-s3-svc"
       - "traefik.http.services.minio-s3-svc.loadbalancer.server.port=9000"
-      - "traefik.http.routers.minio-s3.middlewares=oidc-auth@docker"
+      # No OIDC middleware — MinIO handles its own auth
 
   # ── Traefik (reverse proxy) ───────────────────────────────────────────────────
   traefik:
     container_name: clinic_traefik
-    image: traefik:v3.0
+    image: traefik:v3.6
     restart: unless-stopped
-    env_file: .env.production
     command:
       - "--api.dashboard=true"
       - "--api.insecure=true"        # dashboard on :8080 — SSH tunnel access only
       - "--providers.docker=true"
       - "--providers.docker.exposedbydefault=false"
-      - "--providers.docker.network=prodnet"
+      - "--providers.docker.network=clinic-backend_prodnet"
       - "--entrypoints.web.address=:80"
+      # Trust X-Forwarded-Proto: https from cloudflared — Cloudflare terminates TLS,
+      # all internal traffic is plain HTTP. Without this Authentik sees http:// issuer.
+      - "--entrypoints.web.forwardedHeaders.insecure=true"
       - "--log.level=INFO"
       - "--accesslog=true"
     ports:
@@ -290,18 +296,18 @@ services:
   # ── Cloudflare Tunnel ─────────────────────────────────────────────────────────
   # Dials out to Cloudflare — no inbound ports needed on the RPI firewall.
   # Configure public hostnames in CF Zero Trust → Networks → Tunnels → your tunnel:
-  #   pk.DOMAIN          → http://traefik:80   (NocoDB)
-  #   pks3.DOMAIN        → http://traefik:80   (MinIO console)
-  #   pkobj.DOMAIN       → http://traefik:80   (MinIO S3 API)
-  #   pkz7r.DOMAIN       → http://traefik:80   (Zalo webhook)
-  #   pkoauth.DOMAIN     → http://traefik:80   (Authentik)
-  #   pklogin.DOMAIN     → http://traefik:80   (OIDC callback)
+  #   pk.DOMAIN          → http://traefik:80   (NocoDB — own login)
+  #   pks3.DOMAIN        → http://traefik:80   (MinIO console — own login)
+  #   pkobj.DOMAIN       → http://traefik:80   (MinIO S3 API — own login)
+  #   pkmon.DOMAIN       → http://traefik:80   (Uptime Kuma — own login)
+  #   pkz7r.DOMAIN       → http://traefik:80   (Zalo webhook — public)
+  #   pkoauth.DOMAIN     → http://traefik:80   (Authentik — future OIDC)
+  #   pklogin.DOMAIN     → http://traefik:80   (OIDC callback — currently unused)
   cloudflared:
     container_name: clinic_cloudflared
     image: cloudflare/cloudflared:latest
     restart: unless-stopped
     command: tunnel --no-autoupdate run
-    env_file: .env.production
     environment:
       TUNNEL_TOKEN: ${CF_TUNNEL_TOKEN:?CF_TUNNEL_TOKEN is required}
     depends_on:
@@ -350,7 +356,6 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    env_file: .env.production
     environment:
       PGHOST: db
       PGUSER: ${DB_USER}
@@ -371,9 +376,10 @@ services:
       - prodnet
 
   # ── Uptime Kuma (health monitoring dashboard) ─────────────────────────────────
-  # Accessible at https://pkmon.DOMAIN — protected by Authentik OIDC (admins + staff).
+  # Accessible at https://pkmon.DOMAIN — Kuma's built-in login.
+  # On first boot: create admin in the web UI using ADMIN_USER / ADMIN_PASSWORD.
+  # Kuma does NOT support env-based admin bootstrap — manual setup required once.
   # Add hostname pkmon.DOMAIN → http://traefik:80 in Cloudflare Tunnel settings.
-  # Configure monitors + email alerts in the UI after first deploy.
   uptime-kuma:
     container_name: clinic_uptime_kuma
     image: louislam/uptime-kuma:1
@@ -388,7 +394,7 @@ services:
       - "traefik.http.routers.kuma.rule=Host(`pkmon.${DOMAIN}`)"
       - "traefik.http.routers.kuma.entrypoints=web"
       - "traefik.http.services.kuma.loadbalancer.server.port=3001"
-      - "traefik.http.routers.kuma.middlewares=oidc-auth@docker"
+      # No OIDC middleware — Kuma handles its own login (set ADMIN_USER/ADMIN_PASSWORD on first boot)
 
   # ── Backend: Scheduler (cron jobs) ───────────────────────────────────────────
   # Runs all cron jobs + crawls. No public HTTP route.

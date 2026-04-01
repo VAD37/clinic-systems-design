@@ -6,18 +6,20 @@ Backend system for Phong Kham Co Xuong Khop (Musculoskeletal and Spine Clinic, Q
 
 ## Production Services
 
-| Service | Subdomain | Purpose |
-|---|---|---|
-| NocoDB | `pk.DOMAIN` | Admin data grid — patient/prescription management |
-| MinIO console | `pks3.DOMAIN` | S3 object storage UI — prescription images |
-| MinIO S3 API | `pkobj.DOMAIN` | S3 API endpoint — backend uploads here |
-| Authentik | `pkoauth.DOMAIN` | OIDC provider — login page, user/group management |
-| OIDC callback | `pklogin.DOMAIN` | traefik-forward-auth callback — do not open directly |
-| Zalo webhook | `pkz7r.DOMAIN` | Public endpoint — Zalo OA server POSTs inbound messages here |
-| Traefik dashboard | SSH tunnel only | Reverse proxy admin — `ssh -L 8080:localhost:8080 user@host` |
+| Service | Subdomain | Auth | Login credentials |
+|---|---|---|---|
+| NocoDB | `pk.DOMAIN` | NocoDB login | `ADMIN_USER` / `ADMIN_PASSWORD` |
+| MinIO console | `pks3.DOMAIN` | MinIO login | `ADMIN_USER` / `ADMIN_PASSWORD` |
+| MinIO S3 API | `pkobj.DOMAIN` | MinIO login | same as console |
+| Uptime Kuma | `pkmon.DOMAIN` | Kuma login | set `ADMIN_USER` / `ADMIN_PASSWORD` on first boot |
+| Authentik | `pkoauth.DOMAIN` | Authentik login | `ADMIN_USER` / `ADMIN_PASSWORD` (kept for future OIDC) |
+| OIDC callback | `pklogin.DOMAIN` | — | currently unused |
+| Zalo webhook | `pkz7r.DOMAIN` | public | Zalo OA server POSTs here |
+| Traefik dashboard | SSH tunnel only | basic auth | `TRAEFIK_DASHBOARD_AUTH` |
 
-All services except the Zalo webhook are protected by Authentik OIDC (Google login or username/password).
-Users must be in the `admins` or `staff` group in Authentik to access them.
+Each service handles its own authentication. `ADMIN_USER` and `ADMIN_PASSWORD`
+(from `.env.production`) are shared across NocoDB, Authentik, MinIO, and Uptime Kuma.
+Authentik is retained for future OIDC use but no service currently uses its middleware.
 
 ---
 
@@ -38,11 +40,12 @@ TLS terminates at Cloudflare. All internal traffic is plain HTTP.
 |---|---|---|
 | `clinic_db_prod` | postgres:16 | Primary database (clinic, noco, authentik schemas) |
 | `clinic_redis` | redis:7 | Session/cache store for Authentik |
-| `clinic_authentik_server` | goauthentik/server | OIDC provider web server |
+| `clinic_authentik_server` | goauthentik/server | OIDC provider web server (future use) |
 | `clinic_authentik_worker` | goauthentik/server | Background jobs — blueprint apply, emails |
-| `clinic_forward_auth` | thomseddon/traefik-forward-auth | OIDC auth middleware for Traefik |
-| `clinic_nocodb_prod` | nocodb/nocodb | Data grid UI |
-| `clinic_minio_prod` | minio/minio | Object storage (prescription images) |
+| `clinic_forward_auth` | thomseddon/traefik-forward-auth | OIDC middleware (future use — currently no router uses it) |
+| `clinic_nocodb_prod` | nocodb/nocodb | Data grid UI — own login |
+| `clinic_minio_prod` | minio/minio | Object storage — own login |
+| `clinic_uptime_kuma` | louislam/uptime-kuma | Health monitoring dashboard — own login |
 | `clinic_traefik` | traefik:v3 | Reverse proxy — routes by Host header, reads Docker labels |
 | `clinic_cloudflared` | cloudflare/cloudflared | Tunnel agent — dials out to Cloudflare edge |
 | `clinic_backend_zalo` | (local build) | Zalo inbound webhook server |
@@ -70,14 +73,15 @@ Do this once before first deploy.
 3. Copy the tunnel token from the install command shown — paste it into `.env.production` as `CF_TUNNEL_TOKEN`
 4. In the tunnel's **Public Hostnames** tab, add one entry per service:
 
-| Subdomain | Domain | Service URL |
-|---|---|---|
-| `pk` | `yourdomain.com` | `http://traefik:80` |
-| `pks3` | `yourdomain.com` | `http://traefik:80` |
-| `pkobj` | `yourdomain.com` | `http://traefik:80` |
-| `pkoauth` | `yourdomain.com` | `http://traefik:80` |
-| `pklogin` | `yourdomain.com` | `http://traefik:80` |
-| `pkz7r` | `yourdomain.com` | `http://traefik:80` |
+| Subdomain | Domain | Service URL | Auth |
+|---|---|---|---|
+| `pk` | `yourdomain.com` | `http://traefik:80` | NocoDB login |
+| `pks3` | `yourdomain.com` | `http://traefik:80` | MinIO login |
+| `pkobj` | `yourdomain.com` | `http://traefik:80` | MinIO login |
+| `pkmon` | `yourdomain.com` | `http://traefik:80` | Kuma login |
+| `pkoauth` | `yourdomain.com` | `http://traefik:80` | Authentik login |
+| `pklogin` | `yourdomain.com` | `http://traefik:80` | (unused) |
+| `pkz7r` | `yourdomain.com` | `http://traefik:80` | public |
 
 All entries point to `http://traefik:80`. Traefik reads the Host header and routes to the correct container.
 
@@ -117,6 +121,9 @@ htpasswd -nb admin yourpassword
 # example output: admin:$apr1$xyz$abc → store as admin:$$apr1$$xyz$$abc
 ```
 
+`ADMIN_USER` + `ADMIN_PASSWORD` are shared across NocoDB, Authentik, MinIO, and Uptime Kuma.
+Postgres uses separate `DB_USER` / `DB_PASSWORD`.
+
 ### 2. Start the stack
 
 ```bash
@@ -129,7 +136,7 @@ What `prod-setup` does:
 3. `npm run db:init` — creates the `clinic` schema tables (patients, prescriptions, workflows, etc.)
 4. `docker compose up -d` — starts all containers (Authentik, NocoDB, MinIO, Traefik, cloudflared, backends)
 
-### 3. Apply the Authentik OIDC blueprint
+### 3. Apply the Authentik OIDC blueprint (optional — for future OIDC use)
 
 Wait ~30 seconds for the Authentik worker to finish its migrations, then:
 
@@ -139,11 +146,12 @@ make prod-blueprint
 
 What `prod-blueprint` does:
 1. `ak apply_blueprint /blueprints/custom/clinic.yaml` — creates inside Authentik:
-   - Groups: `admins`, `staff`
-   - Google Social Login source (new Google logins auto-join `staff`)
+   - Group: `admins`
    - OAuth2/OpenID provider with `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` from env
-   - Application `clinic` with group-access policy (must be in `admins` or `staff`)
+   - Application `clinic` with admin-only access policy
 2. Restarts `traefik-forward-auth` so it picks up the new OIDC discovery endpoint
+
+No service currently uses the OIDC middleware. This step prepares Authentik for future use.
 
 > Safe to re-run at any time — all blueprint entries are idempotent (`state: present`).
 
@@ -155,12 +163,13 @@ make prod-noco-bootstrap
 
 Registers the `clinic` Postgres database as a data source inside NocoDB and creates the base. Runs inside a one-off container on the production network so it reaches `db` and `nocodb` by Docker service name.
 
-### 5. Add yourself to the admins group
+### 5. Set up Uptime Kuma (first boot)
 
-1. Open `https://pkoauth.DOMAIN` and log in with `AUTHENTIK_BOOTSTRAP_EMAIL` / `AUTHENTIK_BOOTSTRAP_PASSWORD`
-2. Go to **Admin UI → Directory → Groups → admins → Add member** → add your user
+1. Open `https://pkmon.DOMAIN` in a browser
+2. Create the admin account using the same `ADMIN_USER` (email) and `ADMIN_PASSWORD` from `.env.production`
+3. Configure monitors + email alerts in the UI
 
-After this, you can log in to NocoDB and MinIO via Google or password.
+> Uptime Kuma does NOT support env-based admin setup — this must be done manually once.
 
 ### 6. Run the initial patient migration (optional)
 
