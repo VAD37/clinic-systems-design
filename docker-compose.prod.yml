@@ -8,10 +8,10 @@
 # No inbound ports needed on the host firewall — cloudflared dials out.
 #
 # Public services (via Cloudflare Tunnel → Traefik):
-#   pkz7r.DOMAIN       — Zalo webhook  (public — Zalo OA server POSTs here)
-#   pk.DOMAIN          — NocoDB        (NocoDB login — ADMIN_USER/ADMIN_PASSWORD)
-#   pks3.DOMAIN        — MinIO console (MinIO login — ADMIN_USER/ADMIN_PASSWORD)
-#   pkobj.DOMAIN       — MinIO S3 API  (MinIO login — same credentials)
+#   pkz7r.DOMAIN       — Zalo webhook   (public — Zalo OA server POSTs here)
+#   pk.DOMAIN          — NocoDB         (NocoDB login — ADMIN_USER/ADMIN_PASSWORD)
+#   pks3.DOMAIN        — MinIO S3 API   (S3 client endpoint)
+#   pkobj.DOMAIN       — MinIO console  (MinIO login — ADMIN_USER/ADMIN_PASSWORD)
 #
 # Also accessible via Tailscale direct ports (same services, bypass Traefik):
 #   :8010              — NocoDB
@@ -261,6 +261,8 @@ services:
     environment:
       MINIO_ROOT_USER: ${ADMIN_USER:?ADMIN_USER is required}
       MINIO_ROOT_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
+      # # Browser requests against S3 API are redirected to console URL.
+      # MINIO_BROWSER_REDIRECT_URL: https://pkobj.${DOMAIN}
     ports:
       - "0.0.0.0:9000:9000"   # S3 API  (Tailscale direct)
       - "0.0.0.0:9001:9001"   # Console (Tailscale direct)
@@ -276,7 +278,7 @@ services:
       start_period: 10s
     labels:
       - "traefik.enable=true"
-      # Console UI (disable, only through tailscale — no public access needed):
+      # Console UI (public via pkobj.DOMAIN):
       # - "traefik.http.routers.minio-console.rule=Host(`pkobj.${DOMAIN}`)"
       # - "traefik.http.routers.minio-console.entrypoints=web"
       # - "traefik.http.routers.minio-console.service=minio-console-svc"
@@ -324,8 +326,8 @@ services:
   # Configure in CF Zero Trust → Networks → Tunnels → your tunnel → Public Hostnames:
   #   pkz7r.DOMAIN       → http://traefik:80   (Zalo webhook — public)
   #   pk.DOMAIN          → http://traefik:80   (NocoDB — own login)
-  #   pks3.DOMAIN        → http://traefik:80   (MinIO console — own login)
-  #   pkobj.DOMAIN       → http://traefik:80   (MinIO S3 API — own login)
+  #   pks3.DOMAIN        → http://traefik:80   (MinIO S3 API)
+  #   pkobj.DOMAIN       → http://traefik:80   (MinIO console — own login)
   #
   # Disabled (remove from tunnel config until services are re-enabled):
   #   pkmon.DOMAIN       — Uptime Kuma  (profiles: disabled)
