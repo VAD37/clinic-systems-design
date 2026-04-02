@@ -37,9 +37,9 @@ services:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
     ports:
-      # Localhost-only — lets host scripts (db:init, prod-migrate) reach Postgres.
+      # Bound to all interfaces so Tailscale (100.x.x.x) can reach Postgres directly.
       # Not reachable from the internet; Cloudflare tunnel only forwards HTTP.
-      - "127.0.0.1:5432:5432"
+      - "0.0.0.0:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/db/init-prod-dbs.sql:/docker-entrypoint-initdb.d/10-init-prod-dbs.sql:ro
