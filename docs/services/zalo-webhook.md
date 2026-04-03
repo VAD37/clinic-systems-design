@@ -1,0 +1,85 @@
+---
+name: zalo-webhook-service
+description: Service contract for the Zalo inbound webhook handler — receives OA events, dispatches admin commands, always returns 200 before doing work.
+---
+
+# Zalo Webhook Service
+
+Handles incoming Zalo Official Account (OA) webhook events.
+Mounted on the Express server in `src/index-zalo.ts` (prod: `backend-zalo` container).
+
+**Shared lib:** [docs/services/zalo-library.md](zalo-library.md) — all outbound Zalo API calls go through there  
+**Shared:** `shared/runner.ts` · `shared/logger.ts` · `shared/config.ts`
+
+---
+
+## File map
+
+| File | Purpose |
+|---|---|
+| `webhook.ts` | Route registration + event dispatch + admin command handling |
+
+---
+
+## Routes registered on Express
+
+| Route | Method | Purpose |
+|---|---|---|
+| `/webhook/zalo` | GET | Responds to Zalo OA verification challenge (`hub.challenge`) |
+| `/webhook/zalo` | POST | Receives live events — dispatches async, responds 200 immediately |
+
+---
+
+## Event dispatch
+
+| Event name | Handler |
+|---|---|
+| `user_send_text` | Extracts `.message.text`, passes to `handleCommand()` |
+| _(all others)_ | Ignored — not yet handled |
+
+**Contract:** POST handler always returns `200 { status: "received" }` before doing any work.
+`handleEvent()` runs async in the background. Errors are swallowed at the top level — never propagate to the HTTP response. This prevents Zalo from retrying and creating duplicate events.
+
+---
+
+## Admin commands
+
+Format: `/command [args]` sent as a Zalo chat message.
+
+| Command | Handler | Status |
+|---|---|---|
+| `/crawl debug` | `crawlerDebug()` from `vietmis-crawler/index.ts` | Working |
+| `/crawl export` | `crawlerExportPatients()` | Not yet exported from crawler |
+| `/crawl search <name>` | `crawlerSearch(arg)` | Not yet exported from crawler |
+
+Matching: `withoutSlash.startsWith(cmd)` — everything after the command keyword becomes `args`.
+All handlers wrapped in `shared/runner.ts` `runService()`.
+
+---
+
+## Current gaps
+
+| Gap | File to update |
+|---|---|
+| `crawlerExportPatients` not exported | `vietmis-crawler/index.ts` |
+| `crawlerSearch` not exported | `vietmis-crawler/index.ts` |
+| No other event types handled (`follow`, `unfollow`, `payment`) | `webhook.ts` |
+| No outbound Zalo API client (cannot send reply messages) | needs new file |
+
+---
+
+## Adding a new command
+
+1. Add entry to `COMMANDS` map in `webhook.ts`
+2. Ensure the handler function is exported from `vietmis-crawler/index.ts` (if it calls crawler)
+3. Wrap long-running work in `runService()` from `shared/runner.ts`
+
+---
+
+## Testing
+
+| What | Level | Notes |
+|---|---|---|
+| `handleCommand()` dispatch | Unit | Mock `COMMANDS` map — no browser, no network |
+| Webhook endpoint response | Unit | Supertest against Express app — assert 200 before handler finishes |
+| Live Zalo events | Integration | Requires `ngrok` or tunnel + Zalo OA test account |
