@@ -1,6 +1,6 @@
 import { query } from "../../db/client";
 import { logger } from "../../shared/logger";
-import { createWorkflow } from "../../shared/db/workflows";
+import { upsertPatientWorkflow, createWorkflowEvent, hasWorkflowEvent } from "../../shared/db/workflows";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
 import { getLoggedInPage } from "../vietmis-crawler/auth";
 import {
@@ -47,30 +47,25 @@ async function getPatientLink(patientCode: string): Promise<PatientLinkRow | nul
 }
 
 async function ensurePostExamWorkflow(
-  clientId: string,
+  clientId:         string,
+  patientCode:      string,
   prescriptionCode: string,
+  nextExamDateUnix: number | null,
 ): Promise<void> {
-  const existing = await query<{ id: string }>(
-    `SELECT id FROM patient_workflows
-      WHERE patient_id = $1
-        AND workflow = 'post_exam'
-        AND metadata->>'prescription_code' = $2
-        AND status NOT IN ('done', 'failed')
-      LIMIT 1`,
-    [clientId, prescriptionCode],
-  );
+  const workflowId = await upsertPatientWorkflow({ patientId: clientId, patientCode });
 
-  if (existing.rows.length > 0) {
+  // Skip if prescription_delivery event already exists for this prescription
+  if (await hasWorkflowEvent(workflowId, prescriptionCode, "prescription_delivery")) {
     return;
   }
 
   const scheduledAt = new Date(Date.now() + 10 * 60 * 1000);
-  await createWorkflow({
-    clientId,
-    workflow: "post_exam",
-    stage: "medicine_delivery",
+  await createWorkflowEvent({
+    workflowId,
+    prescriptionCode,
+    eventType:  "prescription_delivery",
+    payload:    { next_exam_date_unix: nextExamDateUnix },
     scheduledAt,
-    metadata: { prescription_code: prescriptionCode },
   });
 }
 
@@ -143,7 +138,13 @@ export async function runIncrementalPrescriptionRefresh(
           continue;
         }
 
-        await ensurePostExamWorkflow(patientLink.client_id, prescriptionCode);
+        const nextExamRes = await query<{ next_exam_date: number | null }>(
+          "SELECT next_exam_date FROM vietmis_prescriptions WHERE prescription_code = $1",
+          [prescriptionCode],
+        );
+        const nextExamDateUnix = nextExamRes.rows[0]?.next_exam_date ?? null;
+
+        await ensurePostExamWorkflow(patientLink.client_id, patientCode, prescriptionCode, nextExamDateUnix);
         logger.info(SVC, `Prescription synced: ${prescriptionCode}`);
       } catch (err) {
         summary.failed++;
