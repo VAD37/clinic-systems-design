@@ -230,7 +230,7 @@ CREATE INDEX IF NOT EXISTS pw_patient_code_idx ON patient_workflows (patient_cod
 CREATE TABLE IF NOT EXISTS patient_workflow_events (
   id               UUID         PRIMARY KEY,           -- UUIDv7
   workflow_id      UUID         NOT NULL REFERENCES patient_workflows(id) ON DELETE CASCADE,
-  prescription_code TEXT        NOT NULL,              -- groups events by visit cycle
+  prescription_code TEXT         NOT NULL,              -- groups events by visit cycle
   event_type       TEXT         NOT NULL,              -- 'prescription_delivery' | 'appointment_reminder' | 'post_checkup'
   status           TEXT         NOT NULL DEFAULT 'pending'
                    CHECK (status IN ('pending', 'running', 'done', 'failed', 'skipped')),
@@ -255,6 +255,7 @@ INSERT INTO clinic_config (key, value) VALUES
   ('cron_poll_new_patients',                '{"enabled":false,"note":"legacy alias — unused"}'),
   ('cron_reminder_check',                   '{"enabled":false,"cron":"0 23 * * *","note":"06:00 VN (UTC+7) — appointment reminders, disabled until Zalo integration complete"}'),
   ('cron_post_exam_check',                  '{"enabled":false,"cron":"0 12 * * *","note":"19:00 VN (UTC+7) — post-checkup messages, disabled until Zalo integration complete"}'),
+  ('workflow_post_exam_enabled',             '"true"'),
   ('cron_admin_digest',                     '{"enabled":false,"cron":"0 7 * * *","note":"14:00 VN (UTC+7) — Zalo, disabled until integration complete"}'),
   ('cron_last_seen_activity_code',          '{"code":null}')
 ON CONFLICT (key) DO NOTHING;
