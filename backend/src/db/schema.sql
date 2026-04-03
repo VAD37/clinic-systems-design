@@ -209,29 +209,42 @@ CREATE INDEX IF NOT EXISTS zm_contact_id_idx  ON zalo_messages (zalo_contact_id)
 CREATE INDEX IF NOT EXISTS zm_direction_idx   ON zalo_messages (direction, sent_at);
 
 -- ── 8. Patient Workflows ───────────────────────────────────────────────────────
--- Source of truth for all workflow state. One row per active operation.
--- Multiple rows per patient are valid (e.g. medicine_delivery + return_reminder coexist).
--- NocoDB: link patient_id → clients for inline display of patient name, phone, etc.
+-- One row per patient. Source of truth for workflow identity.
+-- State is derived by querying patient_workflow_events.
 
 CREATE TABLE IF NOT EXISTS patient_workflows (
   id           UUID         PRIMARY KEY,           -- UUIDv7, generated in app code
-  patient_id   UUID         NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
-  workflow     TEXT         NOT NULL,              -- 'post_exam'
-  stage        TEXT         NOT NULL,              -- 'medicine_delivery' | 'return_reminder' | 'post_checkup'
-  status       TEXT         NOT NULL DEFAULT 'pending'
-               CHECK (status IN ('pending', 'running', 'paused', 'done', 'failed')),
-  scheduled_at TIMESTAMPTZ,                        -- when to act (null = immediately)
-  metadata     JSONB        NOT NULL DEFAULT '{}', -- prescription_code, retry_count, zalo_msg_id, etc.
+  patient_id   UUID         NOT NULL UNIQUE REFERENCES clients(id) ON DELETE CASCADE,
+  patient_code TEXT         NOT NULL UNIQUE,       -- FK-equivalent to vietmis_patients.patient_code
   created_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS pw_patient_id_idx     ON patient_workflows (patient_id);
-CREATE INDEX IF NOT EXISTS pw_status_sched_idx   ON patient_workflows (scheduled_at)
+CREATE INDEX IF NOT EXISTS pw_patient_code_idx ON patient_workflows (patient_code);
+
+-- ── 8b. Patient Workflow Events ────────────────────────────────────────────────
+-- Append-only event log. One event per action per prescription cycle.
+-- event_type is plain TEXT (not PG enum) — add new types without migration.
+-- Unique constraint prevents duplicate events per cycle.
+
+CREATE TABLE IF NOT EXISTS patient_workflow_events (
+  id               UUID         PRIMARY KEY,           -- UUIDv7
+  workflow_id      UUID         NOT NULL REFERENCES patient_workflows(id) ON DELETE CASCADE,
+  prescription_code TEXT         NOT NULL,              -- groups events by visit cycle
+  event_type       TEXT         NOT NULL,              -- 'prescription_delivery' | 'appointment_reminder' | 'post_checkup'
+  status           TEXT         NOT NULL DEFAULT 'pending'
+                   CHECK (status IN ('pending', 'running', 'done', 'failed', 'skipped')),
+  scheduled_at     TIMESTAMPTZ,                        -- when to fire (NULL = immediately)
+  executed_at      TIMESTAMPTZ,                        -- when it actually ran
+  payload          JSONB        NOT NULL DEFAULT '{}', -- minimal timing config only
+  created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+  UNIQUE (workflow_id, prescription_code, event_type)  -- one per type per cycle
+);
+
+CREATE INDEX IF NOT EXISTS pwe_workflow_id_idx    ON patient_workflow_events (workflow_id);
+CREATE INDEX IF NOT EXISTS pwe_status_sched_idx   ON patient_workflow_events (status, scheduled_at)
   WHERE status = 'pending';
-CREATE INDEX IF NOT EXISTS pw_workflow_stage_idx ON patient_workflows (workflow, stage);
-CREATE INDEX IF NOT EXISTS pw_status_active_idx  ON patient_workflows (status)
-  WHERE status IN ('pending', 'running');
+CREATE INDEX IF NOT EXISTS pwe_type_status_idx    ON patient_workflow_events (event_type, status);
 
 -- ── 9. Cron toggle + activity cursor keys ─────────────────────────────────────
 -- Per-job enabled flags (toggle without restart) + refresh cursor.
@@ -240,8 +253,9 @@ INSERT INTO clinic_config (key, value) VALUES
   ('cron_sync_patients',                    '{"enabled":true,"cron":"0 19 * * *","note":"02:00 VN (UTC+7)"}'),
   ('cron_incremental_prescription_refresh', '{"enabled":true,"minutes":5}'),
   ('cron_poll_new_patients',                '{"enabled":false,"note":"legacy alias — unused"}'),
-  ('cron_reminder_check',                   '{"enabled":false,"cron":"0 8 * * *","note":"15:00 VN (UTC+7) — Zalo, disabled until integration complete"}'),
-  ('cron_post_exam_check',                  '{"enabled":false,"cron":"0 9 * * *","note":"16:00 VN (UTC+7) — Zalo, disabled until integration complete"}'),
+  ('cron_reminder_check',                   '{"enabled":false,"cron":"0 23 * * *","note":"06:00 VN (UTC+7) — appointment reminders, disabled until Zalo integration complete"}'),
+  ('cron_post_exam_check',                  '{"enabled":false,"cron":"0 12 * * *","note":"19:00 VN (UTC+7) — post-checkup messages, disabled until Zalo integration complete"}'),
+  ('workflow_post_exam_enabled',             '"true"'),
   ('cron_admin_digest',                     '{"enabled":false,"cron":"0 7 * * *","note":"14:00 VN (UTC+7) — Zalo, disabled until integration complete"}'),
   ('cron_last_seen_activity_code',          '{"code":null}')
 ON CONFLICT (key) DO NOTHING;

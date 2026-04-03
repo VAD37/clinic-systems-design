@@ -1,6 +1,12 @@
 import { query } from "../../db/client";
 import { logger } from "../../shared/logger";
-import { createWorkflow } from "../../shared/db/workflows";
+import {
+  upsertPatientWorkflow,
+  createWorkflowEvent,
+  hasWorkflowEvent,
+  supersedePendingEvents,
+}                          from "../../shared/db/workflows";
+import { runPendingPrescriptionDeliveries } from "../workflows/run-workflow";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
 import { getLoggedInPage } from "../vietmis-crawler/auth";
 import {
@@ -46,33 +52,6 @@ async function getPatientLink(patientCode: string): Promise<PatientLinkRow | nul
   return res.rows[0] ?? null;
 }
 
-async function ensurePostExamWorkflow(
-  clientId: string,
-  prescriptionCode: string,
-): Promise<void> {
-  const existing = await query<{ id: string }>(
-    `SELECT id FROM patient_workflows
-      WHERE patient_id = $1
-        AND workflow = 'post_exam'
-        AND metadata->>'prescription_code' = $2
-        AND status NOT IN ('done', 'failed')
-      LIMIT 1`,
-    [clientId, prescriptionCode],
-  );
-
-  if (existing.rows.length > 0) {
-    return;
-  }
-
-  const scheduledAt = new Date(Date.now() + 10 * 60 * 1000);
-  await createWorkflow({
-    clientId,
-    workflow: "post_exam",
-    stage: "medicine_delivery",
-    scheduledAt,
-    metadata: { prescription_code: prescriptionCode },
-  });
-}
 
 export async function runIncrementalPrescriptionRefresh(
   opts: IncrementalPrescriptionRefreshOpts = {},
@@ -143,12 +122,48 @@ export async function runIncrementalPrescriptionRefresh(
           continue;
         }
 
-        await ensurePostExamWorkflow(patientLink.client_id, prescriptionCode);
+        // Upsert patient workflow (one row per patient)
+        const workflowId = await upsertPatientWorkflow({
+          patientId:   patientLink.client_id,
+          patientCode,
+        });
+
+        // Skip old pending events from previous cycles
+        await supersedePendingEvents(workflowId, prescriptionCode);
+
+        // Create prescription_delivery event if not already registered
+        const alreadyExists = await hasWorkflowEvent(
+          workflowId, prescriptionCode, "prescription_delivery",
+        );
+        if (!alreadyExists) {
+          // Fetch next_exam_date fresh from DB after sync
+          const prescRow = await query<{ next_exam_date_unix: number | null }>(
+            "SELECT next_exam_date_unix FROM vietmis_prescriptions WHERE prescription_code = $1",
+            [prescriptionCode],
+          );
+          const nextExamDateUnix = prescRow.rows[0]?.next_exam_date_unix ?? null;
+
+          await createWorkflowEvent({
+            workflowId,
+            prescriptionCode,
+            eventType:   "prescription_delivery",
+            payload:     { next_exam_date_unix: nextExamDateUnix },
+            scheduledAt: new Date(Date.now() + 10 * 60 * 1000), // +10 min
+          });
+          logger.info(SVC, `prescription_delivery event created for ${prescriptionCode}`);
+        }
         logger.info(SVC, `Prescription synced: ${prescriptionCode}`);
       } catch (err) {
         summary.failed++;
         logger.error(SVC, `Failed incremental sync for ${prescriptionCode}`, { err: String(err) });
       }
+    }
+
+    // Fire any prescription_delivery events that are now due (covers the +10 min events
+    // from previous runs that have since matured)
+    const deliverySummary = await runPendingPrescriptionDeliveries();
+    if (deliverySummary.processed > 0) {
+      logger.info(SVC, "prescription deliveries fired", deliverySummary);
     }
 
     logger.info(SVC, "Incremental prescription refresh complete", summary);

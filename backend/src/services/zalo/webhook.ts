@@ -1,16 +1,27 @@
 import type { Express, Request, Response } from "express";
 import { runService } from "../../shared/runner";
 import { crawlerDebug } from "../vietmis-crawler";
+import { runWorkflowForPrescription, runPendingPostCheckups } from "../workflows/run-workflow";
 
 /**
  * Commands the admin can send via Zalo chat.
  * Format: /command [args]
  *
- * /crawl debug   — open headed browser for manual inspection
+ * /crawl debug                  — open headed browser for manual inspection
+ * /workflow post-exam run       — run all due post_checkup events (same as cron)
+ * /workflow post-exam run DT123456 — manually trigger workflow for a specific prescription
  * TODO: /crawl export, /crawl search (not yet implemented)
  */
 const COMMANDS: Record<string, (args: string) => Promise<void>> = {
   "crawl debug": () => crawlerDebug(),
+  "workflow post-exam run": async (args: string) => {
+    const prescriptionCode = args.trim();
+    if (prescriptionCode) {
+      await runWorkflowForPrescription(prescriptionCode);
+    } else {
+      await runPendingPostCheckups({ enabled: true });
+    }
+  },
 };
 
 export function registerZaloWebhook(app: Express): void {

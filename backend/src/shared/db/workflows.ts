@@ -1,139 +1,205 @@
 /**
- * shared/db/workflows.ts — Type-safe helpers for patient_workflows table.
+ * shared/db/workflows.ts — Type-safe helpers for patient_workflows + patient_workflow_events.
  *
  * Called by:
- *   services/workflows/     (advance/fail stages, read pending rows)
- *   services/scheduler/     (createWorkflow when new prescription detected)
+ *   services/workflows/   (create events, query pending, mark transitions)
+ *   services/scheduler/   (upsert workflow when new prescription detected)
  *
  * Never import from services/ — this is a shared library.
  */
 
 import { query } from "../../db/client";
 import { v7 as uuidv7 } from "uuid";
-import type { PatientWorkflow } from "../schema";
+import type { PatientWorkflow, PatientWorkflowEvent, WorkflowEventStatus } from "../schema";
 
-// ── WorkflowWithClient — join result used by stage runners ────────────────────
+// ── Join result used by event handlers ───────────────────────────────────────
 
-export type WorkflowWithClient = PatientWorkflow & {
-  client_phone_normalized: string | null;
-  client_zalo_contact_id:  number | null;
-  client_full_name:        string | null;
+export type WorkflowEventWithPatient = PatientWorkflowEvent & {
+  patient_id:              string;        // from patient_workflows
+  patient_code:            string;        // from patient_workflows
+  client_full_name:        string | null; // from clients
+  client_phone_normalized: string | null; // from clients
+  client_zalo_contact_id:  string | null; // from clients
 };
 
-// ── Create ────────────────────────────────────────────────────────────────────
+// ── Upsert patient workflow (one per patient) ────────────────────────────────
 
-export async function createWorkflow(opts: {
-  clientId:    string;
-  workflow:    string;
-  stage:       string;
-  scheduledAt?: Date | null;
-  metadata?:   Record<string, unknown>;
+export async function upsertPatientWorkflow(opts: {
+  patientId:   string;
+  patientCode: string;
 }): Promise<string> {
   const id = uuidv7();
   await query(
-    `INSERT INTO patient_workflows
-       (id, patient_id, workflow, stage, status, scheduled_at, metadata)
-     VALUES ($1, $2, $3, $4, 'pending', $5, $6)`,
-    [
-      id,
-      opts.clientId,
-      opts.workflow,
-      opts.stage,
-      opts.scheduledAt ?? null,
-      JSON.stringify(opts.metadata ?? {}),
-    ],
+    `INSERT INTO patient_workflows (id, patient_id, patient_code)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (patient_id) DO UPDATE SET updated_at = NOW()`,
+    [id, opts.patientId, opts.patientCode],
   );
-  return id;
+  const res = await query<{ id: string }>(
+    "SELECT id FROM patient_workflows WHERE patient_id = $1",
+    [opts.patientId],
+  );
+  return res.rows[0]!.id;
 }
 
-// ── Status transitions ────────────────────────────────────────────────────────
+export async function getWorkflowByPatientCode(
+  patientCode: string,
+): Promise<PatientWorkflow | null> {
+  const res = await query<PatientWorkflow>(
+    "SELECT * FROM patient_workflows WHERE patient_code = $1",
+    [patientCode],
+  );
+  return res.rows[0] ?? null;
+}
 
-export async function markRunning(id: string): Promise<void> {
+// ── Events ───────────────────────────────────────────────────────────────────
+
+export async function createWorkflowEvent(opts: {
+  workflowId:       string;
+  prescriptionCode: string;
+  eventType:        string;
+  payload:          Record<string, unknown>;
+  scheduledAt?:     Date | null;
+}): Promise<string> {
+  const id = uuidv7();
   await query(
-    `UPDATE patient_workflows SET status = 'running', updated_at = NOW() WHERE id = $1`,
-    [id],
+    `INSERT INTO patient_workflow_events
+       (id, workflow_id, prescription_code, event_type, payload, scheduled_at)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (workflow_id, prescription_code, event_type) DO NOTHING`,
+    [id, opts.workflowId, opts.prescriptionCode, opts.eventType,
+     JSON.stringify(opts.payload), opts.scheduledAt ?? null],
   );
+  const res = await query<{ id: string }>(
+    `SELECT id FROM patient_workflow_events
+      WHERE workflow_id = $1 AND prescription_code = $2 AND event_type = $3`,
+    [opts.workflowId, opts.prescriptionCode, opts.eventType],
+  );
+  return res.rows[0]!.id;
 }
 
-export async function advanceStage(
-  id:          string,
-  nextStage:   string,
-  scheduledAt: Date | null                = null,
-  metadata:    Record<string, unknown>   = {},
-): Promise<void> {
-  await query(
-    `UPDATE patient_workflows SET
-       stage        = $2,
-       status       = 'pending',
-       scheduled_at = $3,
-       metadata     = $4,
-       updated_at   = NOW()
-     WHERE id = $1`,
-    [id, nextStage, scheduledAt, JSON.stringify(metadata)],
+export async function hasWorkflowEvent(
+  workflowId:       string,
+  prescriptionCode: string,
+  eventType:        string,
+): Promise<boolean> {
+  const res = await query<{ exists: boolean }>(
+    `SELECT EXISTS(
+       SELECT 1 FROM patient_workflow_events
+        WHERE workflow_id = $1 AND prescription_code = $2 AND event_type = $3
+     ) AS exists`,
+    [workflowId, prescriptionCode, eventType],
   );
+  return res.rows[0]?.exists ?? false;
 }
 
-export async function completeWorkflow(
-  id:       string,
-  metadata: Record<string, unknown> = {},
-): Promise<void> {
-  await query(
-    `UPDATE patient_workflows SET
-       status     = 'done',
-       metadata   = $2,
-       updated_at = NOW()
-     WHERE id = $1`,
-    [id, JSON.stringify(metadata)],
+/** Mark all pending events for this workflow that belong to older prescription codes as skipped. */
+export async function supersedePendingEvents(
+  workflowId:              string,
+  currentPrescriptionCode: string,
+): Promise<number> {
+  const res = await query(
+    `UPDATE patient_workflow_events
+        SET status = 'skipped', executed_at = NOW()
+      WHERE workflow_id        = $1
+        AND prescription_code != $2
+        AND status            = 'pending'`,
+    [workflowId, currentPrescriptionCode],
   );
+  return res.rowCount ?? 0;
 }
 
-export async function failStage(id: string, error: string): Promise<void> {
-  await query(
-    `UPDATE patient_workflows SET
-       status     = 'failed',
-       metadata   = jsonb_set(COALESCE(metadata, '{}'), '{error}', to_jsonb($2::text)),
-       updated_at = NOW()
-     WHERE id = $1`,
-    [id, error],
-  );
-}
+/** Query pending events of a given type, optionally filtered to those due by a date. */
+export async function getPendingEvents(
+  eventType:  string,
+  opts: { byDate?: Date; ignoreSchedule?: boolean; limit?: number; prescriptionCode?: string } = {},
+): Promise<WorkflowEventWithPatient[]> {
+  const dateClause = opts.ignoreSchedule
+    ? ""
+    : "AND (pwe.scheduled_at IS NULL OR pwe.scheduled_at::date <= $2::date)";
+  const params: unknown[] = [eventType];
+  if (!opts.ignoreSchedule) params.push(opts.byDate ?? new Date());
 
-// ── Query ─────────────────────────────────────────────────────────────────────
+  const prescClause = opts.prescriptionCode
+    ? `AND pwe.prescription_code = $${params.length + 1}`
+    : "";
+  if (opts.prescriptionCode) params.push(opts.prescriptionCode);
 
-export async function getPendingWorkflows(
-  workflow: string,
-  limit    = 50,
-): Promise<WorkflowWithClient[]> {
-  const res = await query<WorkflowWithClient>(
+  const safeLimit = Number.isFinite(opts.limit) && (opts.limit ?? 0) > 0
+    ? Math.floor(opts.limit!)
+    : 100;
+
+  const res = await query<WorkflowEventWithPatient>(
     `SELECT
-       pw.*,
+       pwe.*,
+       pw.patient_id,
+       pw.patient_code,
+       c.full_name          AS client_full_name,
        c.phone_normalized   AS client_phone_normalized,
-       c.zalo_contact_id    AS client_zalo_contact_id,
-       c.full_name          AS client_full_name
-     FROM patient_workflows pw
+       c.zalo_contact_id    AS client_zalo_contact_id
+     FROM patient_workflow_events pwe
+     JOIN patient_workflows pw ON pw.id = pwe.workflow_id
      JOIN clients c ON c.id = pw.patient_id
-     WHERE pw.workflow    = $1
-       AND pw.status      = 'pending'
-       AND (pw.scheduled_at IS NULL OR pw.scheduled_at <= NOW())
-     ORDER BY pw.scheduled_at ASC NULLS FIRST
-     LIMIT $2`,
-    [workflow, limit],
+     WHERE pwe.event_type = $1
+       AND pwe.status     = 'pending'
+       ${dateClause}
+       ${prescClause}
+     ORDER BY pwe.scheduled_at ASC NULLS FIRST
+     LIMIT ${safeLimit}`,
+    params,
   );
   return res.rows;
 }
 
-/** Update clients.tags to reflect current patient_workflows state (idempotent). */
-export async function refreshClientTags(clientId: string): Promise<void> {
+// ── Event status transitions ─────────────────────────────────────────────────
+
+export async function markEventRunning(eventId: string): Promise<void> {
   await query(
-    `UPDATE clients SET
-       tags       = ARRAY(
-         SELECT CONCAT(workflow, '_', stage, '_', status)
-           FROM patient_workflows
-          WHERE patient_id = $1
-            AND status IN ('pending', 'running', 'paused')
-       ),
-       updated_at = NOW()
-     WHERE id = $1`,
-    [clientId],
+    "UPDATE patient_workflow_events SET status = 'running' WHERE id = $1",
+    [eventId],
   );
+}
+
+export async function markEventDone(eventId: string): Promise<void> {
+  await query(
+    "UPDATE patient_workflow_events SET status = 'done', executed_at = NOW() WHERE id = $1",
+    [eventId],
+  );
+}
+
+export async function markEventFailed(eventId: string, error: string): Promise<void> {
+  await query(
+    `UPDATE patient_workflow_events
+        SET status      = 'failed',
+            payload     = jsonb_set(COALESCE(payload, '{}'), '{error}', to_jsonb($2::text)),
+            executed_at = NOW()
+      WHERE id = $1`,
+    [eventId, error],
+  );
+}
+
+export async function markEventSkipped(eventId: string): Promise<void> {
+  await query(
+    "UPDATE patient_workflow_events SET status = 'skipped', executed_at = NOW() WHERE id = $1",
+    [eventId],
+  );
+}
+
+/** Phase 3 orphan scan: skip pending events whose prescription_code is not the newest for their patient. */
+export async function skipOrphanedPendingEvents(): Promise<number> {
+  const res = await query(
+    `UPDATE patient_workflow_events pwe
+        SET status = 'skipped', executed_at = NOW()
+       FROM patient_workflows pw
+      WHERE pwe.workflow_id  = pw.id
+        AND pwe.status       = 'pending'
+        AND pwe.prescription_code != (
+          SELECT vp.prescription_code
+            FROM vietmis_prescriptions vp
+           WHERE vp.patient_code = pw.patient_code
+           ORDER BY vp.created_at_unix DESC NULLS LAST, vp.id DESC
+           LIMIT 1
+        )`,
+  );
+  return res.rowCount ?? 0;
 }

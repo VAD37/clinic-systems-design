@@ -1,0 +1,69 @@
+/**
+ * message-formatters.ts — Zalo message text formatters for patient workflow events.
+ * Content is in Vietnamese. Do not alter wording without clinical approval.
+ */
+
+export interface MedicineRow {
+  name:     string;
+  quantity: number | null;
+  unit:     string | null;
+  usage:    string | null;
+}
+
+export function formatMedicineList(
+  clientName:   string | null,
+  prescCode:    string,
+  nextExamUnix: number | null,
+  medicines:    MedicineRow[],
+): string {
+  const name  = clientName ?? "bạn";
+  const lines: string[] = [
+    `Xin chào ${name}!`,
+    `Đây là danh sách thuốc theo đơn ${prescCode}:`,
+    "",
+  ];
+
+  for (const m of medicines) {
+    const qty  = m.quantity != null ? `${m.quantity} ${m.unit ?? ""}`.trim() : "";
+    const desc = [qty, m.usage].filter(Boolean).join(" — ");
+    lines.push(`• ${m.name}${desc ? ": " + desc : ""}`);
+  }
+
+  if (nextExamUnix) {
+    const d  = new Date(nextExamUnix * 1000);
+    const dd = String(d.getDate()).padStart(2, "0");
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const yy = d.getFullYear();
+    lines.push("", `Ngày tái khám: ${dd}/${mm}/${yy}`);
+  }
+
+  lines.push("", "Phòng khám Cơ Xương Khớp — 0968945045");
+  return lines.join("\n");
+}
+
+export function formatAppointmentReminder(
+  clientName:   string | null,
+  nextExamUnix: number,
+): string {
+  const name = clientName ?? "bạn";
+  const d    = new Date(nextExamUnix * 1000);
+  const dd   = String(d.getDate()).padStart(2, "0");
+  const mm   = String(d.getMonth() + 1).padStart(2, "0");
+  const yy   = d.getFullYear();
+  return [
+    `Xin chào ${name}!`,
+    `Nhắc nhở: ngày mai (${dd}/${mm}/${yy}) là ngày tái khám của bạn.`,
+    "Phòng khám mở cửa từ 7:30 – 11:30 và 13:30 – 17:30.",
+    "Phòng khám Cơ Xương Khớp — 0968945045",
+  ].join("\n");
+}
+
+export function formatPostCheckup(clientName: string | null): string {
+  const name = clientName ?? "bạn";
+  return [
+    `Xin chào ${name}!`,
+    "Sau lần tái khám vừa rồi, bạn có cảm thấy khỏe hơn không?",
+    "Vui lòng cho chúng tôi biết tình trạng sức khỏe của bạn.",
+    "Phòng khám Cơ Xương Khớp — 0968945045",
+  ].join("\n");
+}

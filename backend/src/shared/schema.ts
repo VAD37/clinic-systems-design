@@ -133,6 +133,7 @@ export type ClinicConfigKey =
   | "cron_poll_new_patients"                // { enabled, note } — legacy alias, unused
   | "cron_reminder_check"                   // { enabled, cron, note }
   | "cron_post_exam_check"                  // { enabled, cron, note }
+  | "workflow_post_exam_enabled"            // "true" | "false" — skip post_checkup sends when false
   | "cron_admin_digest"                     // { enabled, cron, note }
   // ── Poll cursor ─────────────────────────────────────────────────────────────
   | "cron_last_seen_activity_code"          // { code: string | null }
@@ -363,26 +364,38 @@ export type ClientInsert = Omit<
 //   Tags refreshed whenever a patient_workflows row changes status.
 //   Reconcile if out of sync: re-derive from patient_workflows WHERE patient_id = client.id
 
-// ── Patient Workflows — source of truth for all workflow state ────────────────
-// One row per active operation. Multiple rows per patient are valid.
-// NocoDB: link patient_id → clients for inline display (name, phone, etc.).
-// Admin controls: UPDATE patient_workflows SET status='paused' WHERE status='pending'
-
-export type WorkflowStatus = "pending" | "running" | "paused" | "done" | "failed";
+// ── Patient Workflows — one row per patient ───────────────────────────────────
+// State is derived from patient_workflow_events. No stage/status here.
 
 export type PatientWorkflow = {
-  id:           string;                    // UUIDv7
-  patient_id:   string;                    // FK → clients.id
-  workflow:     string;                    // 'checkin' | 'post_exam' | 'reminder'
-  stage:        string;                    // 'new_import' | 'medicine_delivery' | 'return_reminder' | 'post_checkup'
-  status:       WorkflowStatus;
-  scheduled_at: Date | null;               // when to act (null = immediately)
-  metadata:     Record<string, unknown>;   // next_exam_date, retry_count, zalo_msg_id, etc.
+  id:           string;   // UUIDv7
+  patient_id:   string;   // FK → clients.id (unique)
+  patient_code: string;   // FK-equivalent to vietmis_patients.patient_code (unique)
   created_at:   Date;
   updated_at:   Date;
 };
 
 export type PatientWorkflowInsert = Omit<PatientWorkflow, "created_at" | "updated_at">;
+
+// ── Patient Workflow Events — append-only event log ───────────────────────────
+// One event per action per prescription cycle.
+// event_type is a plain string — add new types in event-schemas.ts without DB migration.
+
+export type WorkflowEventStatus = "pending" | "running" | "done" | "failed" | "skipped";
+
+export type PatientWorkflowEvent = {
+  id:                string;              // UUIDv7
+  workflow_id:       string;              // FK → patient_workflows.id
+  prescription_code: string;              // groups events by visit cycle
+  event_type:        string;              // 'prescription_delivery' | 'appointment_reminder' | 'post_checkup'
+  status:            WorkflowEventStatus;
+  scheduled_at:      Date | null;         // when to fire
+  executed_at:       Date | null;         // when it actually ran
+  payload:           Record<string, unknown>; // minimal timing config — see event-schemas.ts
+  created_at:        Date;
+};
+
+export type PatientWorkflowEventInsert = Omit<PatientWorkflowEvent, "created_at">;
 
 // ── Job Names — known background jobs ─────────────────────────────────────────
 
