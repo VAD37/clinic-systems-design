@@ -120,6 +120,10 @@ export async function getPendingEvents(
   const params: unknown[] = [eventType];
   if (!opts.ignoreSchedule) params.push(opts.byDate ?? new Date());
 
+  const safeLimit = Number.isFinite(opts.limit) && (opts.limit ?? 0) > 0
+    ? Math.floor(opts.limit!)
+    : 100;
+
   const res = await query<WorkflowEventWithPatient>(
     `SELECT
        pwe.*,
@@ -135,7 +139,7 @@ export async function getPendingEvents(
        AND pwe.status     = 'pending'
        ${dateClause}
      ORDER BY pwe.scheduled_at ASC NULLS FIRST
-     LIMIT ${opts.limit ?? 100}`,
+     LIMIT ${safeLimit}`,
     params,
   );
   return res.rows;

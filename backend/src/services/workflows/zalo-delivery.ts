@@ -11,6 +11,8 @@ import { sendText, sendTemplate } from "../../shared/zalo/send";
 import { config }                 from "../../shared/config";
 import { logger }                 from "../../shared/logger";
 
+const SVC = "workflows:zalo-delivery";
+
 export type ZaloSendFn = (
   zaloContactId:   string | null,
   phoneNormalized: string | null,
@@ -44,7 +46,7 @@ export function createMockZaloSend(
   return async (zaloContactId, phone, text) => {
     const to = zaloContactId ?? phone;
     sent.push({ to, text });
-    logger.info("mock-zalo", `[MOCK] would send to ${to ?? "NO_CONTACT"}: ${text.slice(0, 60)}...`);
+    logger.info(SVC, `[MOCK] would send to ${to ?? "NO_CONTACT"}: ${text.slice(0, 60)}...`);
     return `mock-msg-${Date.now()}`;
   };
 }
