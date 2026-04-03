@@ -11,5 +11,7 @@
   "cron_post_exam_check":                  { "enabled": false, "cron": "0 9 * * *",  "note": "16:00 VN (UTC+7) — Zalo, disabled until integration complete" },
   "cron_admin_digest":                     { "enabled": false, "cron": "0 7 * * *",  "note": "14:00 VN (UTC+7) — Zalo, disabled until integration complete" },
 
-  "cron_last_seen_activity_code": { "code": null }
+  "cron_last_seen_activity_code": { "code": null },
+
+  "cron_daily_maintenance_config": { "enabled": true, "cron": "0 20 * * *", "note": "03:00 VN (UTC+7) — repair checks + gap detection" }
 }

@@ -4,7 +4,7 @@ import { runPatientMismatchRefresh } from "./patient-mismatch-refresh";
 import { runIncrementalPrescriptionRefresh } from "./incremental-prescription-refresh";
 import { runPostExamWorkflows } from "../workflows/post-exam";
 import { syncClientsFromVietmis } from "../db-sync/clients";
-import { runIntegrityCheck } from "../crawler/integrity-check";
+import { runDailyMaintenance } from "./daily-maintenance";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
 import { getLoggedInPage } from "../vietmis-crawler/auth";
 
@@ -12,7 +12,7 @@ const SVC = "cron-run-once";
 
 const JOBS = [
   "sync-patients",
-  "integrity-check",
+  "daily-maintenance",
   "incremental-prescription-refresh",
   "reminder-check",
   "post-exam-check",
@@ -48,13 +48,13 @@ async function runSyncPatients(): Promise<void> {
   logger.info(SVC, "sync-patients client sync complete", syncResult);
 }
 
-async function runIntegrityCheckOnce(): Promise<void> {
+async function runDailyMaintenanceOnce(): Promise<void> {
   const context = await getBrowserContext();
   const page = await getLoggedInPage(context);
 
   try {
-    const result = await runIntegrityCheck(page, context);
-    logger.info(SVC, "integrity-check complete", result);
+    const result = await runDailyMaintenance(page, context);
+    logger.info(SVC, "daily-maintenance complete", result);
   } finally {
     await closeBrowser();
   }
@@ -65,8 +65,8 @@ async function runJob(job: RunOnceJob): Promise<void> {
     case "sync-patients":
       await runSyncPatients();
       return;
-    case "integrity-check":
-      await runIntegrityCheckOnce();
+    case "daily-maintenance":
+      await runDailyMaintenanceOnce();
       return;
     case "incremental-prescription-refresh":
       logger.info(SVC, "Running incremental-prescription-refresh once");

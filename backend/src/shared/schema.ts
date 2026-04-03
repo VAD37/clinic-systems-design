@@ -136,6 +136,7 @@ export type ClinicConfigKey =
   | "cron_admin_digest"                     // { enabled, cron, note }
   // ── Poll cursor ─────────────────────────────────────────────────────────────
   | "cron_last_seen_activity_code"          // { code: string | null }
+  | "cron_daily_maintenance_config"        // { enabled, cron, note }
   // ── Zalo access token rotation ───────────────────────────────────────────────
   | "zalo_access_token"                 // overrides ZALO_ACCESS_TOKEN env var (rotated at runtime)
   | "zalo_access_token_expires_at";     // unix timestamp (seconds) when the token expires
@@ -390,6 +391,7 @@ export type JobName =
   | "crawler-patient-list"
   | "cron-sync-patients"
   | "cron-incremental-prescription-refresh"
+  | "cron-daily-maintenance"
   | "cron-reminder-check"
   | "cron-post-exam-check"
   | "cron-admin-digest";

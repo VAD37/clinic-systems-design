@@ -294,7 +294,7 @@ prod-run-crawler:
 jobs-help:
 	@echo "Scheduler one-shot jobs:"
 	@echo "  make cron-sync-patients-once"
-	@echo "  make cron-integrity-check-once"
+	@echo "  make cron-daily-maintenance-once"
 	@echo "  make cron-incremental-prescription-refresh-once"
 	@echo "  make cron-reminder-check-once"
 	@echo "  make cron-post-exam-check-once"
@@ -302,7 +302,7 @@ jobs-help:
 	@echo ""
 	@echo "Generic scheduler command:"
 	@echo "  make cron-run-once JOB=sync-patients"
-	@echo "  JOB values: sync-patients | integrity-check | incremental-prescription-refresh | reminder-check | post-exam-check | admin-digest"
+	@echo "  JOB values: sync-patients | daily-maintenance | incremental-prescription-refresh | reminder-check | post-exam-check | admin-digest"
 	@echo ""
 	@echo "Migration jobs:"
 	@echo "  make migrate-patients"
@@ -319,8 +319,8 @@ cron-run-once:
 cron-sync-patients-once:
 	$(BACKEND) npm run scheduler:once:sync-patients
 
-cron-integrity-check-once:
-	$(BACKEND) npm run scheduler:once:integrity-check
+cron-daily-maintenance-once:
+	$(BACKEND) npm run scheduler:once:daily-maintenance
 
 cron-incremental-prescription-refresh-once:
 	$(BACKEND) npm run scheduler:once:incremental-prescription-refresh
@@ -365,7 +365,7 @@ clean:
 	crawl-snapshot-patients crawl-snapshot-prescriptions crawl-test-pagination crawl-test-paginate-40 \
 	test-infra test-prescription test-prescriptions-40 migrate-prescriptions migrate-test-40 migrate-patients migrate-all \
 	migrate-patients-limit migrate-prescriptions-limit \
-	jobs-help cron-run-once cron-sync-patients-once cron-integrity-check-once \
+	jobs-help cron-run-once cron-sync-patients-once cron-daily-maintenance-once \
 	cron-incremental-prescription-refresh-once cron-reminder-check-once cron-post-exam-check-once cron-admin-digest-once \
         export-excel export-excel-recent scrape-patients scrape-invoice-details scrape-presc-details \
         scrape-prescriptions scrape-examlist fresh-crawl fresh-crawl-days \

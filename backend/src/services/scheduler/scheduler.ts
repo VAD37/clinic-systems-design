@@ -1,12 +1,13 @@
 /**
  * cron/scheduler.ts — Register and start all background cron jobs.
  *
- * Five job types:
- *   sync-patients      daily (default 02:00 VN) — capped full patient+prescription crawl → sync clients
+ * Six job types:
+ *   sync-patients        daily (default 02:00 VN) — capped full patient+prescription crawl → sync clients
  *   prescription-refresh every N min (default 5) — incremental DT refresh from prescription list pages
- *   reminder-check     daily (default 15:00 VN) — send scheduled Zalo reminders
- *   post-exam-check    daily (default 16:00 VN) — send post-examination follow-ups
- *   admin-digest       daily (default 14:00 VN) — send admin summary message
+ *   daily-maintenance    daily (default 03:00 VN) — DB gap repair + full vietmis gap detection
+ *   reminder-check       daily (default 15:00 VN) — send scheduled Zalo reminders
+ *   post-exam-check      daily (default 16:00 VN) — send post-examination follow-ups
+ *   admin-digest         daily (default 14:00 VN) — send admin summary message
  *
  * Schedules loaded from appCache (merges clinic_config DB overrides) at startup.
  * Per-job enabled toggles are read from clinic_config on EACH tick — toggle without restart.
@@ -20,8 +21,8 @@ import { appCache }                      from "../../shared/cache-file";
 import { runService }                    from "../../shared/runner";
 import { logger }                        from "../../shared/logger";
 import { query }                         from "../../db/client";
-import { runIntegrityCheck } from "../crawler/index";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
+import { runDailyMaintenance }             from "./daily-maintenance";
 import { getLoggedInPage }               from "../vietmis-crawler/auth";
 import { syncClientsFromVietmis }        from "../db-sync/clients";
 import { runIncrementalPrescriptionRefresh } from "./incremental-prescription-refresh";
@@ -29,7 +30,6 @@ import { runPatientMismatchRefresh }     from "./patient-mismatch-refresh";
 import { runPostExamWorkflows }          from "../workflows/post-exam";
 import {
   createSchedulerLockState,
-  forceAcquireCrawlerJob,
   releaseJob as releaseScheduledJob,
   tryAcquireCrawlerJob,
   tryAcquireJob,
@@ -142,28 +142,22 @@ export async function startCronScheduler(): Promise<void> {
     });
   });
 
-  // ── 1b. integrity-check: weekly full gap check ───────────────────────────────
-  // Runs every Sunday at 03:00 VN (UTC 20:00 Saturday).
-  // TODO: move schedule to appCache / clinic_config when schedule config is expanded.
-  cron.schedule("0 20 * * 0", () => {
-    const job: JobName = "cron-sync-patients";  // reuses sync-patients guard for now
-    if (lockState.activeCrawlerJob) {
-      logger.info(SVC, "integrity-check skipped — crawler job already running", {
-        activeCrawlerJob: lockState.activeCrawlerJob,
-      });
-      return;
-    }
-    forceAcquireCrawlerJob(lockState, job);
-    runService("cron:integrity-check", async () => {
-      const ctx  = await getBrowserContext();
-      const page = await getLoggedInPage(ctx);
-      try {
-        const result = await runIntegrityCheck(page, ctx);
-        logger.info(SVC, "integrity-check complete", result);
-      } finally {
-        await closeBrowser();
-      }
-    }).finally(() => releaseJob(job));
+  // ── 1b. daily-maintenance: DB repair + full gap detection (03:00 VN) ─────────
+  cron.schedule("0 20 * * *", () => {
+    const job: JobName = "cron-daily-maintenance";
+    tryAcquireCrawler(job, "cron_daily_maintenance_config").then((ok) => {
+      if (!ok) return;
+      runService("cron:daily-maintenance", async () => {
+        const ctx  = await getBrowserContext();
+        const page = await getLoggedInPage(ctx);
+        try {
+          const result = await runDailyMaintenance(page, ctx);
+          logger.info(SVC, "daily-maintenance complete", result);
+        } finally {
+          await closeBrowser();
+        }
+      }).finally(() => releaseJob(job));
+    });
   });
 
   // ── 2. prescription-refresh: frequent incremental DT sync ─────────────────
@@ -217,6 +211,7 @@ export async function startCronScheduler(): Promise<void> {
   logger.info(SVC, "scheduler started", {
     syncPatientsSchedule:  cronConfig.syncPatientsSchedule,
     incrementalPrescriptionRefreshIntervalMinutes: cronConfig.incrementalPrescriptionRefreshIntervalMinutes,
+    dailyMaintenanceSchedule: "0 20 * * * (03:00 VN)",
     reminderCheckSchedule: cronConfig.reminderCheckSchedule,
     postExamCheckSchedule: cronConfig.postExamCheckSchedule,
     adminDigestSchedule:   cronConfig.adminDigestSchedule,
