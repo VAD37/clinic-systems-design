@@ -112,13 +112,18 @@ export async function supersedePendingEvents(
 /** Query pending events of a given type, optionally filtered to those due by a date. */
 export async function getPendingEvents(
   eventType:  string,
-  opts: { byDate?: Date; ignoreSchedule?: boolean; limit?: number } = {},
+  opts: { byDate?: Date; ignoreSchedule?: boolean; limit?: number; prescriptionCode?: string } = {},
 ): Promise<WorkflowEventWithPatient[]> {
   const dateClause = opts.ignoreSchedule
     ? ""
     : "AND (pwe.scheduled_at IS NULL OR pwe.scheduled_at::date <= $2::date)";
   const params: unknown[] = [eventType];
   if (!opts.ignoreSchedule) params.push(opts.byDate ?? new Date());
+
+  const prescClause = opts.prescriptionCode
+    ? `AND pwe.prescription_code = $${params.length + 1}`
+    : "";
+  if (opts.prescriptionCode) params.push(opts.prescriptionCode);
 
   const safeLimit = Number.isFinite(opts.limit) && (opts.limit ?? 0) > 0
     ? Math.floor(opts.limit!)
@@ -138,6 +143,7 @@ export async function getPendingEvents(
      WHERE pwe.event_type = $1
        AND pwe.status     = 'pending'
        ${dateClause}
+       ${prescClause}
      ORDER BY pwe.scheduled_at ASC NULLS FIRST
      LIMIT ${safeLimit}`,
     params,

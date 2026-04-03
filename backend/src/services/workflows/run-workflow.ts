@@ -152,18 +152,18 @@ export async function runWorkflowForPrescription(
   }
 
   // Fire all pending events for this prescription code, ignoring scheduled_at
-  const deliveryEvents = await getPendingEvents("prescription_delivery", { ignoreSchedule: true });
-  for (const event of deliveryEvents.filter((e) => e.prescription_code === prescriptionCode)) {
+  const deliveryEvents = await getPendingEvents("prescription_delivery", { ignoreSchedule: true, prescriptionCode });
+  for (const event of deliveryEvents) {
     await handlePrescriptionDelivery(event, opts.zaloSend);
   }
 
-  const reminderEvents = await getPendingEvents("appointment_reminder", { ignoreSchedule: true });
-  for (const event of reminderEvents.filter((e) => e.prescription_code === prescriptionCode)) {
+  const reminderEvents = await getPendingEvents("appointment_reminder", { ignoreSchedule: true, prescriptionCode });
+  for (const event of reminderEvents) {
     await handleAppointmentReminder(event, opts.zaloSend);
   }
 
-  const checkupEvents = await getPendingEvents("post_checkup", { ignoreSchedule: true });
-  for (const event of checkupEvents.filter((e) => e.prescription_code === prescriptionCode)) {
+  const checkupEvents = await getPendingEvents("post_checkup", { ignoreSchedule: true, prescriptionCode });
+  for (const event of checkupEvents) {
     await handlePostCheckup(event, {
       enabled:  opts.postCheckupEnabled ?? true,
       zaloSend: opts.zaloSend,
