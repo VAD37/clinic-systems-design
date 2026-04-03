@@ -54,6 +54,8 @@
     "test:upsert:db": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/services/db-sync/__tests__/run-upsert-db-test.ts",
     "test:zalo:send": "tsx src/shared/zalo/__tests__/run-zalo-send-test.ts",
     "test:workflows:db": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/shared/db/__tests__/run-workflows-test.ts",
+    "test:workflow:cycle": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/services/workflows/__tests__/run-workflow-cycle-test.ts",
+    "migrate:workflow:test": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/db/migrate-workflow-rewrite.ts",
     "test:patient:query": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/shared/db/__tests__/run-patient-query-test.ts",
     "test:patient:freshness:db": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/services/db-sync/__tests__/run-patient-freshness-db-test.ts",
     "test:clients:view": "cross-env DB_NAME=clinic_test tsx --env-file=../.env src/db/__tests__/run-clients-clinical-view-test.ts",
