@@ -2,7 +2,7 @@ import { runService } from "../../shared/runner";
 import { logger } from "../../shared/logger";
 import { runPatientMismatchRefresh } from "./patient-mismatch-refresh";
 import { runIncrementalPrescriptionRefresh } from "./incremental-prescription-refresh";
-import { runPostExamWorkflows } from "../workflows/post-exam";
+import { runPendingAppointmentReminders, runPendingPostCheckups } from "../workflows/run-workflow";
 import { syncClientsFromVietmis } from "../db-sync/clients";
 import { runDailyMaintenance } from "./daily-maintenance";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
@@ -73,12 +73,12 @@ async function runJob(job: RunOnceJob): Promise<void> {
       logger.info(SVC, "incremental-prescription-refresh complete", await runIncrementalPrescriptionRefresh());
       return;
     case "reminder-check":
-      logger.info(SVC, "reminder-check: stub — not yet implemented");
+      logger.info(SVC, "Running reminder-check once");
+      logger.info(SVC, "reminder-check complete", await runPendingAppointmentReminders());
       return;
     case "post-exam-check":
       logger.info(SVC, "Running post-exam-check once");
-      await runPostExamWorkflows();
-      logger.info(SVC, "post-exam-check complete");
+      logger.info(SVC, "post-exam-check complete", await runPendingPostCheckups({ enabled: true }));
       return;
     case "admin-digest":
       logger.info(SVC, "admin-digest: stub — not yet implemented");

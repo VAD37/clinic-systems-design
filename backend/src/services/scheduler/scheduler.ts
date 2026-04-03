@@ -27,7 +27,10 @@ import { getLoggedInPage }               from "../vietmis-crawler/auth";
 import { syncClientsFromVietmis }        from "../db-sync/clients";
 import { runIncrementalPrescriptionRefresh } from "./incremental-prescription-refresh";
 import { runPatientMismatchRefresh }     from "./patient-mismatch-refresh";
-import { runPostExamWorkflows }          from "../workflows/post-exam";
+import {
+  runPendingAppointmentReminders,
+  runPendingPostCheckups,
+}                                        from "../workflows/run-workflow";
 import {
   createSchedulerLockState,
   releaseJob as releaseScheduledJob,
@@ -174,25 +177,28 @@ export async function startCronScheduler(): Promise<void> {
     });
   }, pollMs);
 
-  // ── 3. reminder-check: daily Zalo reminder sending ────────────────────────
+  // ── 3. reminder-check: daily Zalo appointment reminders (06:00 VN) ───────────
   cron.schedule(cronConfig.reminderCheckSchedule, () => {
     const job: JobName = "cron-reminder-check";
     tryAcquire(job, "cron_reminder_check").then((ok) => {
       if (!ok) return;
       runService("cron:reminder-check", async () => {
-        // TODO: implement Zalo reminder logic
-        logger.info(SVC, "reminder-check: stub — not yet implemented");
+        const summary = await runPendingAppointmentReminders();
+        logger.info(SVC, "reminder-check complete", summary);
       }).finally(() => releaseJob(job));
     });
   });
 
-  // ── 4. post-exam-check: daily post-examination follow-ups ─────────────────
+  // ── 4. post-exam-check: daily post-examination follow-ups (19:00 VN) ─────────
   cron.schedule(cronConfig.postExamCheckSchedule, () => {
     const job: JobName = "cron-post-exam-check";
     tryAcquire(job, "cron_post_exam_check").then((ok) => {
       if (!ok) return;
-      runService("cron:post-exam-check", () => runPostExamWorkflows())
-        .finally(() => releaseJob(job));
+      runService("cron:post-exam-check", async () => {
+        const enabled = await isEnabled("workflow_post_exam_enabled");
+        const summary = await runPendingPostCheckups({ enabled });
+        logger.info(SVC, "post-exam-check complete", summary);
+      }).finally(() => releaseJob(job));
     });
   });
 

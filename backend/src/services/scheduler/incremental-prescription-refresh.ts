@@ -1,6 +1,12 @@
 import { query } from "../../db/client";
 import { logger } from "../../shared/logger";
-import { upsertPatientWorkflow, createWorkflowEvent, hasWorkflowEvent } from "../../shared/db/workflows";
+import {
+  upsertPatientWorkflow,
+  createWorkflowEvent,
+  hasWorkflowEvent,
+  supersedePendingEvents,
+}                          from "../../shared/db/workflows";
+import { runPendingPrescriptionDeliveries } from "../workflows/run-workflow";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
 import { getLoggedInPage } from "../vietmis-crawler/auth";
 import {
@@ -46,28 +52,6 @@ async function getPatientLink(patientCode: string): Promise<PatientLinkRow | nul
   return res.rows[0] ?? null;
 }
 
-async function ensurePostExamWorkflow(
-  clientId:         string,
-  patientCode:      string,
-  prescriptionCode: string,
-  nextExamDateUnix: number | null,
-): Promise<void> {
-  const workflowId = await upsertPatientWorkflow({ patientId: clientId, patientCode });
-
-  // Skip if prescription_delivery event already exists for this prescription
-  if (await hasWorkflowEvent(workflowId, prescriptionCode, "prescription_delivery")) {
-    return;
-  }
-
-  const scheduledAt = new Date(Date.now() + 10 * 60 * 1000);
-  await createWorkflowEvent({
-    workflowId,
-    prescriptionCode,
-    eventType:  "prescription_delivery",
-    payload:    { next_exam_date_unix: nextExamDateUnix },
-    scheduledAt,
-  });
-}
 
 export async function runIncrementalPrescriptionRefresh(
   opts: IncrementalPrescriptionRefreshOpts = {},
@@ -138,18 +122,48 @@ export async function runIncrementalPrescriptionRefresh(
           continue;
         }
 
-        const nextExamRes = await query<{ next_exam_date: number | null }>(
-          "SELECT next_exam_date FROM vietmis_prescriptions WHERE prescription_code = $1",
-          [prescriptionCode],
-        );
-        const nextExamDateUnix = nextExamRes.rows[0]?.next_exam_date ?? null;
+        // Upsert patient workflow (one row per patient)
+        const workflowId = await upsertPatientWorkflow({
+          patientId:   patientLink.client_id,
+          patientCode,
+        });
 
-        await ensurePostExamWorkflow(patientLink.client_id, patientCode, prescriptionCode, nextExamDateUnix);
+        // Skip old pending events from previous cycles
+        await supersedePendingEvents(workflowId, prescriptionCode);
+
+        // Create prescription_delivery event if not already registered
+        const alreadyExists = await hasWorkflowEvent(
+          workflowId, prescriptionCode, "prescription_delivery",
+        );
+        if (!alreadyExists) {
+          // Fetch next_exam_date fresh from DB after sync
+          const prescRow = await query<{ next_exam_date_unix: number | null }>(
+            "SELECT next_exam_date_unix FROM vietmis_prescriptions WHERE prescription_code = $1",
+            [prescriptionCode],
+          );
+          const nextExamDateUnix = prescRow.rows[0]?.next_exam_date_unix ?? null;
+
+          await createWorkflowEvent({
+            workflowId,
+            prescriptionCode,
+            eventType:   "prescription_delivery",
+            payload:     { next_exam_date_unix: nextExamDateUnix },
+            scheduledAt: new Date(Date.now() + 10 * 60 * 1000), // +10 min
+          });
+          logger.info(SVC, `prescription_delivery event created for ${prescriptionCode}`);
+        }
         logger.info(SVC, `Prescription synced: ${prescriptionCode}`);
       } catch (err) {
         summary.failed++;
         logger.error(SVC, `Failed incremental sync for ${prescriptionCode}`, { err: String(err) });
       }
+    }
+
+    // Fire any prescription_delivery events that are now due (covers the +10 min events
+    // from previous runs that have since matured)
+    const deliverySummary = await runPendingPrescriptionDeliveries();
+    if (deliverySummary.processed > 0) {
+      logger.info(SVC, "prescription deliveries fired", deliverySummary);
     }
 
     logger.info(SVC, "Incremental prescription refresh complete", summary);

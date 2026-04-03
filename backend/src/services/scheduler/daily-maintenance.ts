@@ -22,6 +22,7 @@ import { syncOnePatient }               from "../crawler/single";
 import { runIntegrityCheck, type IntegrityCheckResult } from "../crawler/integrity-check";
 import { scrapePrescDetailTyped }       from "../vietmis-crawler/prescription-detail";
 import { upsertPrescriptionMedicines }  from "../db-sync/upsert-prescriptions";
+import { skipOrphanedPendingEvents }    from "../../shared/db/workflows";
 
 const SVC = "cron/daily-maintenance";
 
@@ -163,6 +164,16 @@ export async function runDailyMaintenance(
     const msg = err instanceof Error ? err.message : String(err);
     errors.push({ code: "gap-detection", error: msg });
     logger.error(SVC, "gap detection failed", err instanceof Error ? err : new Error(msg));
+  }
+
+  // ── Phase 3: Skip orphaned pending events ────────────────────────────────
+  // Safety net: marks pending events as skipped when their prescription_code
+  // is no longer the most recent for their patient (supersession miss catch).
+  const orphanCount = await skipOrphanedPendingEvents();
+  if (orphanCount > 0) {
+    logger.info(SVC, `Phase 3: skipped ${orphanCount} orphaned pending event(s)`);
+  } else {
+    logger.info(SVC, "Phase 3: no orphaned events found");
   }
 
   const summary: MaintenanceSummary = {
