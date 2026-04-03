@@ -8,10 +8,11 @@
  *
  * Patient code format: BN + YYMMDD(6 digits) + sequential ID(3+ digits).
  *   BN260225002 = BN + 26(year) + 02(month) + 25(day) + 002(ID)
- *   Total: BN\d{9,} — 9+ digits. May grow when sequential ID exceeds 999.
+ *   Total digit count: 9 minimum, unbounded — never hardcode \d{9}.
  *
  * page.evaluate() only EXTRACTS raw data — no validation or filtering.
- * Validation (format check, ambiguity detection) happens in TypeScript callers.
+ * extractPrescriptionListRows() validates prescription codes (DT\d{9,}) and drops
+ * rows that don't match — old vietmis records may have names or short numbers as codes.
  *
  * The raw text extractor loses the structure. This file uses Playwright's
  * page.evaluate() to parse the Bệnh nhân cell as HTML, extracting:
@@ -21,7 +22,7 @@
  */
 
 import type { Page } from "playwright";
-import { parseViDateToUnix, parseGenderAge } from "./parse-utils";
+import { parseViDateToUnix, parseGenderAge, isValidPrescriptionCode } from "./parse-utils";
 import { config } from "../../shared/config";
 import {
   setMaxPageSize,
@@ -71,7 +72,7 @@ export async function navigateToPrescriptionList(page: Page): Promise<void> {
 export async function extractPrescriptionListRows(page: Page): Promise<CrawlerPrescriptionListRow[]> {
   // String.raw prevents template escape processing (\n, \s, \d, \u2013 etc.
   // stay as literal two-char sequences, so new Function() gets valid JS source.
-  return page.evaluate(new Function(String.raw`
+  const raw = await page.evaluate(new Function(String.raw`
     var rows = [];
     var trs = document.querySelectorAll("table tbody tr[data-v]");
     for (var i = 0; i < trs.length; i++) {
@@ -157,6 +158,20 @@ export async function extractPrescriptionListRows(page: Page): Promise<CrawlerPr
     }
     return rows;
   `) as () => CrawlerPrescriptionListRow[]);
+
+  // Filter out rows where prescription_code is not a valid DT code.
+  // Old records on vietmis may have malformed codes (patient names, years, etc.).
+  const valid   = raw.filter((r) => isValidPrescriptionCode(r.prescriptionCode));
+  const skipped = raw.length - valid.length;
+  if (skipped > 0) {
+    logger.warn(SVC, `Skipped ${skipped} row(s) with invalid prescription codes`, {
+      examples: raw
+        .filter((r) => !isValidPrescriptionCode(r.prescriptionCode))
+        .slice(0, 5)
+        .map((r) => r.prescriptionCode),
+    });
+  }
+  return valid;
 }
 
 /**
@@ -215,13 +230,16 @@ export type IncrementalPrescriptionCollectOpts = {
   maxRows?: number;
 };
 
-/** Return only DT rows that are newer than the current local max DT code. */
+/** Return only DT rows that are newer than the current local max DT code.
+ *  Compares numeric suffixes as integers — not lexicographically — so codes with
+ *  different digit lengths (e.g. DT2604030001 vs DT260225999) compare correctly. */
 export function selectNewPrescriptionRows(
   rows: CrawlerPrescriptionListRow[],
   maxCode: string,
 ): CrawlerPrescriptionListRow[] {
   if (!maxCode) return rows;
-  return rows.filter((row) => row.prescriptionCode > maxCode);
+  const maxNum = BigInt(maxCode.slice(2));
+  return rows.filter((row) => BigInt(row.prescriptionCode.slice(2)) > maxNum);
 }
 
 /**

@@ -42,6 +42,7 @@ import {
   clearDateRange,
   sortByCreatedDateDesc,
 } from "./page-helpers";
+import { isValidPatientCode } from "./parse-utils";
 
 const SVC = "patient-detail";
 const LIST_PATH = "/_a1_1-117_14-patient_2-1.html";
@@ -489,9 +490,11 @@ export async function collectPatientListRows(
 
       const rows = await extractTableRows(page);
       let newCount = 0;
+      let skippedCount = 0;
       for (const row of rows) {
-        const code = row.find((c) => /^BN\d+$/.test(c.trim()))?.trim() ?? "";
-        if (!code || seen.has(code)) continue;
+        const code = row.find((c) => isValidPatientCode(c.trim()))?.trim() ?? "";
+        if (!code) { skippedCount++; continue; }
+        if (seen.has(code)) continue;
         seen.set(code, {
           code,
           createdDateRaw:  createdIdx >= 0 ? (row[createdIdx] ?? "").trim() : "",
@@ -499,6 +502,9 @@ export async function collectPatientListRows(
           lastDiagnosisRaw: diagnosisIdx >= 0 ? (row[diagnosisIdx] ?? "").trim() : "",
         });
         newCount++;
+      }
+      if (skippedCount > 0) {
+        logger.warn(SVC, `Page ${p}: skipped ${skippedCount} row(s) with no valid BN code`);
       }
       logger.info(SVC, `Page ${p}/${totalPages}: ${rows.length} rows, ${newCount} new codes (total: ${seen.size})`);
     } catch (err) {

@@ -30,12 +30,12 @@ export async function upsertVietmisPrescription(
         created_at_unix, raw_data, first_synced_at, last_synced_at)
      VALUES ($1,$2,$3,$4,$5,
        $6,
-       CASE WHEN $6::text IS NULL OR $6::text = ''
+       CASE WHEN $6::text IS NULL OR $6::text = '' OR $6::text !~ '^\d{2}/\d{2}/\d{4}$'
             THEN NULL
             ELSE EXTRACT(EPOCH FROM to_timestamp($6::text, 'DD/MM/YYYY'))::BIGINT
        END,
        $7,$8,
-       CASE WHEN $8::text IS NULL OR $8::text = ''
+       CASE WHEN $8::text IS NULL OR $8::text = '' OR split_part($8::text, ' ', 1) !~ '^\d{2}/\d{2}/\d{4}$'
             THEN NULL
             ELSE EXTRACT(EPOCH FROM to_timestamp(split_part($8::text, ' ', 1), 'DD/MM/YYYY'))::BIGINT
        END,
@@ -159,8 +159,12 @@ export async function getAllPrescriptionCodes(): Promise<string[]> {
 
 /** Return the highest prescription_code in the DB. Returns "" when the table is empty. */
 export async function getMaxPrescriptionCode(): Promise<string> {
+  // Cast the numeric suffix to BIGINT so MAX() compares by value, not lexicographically.
+  // 'DT' || MAX(...) reconstructs the full code from the highest numeric suffix.
   const res = await query<{ max: string | null }>(
-    `SELECT MAX(prescription_code) AS max FROM vietmis_prescriptions`,
+    `SELECT 'DT' || MAX(CAST(SUBSTRING(prescription_code FROM 3) AS BIGINT)) AS max
+       FROM vietmis_prescriptions
+      WHERE prescription_code ~ '^DT\\d{9,}$'`,
     [],
   );
   return res.rows[0]?.max ?? "";

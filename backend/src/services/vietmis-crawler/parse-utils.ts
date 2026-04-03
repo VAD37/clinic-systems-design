@@ -147,6 +147,27 @@ export function sanitizeName(raw: string, maxLen = 200): string {
   return s;
 }
 
+// ── Code format validation ────────────────────────────────────────────────────
+
+/**
+ * Returns true if the value looks like a valid prescription code.
+ * Format: DT + YYMMDD (6 digits) + sequential (3+ digits) = DT\d{9,} minimum.
+ * The sequential part may grow beyond 3 digits as volume increases, so the
+ * total digit count is unbounded — use \d{9,} not \d{9}.
+ */
+export function isValidPrescriptionCode(raw: string): boolean {
+  return /^DT\d{9,}$/.test(raw.trim());
+}
+
+/**
+ * Returns true if the value looks like a valid patient code.
+ * Format: BN + YYMMDD (6 digits) + sequential (3+ digits) = BN\d{9,} minimum.
+ * Same unbounded growth rule as DT codes.
+ */
+export function isValidPatientCode(raw: string): boolean {
+  return /^BN\d{9,}$/.test(raw.trim());
+}
+
 /**
  * Sanitize a longer text field (notes, diagnosis, address).
  * Like sanitizeName but preserves newlines and allows a larger maxLen.

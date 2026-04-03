@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS vietmis_prescriptions (
   reason_for_visit     TEXT,                                   -- Lý do khám (detail page only)
   diagnosis            TEXT,                                   -- Chẩn đoán
   next_exam_date_raw   TEXT,                                   -- raw "DD/MM/YYYY"
-  next_exam_date       BIGINT,                                 -- unix_timestamp (seconds)
+  next_exam_date       BIGINT,                                 -- unix_timestamp (seconds) //@TODO should have use _unix so it easier to remember this is unix timestamp and not ISO date
   doctor_name          TEXT,                                   -- Người lập
   created_date_raw     TEXT,                                   -- "25/02/2026 12:52"
   created_at_unix      BIGINT,                                 -- unix_timestamp (seconds)

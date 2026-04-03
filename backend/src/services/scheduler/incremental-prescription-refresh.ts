@@ -138,7 +138,7 @@ export async function runIncrementalPrescriptionRefresh(
         if (!alreadyExists) {
           // Fetch next_exam_date fresh from DB after sync
           const prescRow = await query<{ next_exam_date_unix: number | null }>(
-            "SELECT next_exam_date_unix FROM vietmis_prescriptions WHERE prescription_code = $1",
+            "SELECT next_exam_date AS next_exam_date_unix FROM vietmis_prescriptions WHERE prescription_code = $1",
             [prescriptionCode],
           );
           const nextExamDateUnix = prescRow.rows[0]?.next_exam_date_unix ?? null;

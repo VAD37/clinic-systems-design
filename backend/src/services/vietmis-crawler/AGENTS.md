@@ -22,17 +22,25 @@ DT + YYMMDD(6 digits) + sequential(3+ digits)
 
 Examples: `BN260225002`, `DT260225004`
 
-The sequential suffix is **currently 3 digits** (001–999 per day), giving **9 digits total** after the prefix. It will grow to 4 digits (1000+) or more when a single day exceeds 999 registrations.
+The sequential suffix is **currently 3 digits** (001–999 per day), giving **9 digits minimum** after the prefix. The total digit count is **unbounded** — it will grow beyond 9 as the sequential part exceeds 999. Always treat the digit count as open-ended.
 
-**Regex rule:** always use `\d{9,}` or `\d+` — never hardcode `\d{9}`.
+**Regex rule:** always use `\d{9,}` — never hardcode `\d{9}`.
 
 ```typescript
-// Correct — flexible
-/^BN\d{9,}$/   // 9 or more digits after BN
+// Correct — 9 or more digits (handles growth beyond 999 sequential)
+/^BN\d{9,}$/
 /^DT\d{9,}$/
 
 // Wrong — breaks when sequential part exceeds 999
-/^BN\d{9}$/    // ← do not use
+/^BN\d{9}$/    // ← do not use, exactly-9 will reject DT codes with 10+ digits
+/^DT\d{9}$/    // ← do not use
+```
+
+**Validation helpers** (use these instead of inline regex):
+```typescript
+import { isValidPrescriptionCode, isValidPatientCode } from "./parse-utils";
+isValidPrescriptionCode("DT260225004")  // true
+isValidPrescriptionCode("NGUYỄN VĂN A") // false — old vietmis records may have names as codes
 ```
 
 ---

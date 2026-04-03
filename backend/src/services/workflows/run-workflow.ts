@@ -40,7 +40,7 @@ async function getPrescriptionInfo(
     client_id:           string | null;
     next_exam_date_unix: number | null;
   }>(
-    `SELECT vp.patient_code, vpa.client_id, vp.next_exam_date_unix
+    `SELECT vp.patient_code, vpa.client_id, vp.next_exam_date AS next_exam_date_unix
        FROM vietmis_prescriptions vp
        JOIN vietmis_patients vpa ON vpa.patient_code = vp.patient_code
       WHERE vp.prescription_code = $1`,

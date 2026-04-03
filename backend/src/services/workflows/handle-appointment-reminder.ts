@@ -32,7 +32,7 @@ export async function handleAppointmentReminder(
 
     // Fetch fresh next_exam_date from DB — prescription may have been updated since event was created
     const prescRes = await query<{ next_exam_date_unix: number | null }>(
-      "SELECT next_exam_date_unix FROM vietmis_prescriptions WHERE prescription_code = $1",
+      "SELECT next_exam_date AS next_exam_date_unix FROM vietmis_prescriptions WHERE prescription_code = $1",
       [event.prescription_code],
     );
     const nextExamUnix = prescRes.rows[0]?.next_exam_date_unix

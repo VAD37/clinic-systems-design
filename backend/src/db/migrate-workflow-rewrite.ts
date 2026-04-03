@@ -2,15 +2,17 @@
  * migrate-workflow-rewrite.ts — One-time migration: drop old patient_workflows,
  * create new patient_workflows + patient_workflow_events.
  *
- * Safety guard: only runs against clinic_test DB.
- * Run: cross-env DB_NAME=clinic_test tsx --env-file=../.env src/db/migrate-workflow-rewrite.ts
+ * Runs against any DB. Pass --confirm to bypass the interactive guard.
+ * Run: tsx --env-file=../.env src/db/migrate-workflow-rewrite.ts --confirm
+ * Test: cross-env DB_NAME=clinic_test tsx --env-file=../.env src/db/migrate-workflow-rewrite.ts --confirm
  */
 
 import { query, closePool } from "./client";
 
 const dbName = process.env["DB_NAME"] ?? "clinic";
-if (dbName !== "clinic_test") {
-  console.error(`ABORT: DB_NAME=${dbName}. This migration only runs against clinic_test.`);
+const confirmed = process.argv.includes("--confirm");
+if (!confirmed) {
+  console.error(`ABORT: Pass --confirm to run this migration against DB '${dbName}'.`);
   process.exit(1);
 }
 
