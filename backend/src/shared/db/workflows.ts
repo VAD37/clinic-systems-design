@@ -100,7 +100,7 @@ export async function supersedePendingEvents(
 ): Promise<number> {
   const res = await query(
     `UPDATE patient_workflow_events
-        SET status = 'skipped'
+        SET status = 'skipped', executed_at = NOW()
       WHERE workflow_id        = $1
         AND prescription_code != $2
         AND status            = 'pending'`,
@@ -179,7 +179,7 @@ export async function markEventSkipped(eventId: string): Promise<void> {
 export async function skipOrphanedPendingEvents(): Promise<number> {
   const res = await query(
     `UPDATE patient_workflow_events pwe
-        SET status = 'skipped'
+        SET status = 'skipped', executed_at = NOW()
        FROM patient_workflows pw
       WHERE pwe.workflow_id  = pw.id
         AND pwe.status       = 'pending'
