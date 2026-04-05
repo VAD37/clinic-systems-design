@@ -26,25 +26,25 @@ export async function upsertVietmisPrescription(
   await query(
     `INSERT INTO vietmis_prescriptions
        (prescription_code, patient_code, row_id, reason_for_visit, diagnosis,
-        next_exam_date_raw, next_exam_date, doctor_name, created_date_raw,
-        created_at_unix, raw_data, first_synced_at, last_synced_at)
+        next_exam_date_raw, next_exam_date_at, doctor_name, created_date_raw,
+        created_at, raw_data, first_synced_at, last_synced_at)
      VALUES ($1,$2,$3,$4,$5,
        $6,
        CASE WHEN $6::text IS NULL OR $6::text = '' OR $6::text !~ '^\\d{2}/\\d{2}/\\d{4}$'
             THEN NULL
-            ELSE EXTRACT(EPOCH FROM to_timestamp($6::text, 'DD/MM/YYYY'))::BIGINT
+            ELSE to_timestamp($6::text, 'DD/MM/YYYY')
        END,
        $7,$8,
        CASE WHEN $8::text IS NULL OR $8::text = '' OR split_part($8::text, ' ', 1) !~ '^\\d{2}/\\d{2}/\\d{4}$'
             THEN NULL
-            ELSE EXTRACT(EPOCH FROM to_timestamp(split_part($8::text, ' ', 1), 'DD/MM/YYYY'))::BIGINT
+            ELSE to_timestamp($8::text, 'DD/MM/YYYY HH24:MI')
        END,
        $9,NOW(),NOW())
      ON CONFLICT (prescription_code) DO UPDATE SET
        reason_for_visit   = COALESCE(EXCLUDED.reason_for_visit, vietmis_prescriptions.reason_for_visit),
        diagnosis          = COALESCE(EXCLUDED.diagnosis, vietmis_prescriptions.diagnosis),
        next_exam_date_raw = COALESCE(EXCLUDED.next_exam_date_raw, vietmis_prescriptions.next_exam_date_raw),
-       next_exam_date     = COALESCE(EXCLUDED.next_exam_date, vietmis_prescriptions.next_exam_date),
+       next_exam_date_at  = COALESCE(EXCLUDED.next_exam_date_at, vietmis_prescriptions.next_exam_date_at),
        doctor_name        = COALESCE(EXCLUDED.doctor_name, vietmis_prescriptions.doctor_name),
        raw_data           = EXCLUDED.raw_data,
        last_synced_at     = NOW()`,
@@ -80,8 +80,8 @@ export async function upsertVietmisPrescriptionRow(p: VietmisPrescriptionInsert)
   await query(
     `INSERT INTO vietmis_prescriptions
        (prescription_code, patient_code, row_id, reason_for_visit, diagnosis,
-        next_exam_date_raw, next_exam_date, doctor_name, created_date_raw,
-        created_at_unix, raw_data, first_synced_at, last_synced_at)
+        next_exam_date_raw, next_exam_date_at, doctor_name, created_date_raw,
+        created_at, raw_data, first_synced_at, last_synced_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW(),NOW())
      ON CONFLICT (prescription_code) DO UPDATE SET
        diagnosis      = COALESCE(EXCLUDED.diagnosis, vietmis_prescriptions.diagnosis),
@@ -91,9 +91,9 @@ export async function upsertVietmisPrescriptionRow(p: VietmisPrescriptionInsert)
     [
       p.prescription_code, p.patient_code, p.row_id ?? null,
       p.reason_for_visit ?? null, p.diagnosis ?? null,
-      p.next_exam_date_raw ?? null, p.next_exam_date ?? null,
+      p.next_exam_date_raw ?? null, p.next_exam_date_at ?? null,
       p.doctor_name ?? null, p.created_date_raw ?? null,
-      p.created_at_unix ?? null, p.raw_data ?? null,
+      p.created_at ?? null, p.raw_data ?? null,
     ],
   );
   await query(

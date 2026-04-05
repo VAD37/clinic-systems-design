@@ -34,13 +34,13 @@ type RunSummary = { processed: number; failed: number };
 
 async function getPrescriptionInfo(
   prescriptionCode: string,
-): Promise<{ patientCode: string; clientId: string; nextExamDateUnix: number | null } | null> {
+): Promise<{ patientCode: string; clientId: string; nextExamDate: Date | null } | null> {
   const res = await query<{
-    patient_code:        string;
-    client_id:           string | null;
-    next_exam_date_unix: number | null;
+    patient_code:    string;
+    client_id:       string | null;
+    next_exam_date_at: Date | null;
   }>(
-    `SELECT vp.patient_code, vpa.client_id, vp.next_exam_date AS next_exam_date_unix
+    `SELECT vp.patient_code, vpa.client_id, vp.next_exam_date_at
        FROM vietmis_prescriptions vp
        JOIN vietmis_patients vpa ON vpa.patient_code = vp.patient_code
       WHERE vp.prescription_code = $1`,
@@ -48,13 +48,10 @@ async function getPrescriptionInfo(
   );
   const row = res.rows[0];
   if (!row || !row.client_id) return null;
-  // pg returns BIGINT as string; coerce to number for payload validation
-  const rawNext = row.next_exam_date_unix;
-  const nextExamDateUnix = rawNext == null ? null : Number(rawNext);
   return {
-    patientCode:      row.patient_code,
-    clientId:         row.client_id,
-    nextExamDateUnix,
+    patientCode:  row.patient_code,
+    clientId:     row.client_id,
+    nextExamDate: row.next_exam_date_at,
   };
 }
 
@@ -149,7 +146,7 @@ export async function runWorkflowForPrescription(
       workflowId,
       prescriptionCode,
       eventType:   "prescription_delivery",
-      payload:     { next_exam_date_unix: info.nextExamDateUnix },
+      payload:     { next_exam_date_iso: info.nextExamDate?.toISOString() ?? null },
       scheduledAt: new Date(), // fire immediately
     });
   }

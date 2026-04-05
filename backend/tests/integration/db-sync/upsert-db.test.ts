@@ -72,7 +72,7 @@ const LIST_ROW: CrawlerPrescriptionListRow = {
   revisitDateRaw: "01/04/2026",
   doctorName:     "BS. Nguyen",
   createdDateRaw: "15/03/2026 09:30",
-  createdAtUnix:  null,
+  createdAt:      null,
 };
 
 const DETAIL: CrawlerPrescriptionDetail = {
@@ -289,13 +289,13 @@ describe("prescription upserts", () => {
       reason_for_visit:   string;
       diagnosis:          string;
       next_exam_date_raw: string;
-      next_exam_date:     number | null;
+      next_exam_date_at:  Date | null;
       doctor_name:        string;
-      created_at_unix:    number | null;
+      created_at:         Date | null;
       vietmis_patient_id: number | null;
     }>(
       `SELECT prescription_code, patient_code, reason_for_visit, diagnosis,
-              next_exam_date_raw, next_exam_date, doctor_name, created_at_unix, vietmis_patient_id
+              next_exam_date_raw, next_exam_date_at, doctor_name, created_at, vietmis_patient_id
          FROM vietmis_prescriptions WHERE prescription_code = $1`,
       [PRESC_CODE_1],
     );
@@ -311,8 +311,8 @@ describe("prescription upserts", () => {
 
     // Verify client dates were updated
     const clientDates = await query<{
-      last_examination_date: string | null;
-      next_examination_date: string | null;
+      last_examination_date: Date | null;
+      next_examination_date: Date | null;
       last_diagnosis: string | null;
     }>(
       `SELECT last_examination_date, next_examination_date, last_diagnosis
@@ -320,22 +320,24 @@ describe("prescription upserts", () => {
       [PATIENT_CODE],
     );
 
-    expect(clientDates.rows[0]?.last_examination_date).toBe("2026-03-15");
-    expect(clientDates.rows[0]?.next_examination_date).toBe("2026-04-01");
+    expect(clientDates.rows[0]?.last_examination_date).toBeInstanceOf(Date);
+    expect((clientDates.rows[0]?.last_examination_date as Date).toISOString()).toMatch(/^2026-03-15/);
+    expect(clientDates.rows[0]?.next_examination_date).toBeInstanceOf(Date);
+    expect((clientDates.rows[0]?.next_examination_date as Date).toISOString()).toMatch(/^2026-04-01/);
     expect(clientDates.rows[0]?.last_diagnosis).toBe(DETAIL.diagnosis);
   });
 
-  test("upsertVietmisPrescription date parsing — next_exam_date, created_at_unix > 0", async () => {
+  test("upsertVietmisPrescription date parsing — next_exam_date_at, created_at are Date", async () => {
     const row = await query<{
-      next_exam_date: number | null;
-      created_at_unix: number | null;
+      next_exam_date_at: Date | null;
+      created_at: Date | null;
     }>(
-      "SELECT next_exam_date, created_at_unix FROM vietmis_prescriptions WHERE prescription_code = $1",
+      "SELECT next_exam_date_at, created_at FROM vietmis_prescriptions WHERE prescription_code = $1",
       [PRESC_CODE_1],
     );
 
-    expect(parseInt(String(row.rows[0]?.next_exam_date), 10)).toBeGreaterThan(0);
-    expect(parseInt(String(row.rows[0]?.created_at_unix), 10)).toBeGreaterThan(0);
+    expect(row.rows[0]?.next_exam_date_at).toBeInstanceOf(Date);
+    expect(row.rows[0]?.created_at).toBeInstanceOf(Date);
   });
 
   test("upsertVietmisPrescription COALESCE — diagnosis preserved when null passed", async () => {
@@ -366,10 +368,10 @@ describe("prescription upserts", () => {
       reason_for_visit:   null,
       diagnosis:          "Different diagnosis from activity feed",
       next_exam_date_raw: null,
-      next_exam_date:     null,
+      next_exam_date_at:  null,
       doctor_name:        "BS. Different",
       created_date_raw:   "15/03/2026 09:30",
-      created_at_unix:    null,
+      created_at:         null,
       raw_data:           null,
       first_synced_at:    new Date(),
       last_synced_at:     new Date(),
@@ -533,10 +535,10 @@ describe("light upsert second prescription", () => {
       reason_for_visit:   null,
       diagnosis:          "Viêm khớp gối",
       next_exam_date_raw: null,
-      next_exam_date:     null,
+      next_exam_date_at:  null,
       doctor_name:        "BS. Tran",
       created_date_raw:   "20/03/2026 14:00",
-      created_at_unix:    null,
+      created_at:         null,
       raw_data:           null,
       first_synced_at:    new Date(),
       last_synced_at:     new Date(),

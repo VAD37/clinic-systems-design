@@ -6,11 +6,11 @@
  */
 
 export type PrescriptionDeliveryPayload = {
-  next_exam_date_unix: number | null; // used to compute appointment_reminder scheduled_at
+  next_exam_date_iso: string | null; // ISO 8601 — used to compute appointment_reminder scheduled_at
 };
 
 export type AppointmentReminderPayload = {
-  next_exam_date_unix: number | null; // used to compute post_checkup scheduled_at
+  next_exam_date_iso: string | null; // ISO 8601 — used to compute post_checkup scheduled_at
 };
 
 export type PostCheckupPayload = Record<string, never>; // no config needed
@@ -38,22 +38,18 @@ export function parseEventPayload<T extends WorkflowEventType>(
     throw new Error(`Invalid payload for ${eventType}: expected object, got ${typeof raw}`);
   }
 
-  if (eventType === "prescription_delivery") {
+  if (eventType === "prescription_delivery" || eventType === "appointment_reminder") {
     const p = raw as Record<string, unknown>;
-    const nextExam = p["next_exam_date_unix"];
-    if (nextExam !== null && nextExam !== undefined && typeof nextExam !== "number") {
-      throw new Error(`prescription_delivery payload: next_exam_date_unix must be number or null`);
+    // Accept both legacy (next_exam_date_unix: number) and new (next_exam_date_iso: string)
+    const isoVal = p["next_exam_date_iso"];
+    const unixVal = p["next_exam_date_unix"];
+    let nextExamIso: string | null = null;
+    if (typeof isoVal === "string") {
+      nextExamIso = isoVal;
+    } else if (typeof unixVal === "number") {
+      nextExamIso = new Date(unixVal * 1000).toISOString();
     }
-    return { next_exam_date_unix: (nextExam as number | null) ?? null } as WorkflowEventPayloadMap[T];
-  }
-
-  if (eventType === "appointment_reminder") {
-    const p = raw as Record<string, unknown>;
-    const nextExam = p["next_exam_date_unix"];
-    if (nextExam !== null && nextExam !== undefined && typeof nextExam !== "number") {
-      throw new Error(`appointment_reminder payload: next_exam_date_unix must be number or null`);
-    }
-    return { next_exam_date_unix: (nextExam as number | null) ?? null } as WorkflowEventPayloadMap[T];
+    return { next_exam_date_iso: nextExamIso } as WorkflowEventPayloadMap[T];
   }
 
   if (eventType === "post_checkup") {

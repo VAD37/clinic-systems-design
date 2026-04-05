@@ -39,10 +39,12 @@ export async function handlePrescriptionDelivery(
       [event.prescription_code],
     );
 
+    const nextExamDate = payload.next_exam_date_iso ? new Date(payload.next_exam_date_iso) : null;
+
     const text = formatMedicineList(
       event.client_full_name,
       event.prescription_code,
-      payload.next_exam_date_unix,
+      nextExamDate,
       medsRes.rows,
     );
 
@@ -61,20 +63,20 @@ export async function handlePrescriptionDelivery(
     await markEventDone(event.id);
     logger.info(SVC, `${event.id} done — medicine list sent`, { msgId });
 
-    if (!payload.next_exam_date_unix) {
+    if (!nextExamDate) {
       logger.warn(SVC, `${event.id} no next_exam_date — appointment_reminder not created`);
       return;
     }
 
     // Schedule appointment_reminder: next_exam_date - 1 day, at midnight UTC
-    const reminderDate = new Date((payload.next_exam_date_unix - 86400) * 1000);
+    const reminderDate = new Date(nextExamDate.getTime() - 86400_000);
     reminderDate.setUTCHours(0, 0, 0, 0);
 
     await createWorkflowEvent({
       workflowId:       event.workflow_id,
       prescriptionCode: event.prescription_code,
       eventType:        "appointment_reminder",
-      payload:          { next_exam_date_unix: payload.next_exam_date_unix },
+      payload:          { next_exam_date_iso: payload.next_exam_date_iso },
       scheduledAt:      reminderDate,
     });
 

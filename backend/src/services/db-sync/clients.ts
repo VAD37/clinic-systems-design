@@ -35,12 +35,12 @@ async function syncOnePatient(p: VietmisPatient): Promise<void> {
         tags, agent_notes)
      VALUES (
        $1,$2,$3,$4,
-       (SELECT to_char(to_timestamp(created_at_unix) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+       (SELECT created_at
           FROM vietmis_prescriptions
          WHERE patient_code = $2
-         ORDER BY created_at_unix DESC NULLS LAST, id DESC
+         ORDER BY created_at DESC NULLS LAST, id DESC
          LIMIT 1),
-       (SELECT to_char(to_timestamp(MAX(next_exam_date)) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+       (SELECT MAX(next_exam_date_at)
           FROM vietmis_prescriptions
          WHERE patient_code = $2),
        $5,
@@ -95,14 +95,14 @@ export async function refreshClientExamDatesByPatientCode(patientCode: string): 
          SELECT
            $1::text AS patient_code,
            (
-             SELECT to_char(to_timestamp(created_at_unix) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+             SELECT created_at
                FROM vietmis_prescriptions
               WHERE patient_code = $1
-              ORDER BY created_at_unix DESC NULLS LAST, id DESC
+              ORDER BY created_at DESC NULLS LAST, id DESC
               LIMIT 1
            ) AS last_examination_date,
            (
-             SELECT to_char(to_timestamp(MAX(next_exam_date)) AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+             SELECT MAX(next_exam_date_at)
                FROM vietmis_prescriptions
               WHERE patient_code = $1
            ) AS next_examination_date

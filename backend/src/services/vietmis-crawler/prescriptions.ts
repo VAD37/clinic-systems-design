@@ -22,7 +22,7 @@
  */
 
 import type { Page } from "playwright";
-import { parseViDateToUnix, parseGenderAge, isValidPrescriptionCode } from "./parse-utils";
+import { parseViDate, parseGenderAge, isValidPrescriptionCode } from "./parse-utils";
 import { config } from "../../shared/config";
 import {
   setMaxPageSize,
@@ -143,7 +143,7 @@ export async function extractPrescriptionListRows(page: Page): Promise<CrawlerPr
         revisitDateRaw: revisitRaw,
         doctorName:     doctorRaw,
         createdDateRaw: createdRaw,
-        createdAtUnix:  null  // filled in JS-side below
+        createdAt:      null  // filled in JS-side below
       });
     }
     return rows;
@@ -283,7 +283,7 @@ export async function collectIncrementalPrescriptionRows(
 
 export function toExcelRow(r: CrawlerPrescriptionListRow, index: number): string[] {
   const { genderRaw, age } = parseGenderAge(`(${r.patient.genderRaw} - ${r.patient.ageRaw})`);
-  const createdAtUnix = parseViDateToUnix(r.createdDateRaw);
+  const createdAt = parseViDate(r.createdDateRaw);
   return [
     String(index + 1),
     r.prescriptionCode,
@@ -295,6 +295,6 @@ export function toExcelRow(r: CrawlerPrescriptionListRow, index: number): string
     r.revisitDateRaw,
     r.doctorName,
     r.createdDateRaw,
-    createdAtUnix !== null ? String(createdAtUnix) : "",
+    createdAt !== null ? createdAt.toISOString() : "",
   ];
 }

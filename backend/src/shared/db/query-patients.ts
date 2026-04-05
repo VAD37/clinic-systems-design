@@ -26,7 +26,7 @@ export async function getLatestPrescriptionForClient(
        FROM vietmis_prescriptions vp
        JOIN clients c ON vp.patient_code = c.patient_code
       WHERE c.id = $1
-      ORDER BY vp.created_at_unix DESC NULLS LAST
+      ORDER BY vp.created_at DESC NULLS LAST
       LIMIT 1`,
     [clientId],
   );
@@ -55,7 +55,7 @@ export async function getClientExamHistory(
        FROM vietmis_prescriptions vp
        JOIN clients c ON vp.patient_code = c.patient_code
       WHERE c.id = $1
-      ORDER BY vp.created_at_unix DESC NULLS LAST`,
+      ORDER BY vp.created_at DESC NULLS LAST`,
     [clientId],
   );
   return res.rows as VietmisPrescription[];

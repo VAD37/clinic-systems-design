@@ -97,7 +97,7 @@ describe("workflows-db", () => {
       workflowId,
       prescriptionCode: TEST_PRESC_CODE,
       eventType:        "prescription_delivery",
-      payload:          { next_exam_date_unix: 1800000000 },
+      payload:          { next_exam_date_iso: "2027-01-15T07:06:40Z" },
       scheduledAt:      new Date(Date.now() + 60_000),
     });
     expect(typeof deliveryEventId).toBe("string");
@@ -110,7 +110,7 @@ describe("workflows-db", () => {
     const row = res.rows[0];
     expect(row?.event_type).toBe("prescription_delivery");
     expect(row?.status).toBe("pending");
-    expect(row?.payload?.["next_exam_date_unix"]).toBe(1800000000);
+    expect(row?.payload?.["next_exam_date_iso"]).toBe("2027-01-15T07:06:40Z");
   });
 
   test("createWorkflowEvent — ON CONFLICT returns same id", async () => {
@@ -118,7 +118,7 @@ describe("workflows-db", () => {
       workflowId,
       prescriptionCode: TEST_PRESC_CODE,
       eventType:        "prescription_delivery",
-      payload:          { next_exam_date_unix: null },
+      payload:          { next_exam_date_iso: null },
     });
     expect(id2).toBe(deliveryEventId);
   });

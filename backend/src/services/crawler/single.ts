@@ -30,7 +30,7 @@ import {
   downloadAttachedFile,
   type PatientProfile,
 } from "../vietmis-crawler/patient-detail";
-import { normalizePhone, parseViDateToUnix } from "../vietmis-crawler/parse-utils";
+import { normalizePhone, parseViDate } from "../vietmis-crawler/parse-utils";
 import { scrapePrescDetailTyped } from "../vietmis-crawler/prescription-detail";
 import type { CrawlerPrescriptionListRow } from "../../shared/schema";
 
@@ -103,12 +103,12 @@ function toSchemaProfile(
  * Returns raw DD/MM/YYYY for schema storage; returns "" when no valid date exists.
  */
 function deriveLastExamDateRaw(p: PatientProfile): string {
-  const best = (p.exams ?? []).reduce<{ raw: string; unix: number } | null>((current, exam) => {
+  const best = (p.exams ?? []).reduce<{ raw: string; time: number } | null>((current, exam) => {
     const raw = (exam.date ?? "").trim();
-    const unix = parseViDateToUnix(raw);
-    if (!unix) return current;
-    if (!current || unix > current.unix) {
-      return { raw, unix };
+    const d = parseViDate(raw);
+    if (!d) return current;
+    if (!current || d.getTime() > current.time) {
+      return { raw, time: d.getTime() };
     }
     return current;
   }, null);

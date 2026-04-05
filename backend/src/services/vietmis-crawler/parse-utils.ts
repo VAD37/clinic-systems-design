@@ -8,11 +8,11 @@
 // ── Date parsing ──────────────────────────────────────────────────────────────
 
 /**
- * Parse Vietnamese date string "DD/MM/YYYY HH:mm" → unix timestamp (seconds).
- * Also handles "DD/MM/YYYY" without time component (assumes 00:00 local time).
+ * Parse Vietnamese date string "DD/MM/YYYY HH:mm" → Date (UTC, adjusted from VN timezone UTC+7).
+ * Also handles "DD/MM/YYYY" without time component (assumes 00:00 VN time).
  * Returns null if the string is empty or unparseable.
  */
-export function parseViDateToUnix(raw: string): number | null {
+export function parseViDate(raw: string): Date | null {
   if (!raw) return null;
   const trimmed = raw.trim();
 
@@ -31,10 +31,17 @@ export function parseViDateToUnix(raw: string): number | null {
   if (day < 1 || day > 31)     return null;
   if (year < 1900 || year > 2100) return null;
 
-  const d = new Date(year, month, day, hour, minute, 0, 0);
+  // Construct as UTC, subtracting 7 hours for VN timezone (UTC+7)
+  const d = new Date(Date.UTC(year, month, day, hour - 7, minute, 0, 0));
   if (Number.isNaN(d.getTime())) return null;
 
-  return Math.floor(d.getTime() / 1000);
+  return d;
+}
+
+/** @deprecated Use parseViDate() instead. Returns unix seconds for backward compatibility. */
+export function parseViDateToUnix(raw: string): number | null {
+  const d = parseViDate(raw);
+  return d ? Math.floor(d.getTime() / 1000) : null;
 }
 
 // ── Phone number normalization ─────────────────────────────────────────────────

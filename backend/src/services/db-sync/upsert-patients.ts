@@ -249,18 +249,18 @@ export async function getPatientFreshnessSnapshot(
        SELECT p.diagnosis
        FROM vietmis_prescriptions p
        WHERE p.patient_code = vp.patient_code
-       ORDER BY p.created_at_unix DESC NULLS LAST, p.id DESC
+       ORDER BY p.created_at DESC NULLS LAST, p.id DESC
        LIMIT 1
      ) lp ON TRUE
      LEFT JOIN LATERAL (
        SELECT NULLIF(e->>'diagnosis', '') AS diagnosis,
               CASE
                 WHEN NULLIF(e->>'date', '') ~ '^\\d{2}/\\d{2}/\\d{4}$'
-                THEN EXTRACT(EPOCH FROM to_timestamp(NULLIF(e->>'date', ''), 'DD/MM/YYYY'))::BIGINT
+                THEN to_timestamp(NULLIF(e->>'date', ''), 'DD/MM/YYYY')
                 ELSE NULL
-              END AS exam_unix
+              END AS exam_at
        FROM jsonb_array_elements(COALESCE(vp.raw_data->'exams', '[]'::jsonb)) AS e
-       ORDER BY exam_unix DESC NULLS LAST
+       ORDER BY exam_at DESC NULLS LAST
        LIMIT 1
      ) exam_fb ON TRUE
      WHERE vp.patient_code = $1

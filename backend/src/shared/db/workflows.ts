@@ -197,7 +197,7 @@ export async function skipOrphanedPendingEvents(): Promise<number> {
           SELECT vp.prescription_code
             FROM vietmis_prescriptions vp
            WHERE vp.patient_code = pw.patient_code
-           ORDER BY vp.created_at_unix DESC NULLS LAST, vp.id DESC
+           ORDER BY vp.created_at DESC NULLS LAST, vp.id DESC
            LIMIT 1
         )`,
   );

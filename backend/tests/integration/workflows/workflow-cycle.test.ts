@@ -30,8 +30,9 @@ const TEST_PRESC_CODE   = "DT990101001";
 const TEST_PRESC_CODE2  = "DT990101002";
 const TEST_PHONE        = "+84900000099";
 
-const BASELINE_UNIX  = Math.floor(new Date("2026-06-01T00:00:00Z").getTime() / 1000);
-const NEXT_EXAM_UNIX = BASELINE_UNIX + 7 * 86400; // June 8
+const BASELINE_DATE  = new Date("2026-06-01T00:00:00Z");
+const NEXT_EXAM_DATE = new Date("2026-06-08T00:00:00Z"); // June 8
+const NEXT_EXAM_ISO  = NEXT_EXAM_DATE.toISOString();
 
 // ── Seed / cleanup ────────────────────────────────────────────────────────────
 
@@ -50,17 +51,17 @@ async function seed(): Promise<void> {
   );
   await query(
     `INSERT INTO vietmis_prescriptions
-       (prescription_code, patient_code, next_exam_date, created_at_unix)
+       (prescription_code, patient_code, next_exam_date_at, created_at)
      VALUES ($1, $2, $3, $4)
      ON CONFLICT (prescription_code) DO NOTHING`,
-    [TEST_PRESC_CODE, TEST_PATIENT_CODE, NEXT_EXAM_UNIX, BASELINE_UNIX],
+    [TEST_PRESC_CODE, TEST_PATIENT_CODE, NEXT_EXAM_DATE, BASELINE_DATE],
   );
   await query(
     `INSERT INTO vietmis_prescriptions
-       (prescription_code, patient_code, next_exam_date, created_at_unix)
+       (prescription_code, patient_code, next_exam_date_at, created_at)
      VALUES ($1, $2, $3, $4)
      ON CONFLICT (prescription_code) DO NOTHING`,
-    [TEST_PRESC_CODE2, TEST_PATIENT_CODE, NEXT_EXAM_UNIX + 14 * 86400, BASELINE_UNIX + 7 * 86400],
+    [TEST_PRESC_CODE2, TEST_PATIENT_CODE, new Date("2026-06-22T00:00:00Z"), new Date("2026-06-08T00:00:00Z")],
   );
   await query(
     `INSERT INTO vietmis_prescription_medicines
@@ -118,7 +119,7 @@ describe("workflow-cycle", () => {
       workflowId,
       prescriptionCode: TEST_PRESC_CODE,
       eventType:        "prescription_delivery",
-      payload:          { next_exam_date_unix: NEXT_EXAM_UNIX },
+      payload:          { next_exam_date_iso: NEXT_EXAM_ISO },
       scheduledAt:      new Date(),
     });
 
@@ -198,7 +199,7 @@ describe("workflow-cycle", () => {
       workflowId,
       prescriptionCode: TEST_PRESC_CODE,
       eventType:        "prescription_delivery",
-      payload:          { next_exam_date_unix: NEXT_EXAM_UNIX },
+      payload:          { next_exam_date_iso: NEXT_EXAM_ISO },
       scheduledAt:      new Date(),
     });
     await query(
@@ -209,7 +210,7 @@ describe("workflow-cycle", () => {
       workflowId,
       prescriptionCode: TEST_PRESC_CODE,
       eventType:        "appointment_reminder",
-      payload:          { next_exam_date_unix: NEXT_EXAM_UNIX },
+      payload:          { next_exam_date_iso: NEXT_EXAM_ISO },
       scheduledAt:      new Date(Date.now() + 86400 * 1000),
     });
 
@@ -264,7 +265,7 @@ describe("workflow-cycle", () => {
 
     // Set prescription to have null exam date
     await query(
-      "UPDATE vietmis_prescriptions SET next_exam_date = NULL WHERE prescription_code = $1",
+      "UPDATE vietmis_prescriptions SET next_exam_date_at = NULL WHERE prescription_code = $1",
       [TEST_PRESC_CODE],
     );
 
@@ -277,7 +278,7 @@ describe("workflow-cycle", () => {
       workflowId,
       prescriptionCode: TEST_PRESC_CODE,
       eventType:        "prescription_delivery",
-      payload:          { next_exam_date_unix: null },
+      payload:          { next_exam_date_iso: null },
       scheduledAt:      new Date(),
     });
 
@@ -329,7 +330,7 @@ describe("workflow-cycle", () => {
       workflowId,
       prescriptionCode: TEST_PRESC_CODE,
       eventType:        "appointment_reminder",
-      payload:          { next_exam_date_unix: NEXT_EXAM_UNIX },
+      payload:          { next_exam_date_iso: NEXT_EXAM_ISO },
       scheduledAt:      new Date(Date.now() + 86400 * 1000),
     });
 

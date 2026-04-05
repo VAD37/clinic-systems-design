@@ -32,8 +32,9 @@ const TRACE_PATIENT_CODE = "BN990401042";
 const RUN_SUFFIX       = Date.now().toString().slice(-6);
 const TRACE_PRESC_CODE = `DT9904${RUN_SUFFIX}`;
 
-const NOW_UNIX       = Math.floor(Date.now() / 1000);
-const NEXT_EXAM_UNIX = NOW_UNIX + NEXT_EXAM_DAYS * 86400;
+const NOW_DATE       = new Date();
+const NEXT_EXAM_DATE = new Date(Date.now() + NEXT_EXAM_DAYS * 86400_000);
+const NEXT_EXAM_ISO  = NEXT_EXAM_DATE.toISOString();
 
 // ── Console Zalo sender — prints full message, returns fake msg ID ────────────
 
@@ -71,10 +72,10 @@ async function seed(): Promise<void> {
 
   await query(
     `INSERT INTO vietmis_prescriptions
-       (prescription_code, patient_code, next_exam_date, created_at_unix)
+       (prescription_code, patient_code, next_exam_date_at, created_at)
      VALUES ($1, $2, $3, $4)
      ON CONFLICT (prescription_code) DO NOTHING`,
-    [TRACE_PRESC_CODE, TRACE_PATIENT_CODE, NEXT_EXAM_UNIX, NOW_UNIX],
+    [TRACE_PRESC_CODE, TRACE_PATIENT_CODE, NEXT_EXAM_DATE, NOW_DATE],
   );
 
   const medicines: Array<[string, number, string, string]> = [
@@ -233,7 +234,7 @@ describe("workflow-trace", () => {
       workflowId,
       prescriptionCode: TRACE_PRESC_CODE,
       eventType:        "prescription_delivery",
-      payload:          { next_exam_date_unix: NEXT_EXAM_UNIX },
+      payload:          { next_exam_date_iso: NEXT_EXAM_ISO },
       scheduledAt:      deliveryAt,
     });
     console.log(`Event created, scheduled at ${deliveryAt.toISOString()}`);

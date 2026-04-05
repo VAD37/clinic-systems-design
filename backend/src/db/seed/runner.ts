@@ -77,14 +77,14 @@ async function insertPrescriptions(): Promise<void> {
     await query(
       `INSERT INTO vietmis_prescriptions
          (prescription_code, patient_code, vietmis_patient_id, row_id,
-          reason_for_visit, diagnosis, next_exam_date_raw, next_exam_date,
-          doctor_name, created_date_raw, created_at_unix,
+          reason_for_visit, diagnosis, next_exam_date_raw, next_exam_date_at,
+          doctor_name, created_date_raw, created_at,
           first_synced_at, last_synced_at, raw_data)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [
         p.prescription_code, p.patient_code, vietmisPatientId, p.row_id,
-        p.reason_for_visit, p.diagnosis, p.next_exam_date_raw, p.next_exam_date,
-        p.doctor_name, p.created_date_raw, p.created_at_unix,
+        p.reason_for_visit, p.diagnosis, p.next_exam_date_raw, p.next_exam_date_at,
+        p.doctor_name, p.created_date_raw, p.created_at,
         p.first_synced_at, p.last_synced_at, JSON.stringify(p.raw_data),
       ],
     );

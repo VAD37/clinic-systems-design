@@ -13,7 +13,7 @@ const TEMP_PATIENT_CODE = "BN990199999";
 const SEEDED_P01 = VIETMIS_PATIENTS.find((row) => row.patient_code === "BN990101001");
 const SEEDED_P01_LATEST_PRESCRIPTION = PRESCRIPTIONS
   .filter((row) => row.patient_code === "BN990101001")
-  .sort((left, right) => (right.created_at_unix ?? 0) - (left.created_at_unix ?? 0))[0];
+  .sort((left, right) => (right.created_at?.getTime() ?? 0) - (left.created_at?.getTime() ?? 0))[0];
 
 async function insertExamFallbackPatient(): Promise<void> {
   await query(

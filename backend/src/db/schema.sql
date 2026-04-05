@@ -33,8 +33,8 @@ CREATE TABLE IF NOT EXISTS clients (
   zalo_contact_id  BIGINT,                             -- FK to zalo_contacts.id (added in section 6)
   full_name        TEXT,
   phone_normalized TEXT,                               -- E.164 "+84..." — required for Zalo delivery
-  last_examination_date TEXT,                          -- sortable ISO date "YYYY-MM-DD"
-  next_examination_date TEXT,                          -- sortable ISO date "YYYY-MM-DD"
+  last_examination_date TIMESTAMPTZ,                    -- latest exam date
+  next_examination_date TIMESTAMPTZ,                    -- next exam date
   last_diagnosis   TEXT,                               -- latest diagnosis for quick triage
   profile_photo    TEXT,                               -- NocoDB attachment JSON for patient profile image
   -- Operational state — managed by cron/zalo, NOT touched by vietmis sync
@@ -44,12 +44,15 @@ CREATE TABLE IF NOT EXISTS clients (
   updated_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
--- Existing deployments: add new exam timestamp columns without dropping data.
-ALTER TABLE clients ADD COLUMN IF NOT EXISTS last_examination_date TEXT;
-ALTER TABLE clients ADD COLUMN IF NOT EXISTS next_examination_date TEXT;
+-- Existing deployments: add/convert exam date columns.
+-- ADD COLUMN IF NOT EXISTS: no-op if column already exists (fresh DB already has TIMESTAMPTZ from CREATE TABLE).
+-- ALTER COLUMN TYPE: converts TEXT → TIMESTAMPTZ for databases that used the old TEXT column type.
+--   If the column is already TIMESTAMPTZ this is a safe no-op cast.
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS last_examination_date TIMESTAMPTZ;
+ALTER TABLE clients ADD COLUMN IF NOT EXISTS next_examination_date TIMESTAMPTZ;
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS last_diagnosis TEXT;
-ALTER TABLE clients DROP COLUMN IF EXISTS last_examination_unix;
-ALTER TABLE clients DROP COLUMN IF EXISTS next_examination_unix;
+ALTER TABLE clients ALTER COLUMN last_examination_date TYPE TIMESTAMPTZ USING last_examination_date::timestamptz;
+ALTER TABLE clients ALTER COLUMN next_examination_date TYPE TIMESTAMPTZ USING next_examination_date::timestamptz;
 
 -- ── 3. Vietmis Patients ───────────────────────────────────────────────────────
 -- Raw patient profiles scraped from /patient/{BN...} pages.
@@ -98,10 +101,10 @@ CREATE TABLE IF NOT EXISTS vietmis_prescriptions (
   reason_for_visit     TEXT,                                   -- Lý do khám (detail page only)
   diagnosis            TEXT,                                   -- Chẩn đoán
   next_exam_date_raw   TEXT,                                   -- raw "DD/MM/YYYY"
-  next_exam_date       BIGINT,                                 -- unix_timestamp (seconds) //@TODO should have use _unix so it easier to remember this is unix timestamp and not ISO date
+  next_exam_date_at    TIMESTAMPTZ,                            -- parsed next exam date
   doctor_name          TEXT,                                   -- Người lập
   created_date_raw     TEXT,                                   -- "25/02/2026 12:52"
-  created_at_unix      BIGINT,                                 -- unix_timestamp (seconds)
+  created_at           TIMESTAMPTZ,                            -- parsed creation date
   first_synced_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   last_synced_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   raw_data             JSONB                                   -- merged list + detail JSON
@@ -110,9 +113,21 @@ CREATE TABLE IF NOT EXISTS vietmis_prescriptions (
 CREATE INDEX IF NOT EXISTS vpresc_patient_id_idx ON vietmis_prescriptions (vietmis_patient_id)
   WHERE vietmis_patient_id IS NOT NULL;
 
+-- Existing deployments: rename BIGINT unix columns to TIMESTAMPTZ.
+-- ADD COLUMN IF NOT EXISTS is safe on both fresh and upgraded databases.
+-- v_clients_clinical (deprecated, removed in v0.10.0) referenced the old columns;
+-- drop it so the DROP COLUMN below succeeds on upgraded databases.
+-- DROP COLUMN IF EXISTS automatically drops any index on the old column;
+-- CREATE INDEX IF NOT EXISTS then (re)creates the index on the new column.
+DROP VIEW IF EXISTS v_clients_clinical;
+ALTER TABLE vietmis_prescriptions ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ;
+ALTER TABLE vietmis_prescriptions ADD COLUMN IF NOT EXISTS next_exam_date_at TIMESTAMPTZ;
+ALTER TABLE vietmis_prescriptions DROP COLUMN IF EXISTS created_at_unix;
+ALTER TABLE vietmis_prescriptions DROP COLUMN IF EXISTS next_exam_date;
+
 -- Latest-prescription lookup index for v_clients_clinical (one newest row per patient_code)
 CREATE INDEX IF NOT EXISTS vpresc_patient_latest_idx
-  ON vietmis_prescriptions (patient_code, created_at_unix DESC, id DESC);
+  ON vietmis_prescriptions (patient_code, created_at DESC NULLS LAST, id DESC);
 
 -- ── 5. Vietmis Prescription Medicines ────────────────────────────────────────
 -- One row per medicine line in a prescription.
@@ -260,156 +275,8 @@ INSERT INTO clinic_config (key, value) VALUES
   ('cron_last_seen_activity_code',          '{"code":null}')
 ON CONFLICT (key) DO NOTHING;
 
--- ── 10. Clients clinical view (v0.9.2) ──────────────────────────────────────
--- Read-only projection for NocoDB: profile + latest exam + latest medicines.
--- Latest exam rule: created_at_unix DESC NULLS LAST, tie-breaker id DESC.
--- All exported date fields are ISO 8601 UTC text.
-
-DROP VIEW IF EXISTS v_clients_clinical;
-
-CREATE VIEW v_clients_clinical AS
-SELECT
-  c.id AS uuid,
-  c.patient_code AS vietmis_patient_code,
-  CASE
-    WHEN c.patient_code IS NULL OR c.patient_code = '' THEN NULL
-    ELSE '/patient/' || c.patient_code
-  END AS vietmis_patient_ref,
-  c.phone_normalized,
-  CASE
-    WHEN vp_age.age_years IS NOT NULL AND vp_gender.gender_label IS NOT NULL THEN
-      COALESCE(c.full_name, vp.full_name, '') || ' (' || vp_age.age_years || ', ' || vp_gender.gender_label || ')'
-    WHEN vp_age.age_years IS NOT NULL THEN
-      COALESCE(c.full_name, vp.full_name, '') || ' (' || vp_age.age_years || ')'
-    WHEN vp_gender.gender_label IS NOT NULL THEN
-      COALESCE(c.full_name, vp.full_name, '') || ' (' || vp_gender.gender_label || ')'
-    ELSE
-      COALESCE(c.full_name, vp.full_name, '')
-  END AS patient_display,
-  c.tags,
-  c.agent_notes,
-  c.profile_photo,
-  COALESCE(lp.prescription_code, exam_fb.prescription_id) AS latest_prescription_code,
-  COALESCE(lp.diagnosis, exam_fb.diagnosis) AS last_examination_result,
-  exam_fb.note AS last_examination_note,
-  meds.latest_medicines_text,
-  COALESCE(lp.created_at_unix, exam_fb.exam_unix) AS last_examination_unix,
-  CASE
-    WHEN COALESCE(lp.created_at_unix, exam_fb.exam_unix) IS NULL THEN NULL
-    ELSE to_timestamp(COALESCE(lp.created_at_unix, exam_fb.exam_unix))
-  END AS last_examination_at,
-  CASE
-    WHEN COALESCE(lp.created_at_unix, exam_fb.exam_unix) IS NULL THEN NULL
-    ELSE to_char(to_timestamp(COALESCE(lp.created_at_unix, exam_fb.exam_unix)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-  END AS last_examination_at_iso,
-  lp.next_exam_date AS proposed_re_examination_unix,
-  CASE
-    WHEN lp.next_exam_date IS NULL THEN NULL
-    ELSE to_timestamp(lp.next_exam_date)
-  END AS proposed_re_examination_at,
-  CASE
-    WHEN lp.next_exam_date IS NULL THEN NULL
-    ELSE to_char(to_timestamp(lp.next_exam_date) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
-  END AS proposed_re_examination_at_iso,
-  CASE
-    WHEN COALESCE(lp.created_at_unix, exam_fb.exam_unix) IS NULL THEN NULL
-    ELSE FLOOR(EXTRACT(EPOCH FROM (timezone('UTC', now()) - to_timestamp(COALESCE(lp.created_at_unix, exam_fb.exam_unix)))) / 86400)::INT
-  END AS days_since_last_examination,
-  CASE
-    WHEN COALESCE(lp.created_at_unix, exam_fb.exam_unix) IS NULL THEN FALSE
-    ELSE to_timestamp(COALESCE(lp.created_at_unix, exam_fb.exam_unix)) >= timezone('UTC', now()) - INTERVAL '7 days'
-  END AS visited_last_7_days,
-  CASE
-    WHEN COALESCE(lp.created_at_unix, exam_fb.exam_unix) IS NULL THEN FALSE
-    ELSE to_timestamp(COALESCE(lp.created_at_unix, exam_fb.exam_unix)) >= timezone('UTC', now()) - INTERVAL '30 days'
-  END AS visited_last_30_days,
-  CASE
-    WHEN COALESCE(lp.created_at_unix, exam_fb.exam_unix) IS NULL THEN FALSE
-    ELSE to_timestamp(COALESCE(lp.created_at_unix, exam_fb.exam_unix)) >= timezone('UTC', now()) - INTERVAL '90 days'
-  END AS visited_last_90_days,
-  CASE
-    WHEN COALESCE(lp.created_at_unix, exam_fb.exam_unix) IS NULL THEN FALSE
-    ELSE to_timestamp(COALESCE(lp.created_at_unix, exam_fb.exam_unix)) >= timezone('UTC', now()) - INTERVAL '365 days'
-  END AS visited_last_year,
-  to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS client_created_at_iso,
-  to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS client_updated_at_iso
-FROM clients c
-LEFT JOIN vietmis_patients vp ON vp.client_id = c.id
-LEFT JOIN LATERAL (
-  SELECT
-    p.id,
-    p.prescription_code,
-    p.diagnosis,
-    p.created_at_unix,
-    p.next_exam_date
-  FROM vietmis_prescriptions p
-  WHERE p.patient_code = c.patient_code
-  ORDER BY p.created_at_unix DESC NULLS LAST, p.id DESC
-  LIMIT 1
-) lp ON TRUE
-LEFT JOIN LATERAL (
-  SELECT
-    NULLIF(e->>'prescriptionId', '') AS prescription_id,
-    NULLIF(e->>'diagnosis', '')      AS diagnosis,
-    NULLIF(e->>'note', '')           AS note,
-    CASE
-      WHEN NULLIF(e->>'date', '') ~ '^\d{2}/\d{2}/\d{4}$'
-      THEN EXTRACT(EPOCH FROM to_timestamp(NULLIF(e->>'date', ''), 'DD/MM/YYYY'))::BIGINT
-      ELSE NULL
-    END AS exam_unix
-  FROM jsonb_array_elements(COALESCE(vp.raw_data->'exams', '[]'::jsonb)) AS e
-  ORDER BY
-    CASE
-      WHEN NULLIF(e->>'date', '') ~ '^\d{2}/\d{2}/\d{4}$'
-      THEN EXTRACT(EPOCH FROM to_timestamp(NULLIF(e->>'date', ''), 'DD/MM/YYYY'))::BIGINT
-      ELSE NULL
-    END DESC NULLS LAST
-  LIMIT 1
-) exam_fb ON TRUE
-LEFT JOIN LATERAL (
-  SELECT
-    string_agg(
-      trim(
-        COALESCE(m.name, '') ||
-        CASE
-          WHEN m.quantity IS NOT NULL OR m.unit IS NOT NULL
-            THEN ' | ' || COALESCE(m.quantity::TEXT, '?') || COALESCE(' ' || m.unit, '')
-          ELSE ''
-        END ||
-        CASE
-          WHEN m.usage IS NOT NULL AND m.usage <> ''
-            THEN ' | ' || m.usage
-          ELSE ''
-        END
-      ),
-      E'\n'
-      ORDER BY m.sort_order
-    ) AS latest_medicines_text
-  FROM vietmis_prescription_medicines m
-  WHERE m.prescription_code = lp.prescription_code
-) meds ON TRUE
-LEFT JOIN LATERAL (
-  SELECT
-    CASE
-      WHEN vp.age_birth_raw IS NULL THEN NULL
-      WHEN vp.age_birth_raw ~ '([12][0-9]{3})' THEN
-        GREATEST(
-          0,
-          EXTRACT(YEAR FROM timezone('UTC', now()))::INT -
-          substring(vp.age_birth_raw FROM '([12][0-9]{3})')::INT
-        )
-      ELSE NULL
-    END AS age_years
-) vp_age ON TRUE
-LEFT JOIN LATERAL (
-  SELECT
-    CASE vp.gender
-      WHEN 'male'   THEN 'male'
-      WHEN 'female' THEN 'female'
-      WHEN 'other'  THEN 'other'
-      ELSE NULL
-    END AS gender_label
-) vp_gender ON TRUE;
+-- ── 10. v_clients_clinical — DEPRECATED, removed in v0.10.0 ─────────────────
+-- Dropped above in the migration guard (DROP VIEW IF EXISTS v_clients_clinical).
 
 -- ── 11. Gender enum: 'unknown' → 'other' (v0.9.3) ────────────────────────────
 -- Migrate existing rows and update CHECK constraint to include 'other'.
@@ -428,5 +295,5 @@ $$;
 
 -- ── Version bump ──────────────────────────────────────────────────────────────
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.9.3')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.10.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

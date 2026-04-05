@@ -10,10 +10,20 @@ export interface MedicineRow {
   usage:    string | null;
 }
 
+/** Format a Date as DD/MM/YYYY in Vietnam timezone (UTC+7). */
+function formatVnDate(d: Date): string {
+  // Shift to VN local time for display
+  const vn = new Date(d.getTime() + 7 * 3600_000);
+  const dd = String(vn.getUTCDate()).padStart(2, "0");
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, "0");
+  const yy = vn.getUTCFullYear();
+  return `${dd}/${mm}/${yy}`;
+}
+
 export function formatMedicineList(
   clientName:   string | null,
   prescCode:    string,
-  nextExamUnix: number | null,
+  nextExamDate: Date | null,
   medicines:    MedicineRow[],
 ): string {
   const name  = clientName ?? "bạn";
@@ -29,12 +39,8 @@ export function formatMedicineList(
     lines.push(`• ${m.name}${desc ? ": " + desc : ""}`);
   }
 
-  if (nextExamUnix) {
-    const d  = new Date(nextExamUnix * 1000);
-    const dd = String(d.getDate()).padStart(2, "0");
-    const mm = String(d.getMonth() + 1).padStart(2, "0");
-    const yy = d.getFullYear();
-    lines.push("", `Ngày tái khám: ${dd}/${mm}/${yy}`);
+  if (nextExamDate) {
+    lines.push("", `Ngày tái khám: ${formatVnDate(nextExamDate)}`);
   }
 
   lines.push("", "Phòng khám Cơ Xương Khớp — 0968945045");
@@ -43,16 +49,12 @@ export function formatMedicineList(
 
 export function formatAppointmentReminder(
   clientName:   string | null,
-  nextExamUnix: number,
+  nextExamDate: Date,
 ): string {
   const name = clientName ?? "bạn";
-  const d    = new Date(nextExamUnix * 1000);
-  const dd   = String(d.getDate()).padStart(2, "0");
-  const mm   = String(d.getMonth() + 1).padStart(2, "0");
-  const yy   = d.getFullYear();
   return [
     `Xin chào ${name}!`,
-    `Nhắc nhở: ngày mai (${dd}/${mm}/${yy}) là ngày tái khám của bạn.`,
+    `Nhắc nhở: ngày mai (${formatVnDate(nextExamDate)}) là ngày tái khám của bạn.`,
     "Phòng khám mở cửa từ 7:30 – 11:30 và 13:30 – 17:30.",
     "Phòng khám Cơ Xương Khớp — 0968945045",
   ].join("\n");

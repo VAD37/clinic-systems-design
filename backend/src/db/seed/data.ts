@@ -25,13 +25,11 @@ import type {
 
 // ── Time helpers ──────────────────────────────────────────────────────────────
 
-const NOW_UNIX = Math.floor(Date.now() / 1000);
-const DAY      = 86400;
+const DAY_MS = 86400_000;
 
-function daysFromNow(n: number): number  { return NOW_UNIX + n * DAY; }
-function daysAgo(n: number): number      { return NOW_UNIX - n * DAY; }
-function dateStr(unixSec: number): string {
-  const d = new Date(unixSec * 1000);
+function daysFromNow(n: number): Date  { return new Date(Date.now() + n * DAY_MS); }
+function daysAgo(n: number): Date      { return new Date(Date.now() - n * DAY_MS); }
+function dateStr(d: Date): string {
   return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
 }
 
@@ -336,10 +334,10 @@ export const PRESCRIPTIONS = [
     reason_for_visit:   "Đau khớp háng phải, té ngã",
     diagnosis:          "Gãy lại xương đùi P/ KHX mổ 06/09/2025",
     next_exam_date_raw: dateStr(daysAgo(14)),
-    next_exam_date:     daysAgo(14),
+    next_exam_date_at:     daysAgo(14),
     doctor_name:        DOCTOR,
     created_date_raw:   `${dateStr(daysAgo(44))} 09:00`,
-    created_at_unix:    daysAgo(44),
+    created_at:    daysAgo(44),
     first_synced_at:    new Date(),
     last_synced_at:     new Date(),
     raw_data:           { source: "seed" },
@@ -351,10 +349,10 @@ export const PRESCRIPTIONS = [
     reason_for_visit:   "Tái khám sau mổ - đau vùng xương đùi",
     diagnosis:          "Gãy lại xương đùi P/ KHX 2 năm mổ 06/09/2025",
     next_exam_date_raw: dateStr(daysFromNow(14)),
-    next_exam_date:     daysFromNow(14),
+    next_exam_date_at:     daysFromNow(14),
     doctor_name:        DOCTOR,
     created_date_raw:   `${dateStr(daysAgo(14))} 10:30`,
-    created_at_unix:    daysAgo(14),
+    created_at:    daysAgo(14),
     first_synced_at:    new Date(),
     last_synced_at:     new Date(),
     raw_data:           { source: "seed" },
@@ -368,10 +366,10 @@ export const PRESCRIPTIONS = [
     reason_for_visit:   "Đau lưng, đau cột sống thắt lưng lan xuống chân",
     diagnosis:          "OA CSTL, TVDD L4/5, HOS",
     next_exam_date_raw: dateStr(daysFromNow(30)),
-    next_exam_date:     daysFromNow(30),
+    next_exam_date_at:     daysFromNow(30),
     doctor_name:        DOCTOR,
     created_date_raw:   `${dateStr(daysAgo(5))} 14:00`,
-    created_at_unix:    daysAgo(5),
+    created_at:    daysAgo(5),
     first_synced_at:    new Date(),
     last_synced_at:     new Date(),
     raw_data:           { source: "seed" },
@@ -385,10 +383,10 @@ export const PRESCRIPTIONS = [
     reason_for_visit:   "Chấn thương gối trái, mất vững gối",
     diagnosis:          "Gãy điểm bám DCCT, DCCS gối trái 05/02/26",
     next_exam_date_raw: dateStr(daysFromNow(28)),
-    next_exam_date:     daysFromNow(28),
+    next_exam_date_at:     daysFromNow(28),
     doctor_name:        DOCTOR,
     created_date_raw:   `${dateStr(daysAgo(7))} 08:30`,
-    created_at_unix:    daysAgo(7),
+    created_at:    daysAgo(7),
     first_synced_at:    new Date(),
     last_synced_at:     new Date(),
     raw_data:           { source: "seed" },
@@ -402,10 +400,10 @@ export const PRESCRIPTIONS = [
     reason_for_visit:   "Đau khớp háng phải, đau gối hai bên",
     diagnosis:          "Viêm khớp háng / Thoái hoá khớp gối P > T",
     next_exam_date_raw: dateStr(daysAgo(1)),
-    next_exam_date:     daysAgo(1),
+    next_exam_date_at:     daysAgo(1),
     doctor_name:        DOCTOR,
     created_date_raw:   `${dateStr(daysAgo(31))} 11:00`,
-    created_at_unix:    daysAgo(31),
+    created_at:    daysAgo(31),
     first_synced_at:    new Date(),
     last_synced_at:     new Date(),
     raw_data:           { source: "seed" },
@@ -419,10 +417,10 @@ export const PRESCRIPTIONS = [
     reason_for_visit:   "Tái khám sau mổ, đau chân phải",
     diagnosis:          "LDC mchay STO 15/03/26 / Gãy mâm chày trong chân phải mổ 22/11/2023",
     next_exam_date_raw: null,
-    next_exam_date:     null,
+    next_exam_date_at:     null,
     doctor_name:        DOCTOR,
     created_date_raw:   `${dateStr(daysAgo(3))} 15:30`,
-    created_at_unix:    daysAgo(3),
+    created_at:    daysAgo(3),
     first_synced_at:    new Date(),
     last_synced_at:     new Date(),
     raw_data:           { source: "seed" },
@@ -436,10 +434,10 @@ export const PRESCRIPTIONS = [
     reason_for_visit:   "Đau chân phải, tê bì theo đường thần kinh toạ",
     diagnosis:          "Đau TK toạ P / Thoái hoá khớp gối phải > trái",
     next_exam_date_raw: dateStr(daysAgo(30)),
-    next_exam_date:     daysAgo(30),
+    next_exam_date_at:     daysAgo(30),
     doctor_name:        DOCTOR,
     created_date_raw:   `${dateStr(daysAgo(65))} 09:00`,
-    created_at_unix:    daysAgo(65),
+    created_at:    daysAgo(65),
     first_synced_at:    new Date(),
     last_synced_at:     new Date(),
     raw_data:           { source: "seed" },
@@ -451,10 +449,10 @@ export const PRESCRIPTIONS = [
     reason_for_visit:   "Tái khám đau thần kinh toạ phải, đau gối nặng hơn",
     diagnosis:          "Đau TK toạ P / Thoái hoá khớp gối phải > trái, vẹo ngoài gối phải",
     next_exam_date_raw: dateStr(daysFromNow(1)),
-    next_exam_date:     daysFromNow(1),
+    next_exam_date_at:     daysFromNow(1),
     doctor_name:        DOCTOR,
     created_date_raw:   `${dateStr(daysAgo(30))} 10:00`,
-    created_at_unix:    daysAgo(30),
+    created_at:    daysAgo(30),
     first_synced_at:    new Date(),
     last_synced_at:     new Date(),
     raw_data:           { source: "seed" },
@@ -468,10 +466,10 @@ export const PRESCRIPTIONS = [
     reason_for_visit:   "Đau gối trái, cổ chân phải đau sau mổ",
     diagnosis:          "VGCK + OA gối T / Hàn khớp cổ chân phải thất bại mổ NSG 23/02/2025",
     next_exam_date_raw: dateStr(daysAgo(45)),
-    next_exam_date:     daysAgo(45),
+    next_exam_date_at:     daysAgo(45),
     doctor_name:        DOCTOR,
     created_date_raw:   `${dateStr(daysAgo(75))} 09:00`,
-    created_at_unix:    daysAgo(75),
+    created_at:    daysAgo(75),
     first_synced_at:    new Date(),
     last_synced_at:     new Date(),
     raw_data:           { source: "seed" },
@@ -562,7 +560,7 @@ export const WORKFLOW_EVENT_SEEDS = [
     prescription_code: "DT990101003",
     event_type:        "appointment_reminder",
     status:            "pending",
-    scheduled_at:      new Date(daysFromNow(29) * 1000),
+    scheduled_at:      daysFromNow(29),
     payload:           {},
   },
   // P03: prescription_delivery due NOW (NO phone → skip + log)
@@ -582,7 +580,7 @@ export const WORKFLOW_EVENT_SEEDS = [
     prescription_code: "DT990101005",
     event_type:        "post_checkup",
     status:            "pending",
-    scheduled_at:      new Date(daysFromNow(2) * 1000),
+    scheduled_at:      daysFromNow(2),
     payload:           {},
   },
   // P06: prescription_delivery due NOW (no next exam date)
@@ -612,7 +610,7 @@ export const WORKFLOW_EVENT_SEEDS = [
     prescription_code: "DT990101011",
     event_type:        "post_checkup",
     status:            "done",
-    scheduled_at:      new Date(daysAgo(45) * 1000),
+    scheduled_at:      daysAgo(45),
     payload:           {},
   },
 ];
