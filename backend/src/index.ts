@@ -1,9 +1,10 @@
 import express from "express";
 import { registerZaloWebhook } from "./services/zalo/webhook";
 import { startCronScheduler } from "./services/scheduler/scheduler";
+import { config } from "./shared/config";
 
 const app = express();
-const port = Number(process.env.PORT) || 3000;
+const port = config.app.port;
 
 app.use(express.json());
 

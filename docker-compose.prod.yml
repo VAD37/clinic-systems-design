@@ -360,6 +360,7 @@ services:
       db:
         condition: service_healthy
     environment:
+      NODE_ENV: production
       PORT: ${PORT_ZALO:-3000}
       DB_HOST: db
     volumes:
@@ -440,6 +441,7 @@ services:
       minio:
         condition: service_healthy
     environment:
+      NODE_ENV: production
       PORT: ${PORT_SCHEDULER:-3001}
       DB_HOST: db
       MINIO_ENDPOINT: http://minio:9000

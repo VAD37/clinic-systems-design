@@ -11,15 +11,11 @@
 
 import { query } from "../../../db/client";
 import { syncClientsFromVietmis } from "../clients";
+import { requireTestDatabase } from "../../../shared/test-guard";
 
 // ── Safety guard ──────────────────────────────────────────────────────────────
 
-if (process.env["DB_NAME"] !== "clinic_test") {
-  console.error(
-    "ABORT: DB_NAME is not 'clinic_test'. Run via: npm run test:sync:db",
-  );
-  process.exit(1);
-}
+const dbName = requireTestDatabase("npm run test:sync:db");
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
 
@@ -117,7 +113,7 @@ async function cleanup(): Promise<void> {
 // ── Test ──────────────────────────────────────────────────────────────────────
 
 async function run(): Promise<void> {
-  console.log(`\nSync integration test (DB: ${process.env["DB_NAME"]})`);
+  console.log(`\nSync integration test (DB: ${dbName})`);
   console.log("─".repeat(50));
 
   await cleanup(); // clear any stale data from a previous failed run

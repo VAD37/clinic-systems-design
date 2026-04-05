@@ -9,6 +9,7 @@
  */
 
 import { query, closePool } from "../../../db/client";
+import { requireTestDatabase } from "../../test-guard";
 import {
   upsertPatientWorkflow,
   getWorkflowByPatientCode,
@@ -24,11 +25,7 @@ import {
 
 // ── Safety guard ──────────────────────────────────────────────────────────────
 
-const dbName = process.env["DB_NAME"] ?? "clinic";
-if (dbName !== "clinic_test") {
-  console.error(`ABORT: DB_NAME=${dbName}. Run with cross-env DB_NAME=clinic_test`);
-  process.exit(1);
-}
+const dbName = requireTestDatabase("npm run test:workflows:db");
 
 // ── Test infrastructure ────────────────────────────────────────────────────────
 

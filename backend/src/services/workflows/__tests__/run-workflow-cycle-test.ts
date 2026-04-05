@@ -22,14 +22,11 @@ import { handleAppointmentReminder }         from "../handle-appointment-reminde
 import { handlePostCheckup }                 from "../handle-post-checkup";
 import { runWorkflowForPrescription }        from "../run-workflow";
 import { createMockZaloSend }                from "../zalo-delivery";
+import { requireTestDatabase }               from "../../../shared/test-guard";
 
 // ── Safety guard ──────────────────────────────────────────────────────────────
 
-const dbName = process.env["DB_NAME"] ?? "clinic";
-if (dbName !== "clinic_test") {
-  console.error(`ABORT: DB_NAME=${dbName}. Run with cross-env DB_NAME=clinic_test`);
-  process.exit(1);
-}
+const dbName = requireTestDatabase("npm run test:workflow:cycle");
 
 // ── Test infrastructure ───────────────────────────────────────────────────────
 

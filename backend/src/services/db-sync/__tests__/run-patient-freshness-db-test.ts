@@ -11,11 +11,9 @@ import { query, closePool } from "../../../db/client";
 import { truncateSeedData, insertSeedData } from "../../../db/seed/runner";
 import { PRESCRIPTIONS, VIETMIS_PATIENTS } from "../../../db/seed/data";
 import { getPatientFreshnessSnapshot } from "../upsert-patients";
+import { requireTestDatabase } from "../../../shared/test-guard";
 
-if (process.env["DB_NAME"] !== "clinic_test") {
-  console.error("ABORT: DB_NAME is not 'clinic_test'. Run via: npm run test:patient:freshness:db");
-  process.exit(1);
-}
+requireTestDatabase("npm run test:patient:freshness:db");
 
 const TEMP_PATIENT_CODE = "BN990199999";
 const SEEDED_P01 = VIETMIS_PATIENTS.find((row) => row.patient_code === "BN990101001");

@@ -24,15 +24,13 @@ import { scrapePrescDetailTyped } from "../prescription-detail";
 import { upsertVietmisPrescription, upsertPrescriptionMedicines } from "../../db-sync/upsert-prescriptions";
 import { parseViDateToUnix } from "../parse-utils";
 import type { CrawlerPrescriptionListRow } from "../../../shared/schema";
+import { requireTestDatabase } from "../../../shared/test-guard";
 
 const SVC = "test-prescriptions";
 
 // ── Safety guard ──────────────────────────────────────────────────────────────
 
-if (process.env["DB_NAME"] !== "clinic_test") {
-  console.error("ABORT: DB_NAME is not 'clinic_test'. Run via: npm run migrate:test:prescriptions");
-  process.exit(1);
-}
+const dbName = requireTestDatabase("npm run migrate:test:prescriptions");
 
 // ── Collect DT codes from stored patient raw_data ────────────────────────────
 
@@ -108,7 +106,7 @@ function buildListRow(patientCode: string, exam: ExamEntry): CrawlerPrescription
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 async function run(): Promise<void> {
-  logger.info(SVC, `DB: ${process.env["DB_NAME"]} — collecting prescription codes from patient raw_data...`);
+  logger.info(SVC, `DB: ${dbName} — collecting prescription codes from patient raw_data...`);
 
   const codeMap = await collectPrescriptionCodes();
   logger.info(SVC, `Found ${codeMap.size} unique DT codes across all patients`);

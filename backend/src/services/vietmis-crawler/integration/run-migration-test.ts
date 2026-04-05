@@ -30,14 +30,11 @@ import fs from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
 import type { VietmisPatientInsert, VietmisPatientFileInsert, CrawlerPatientProfile } from "../../../shared/schema";
+import { requireTestDatabase } from "../../../shared/test-guard";
 
 // ── Safety guard ──────────────────────────────────────────────────────────────
 
-const dbName = process.env["DB_NAME"] ?? "clinic";
-if (dbName !== "clinic_test") {
-  console.error(`ABORT: DB_NAME=${dbName}. Run with: cross-env DB_NAME=clinic_test`);
-  process.exit(1);
-}
+requireTestDatabase("cross-env DB_NAME=clinic_test npx tsx src/services/vietmis-crawler/integration/run-migration-test.ts");
 
 const SVC       = "migration-test";
 const CACHE_DIR = path.resolve("exports/migration-cache");

@@ -19,13 +19,11 @@ import {
   queryMissingPrescriptionDetail,
   queryMissingFileUploads,
 } from "../daily-maintenance";
+import { requireTestDatabase } from "../../../shared/test-guard";
 
 // ── Safety guard ──────────────────────────────────────────────────────────────
 
-if (process.env["DB_NAME"] !== "clinic_test") {
-  console.error("ABORT: DB_NAME is not 'clinic_test'. Run via: npm run test:maintenance");
-  process.exit(1);
-}
+requireTestDatabase("npm run test:maintenance");
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
 

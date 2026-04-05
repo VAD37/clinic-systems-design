@@ -9,14 +9,11 @@
 
 import { query, closePool } from "../client";
 import { CLIENTS, VIETMIS_PATIENTS, PRESCRIPTIONS, MEDICINES, WORKFLOW_SEEDS } from "./data";
+import { requireTestDatabase } from "../../shared/test-guard";
 
 // ── Safety guard ──────────────────────────────────────────────────────────────
 
-const dbName = process.env["DB_NAME"] ?? "clinic";
-if (dbName !== "clinic_test") {
-  console.error(`ABORT: DB_NAME=${dbName}. Run with: cross-env DB_NAME=clinic_test`);
-  process.exit(1);
-}
+requireTestDatabase("npm run db:seed:test");
 
 // ── Truncate (FK order: deepest first) ───────────────────────────────────────
 

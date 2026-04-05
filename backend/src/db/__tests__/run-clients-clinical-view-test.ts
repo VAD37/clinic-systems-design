@@ -12,11 +12,9 @@
 
 import { query, closePool } from "../client";
 import { truncateSeedData, insertSeedData } from "../seed/runner";
+import { requireTestDatabase } from "../../shared/test-guard";
 
-if (process.env["DB_NAME"] !== "clinic_test") {
-  console.error("ABORT: DB_NAME must be clinic_test. Run via: npm run test:clients:view");
-  process.exit(1);
-}
+requireTestDatabase("npm run test:clients:view");
 
 type ClinicalViewRow = {
   uuid: string;

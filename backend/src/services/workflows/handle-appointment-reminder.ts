@@ -35,8 +35,9 @@ export async function handleAppointmentReminder(
       "SELECT next_exam_date AS next_exam_date_unix FROM vietmis_prescriptions WHERE prescription_code = $1",
       [event.prescription_code],
     );
-    const nextExamUnix = prescRes.rows[0]?.next_exam_date_unix
-      ?? payload.next_exam_date_unix;
+    // pg returns BIGINT columns as strings — coerce to number before arithmetic
+    const rawDate = prescRes.rows[0]?.next_exam_date_unix ?? null;
+    const nextExamUnix = rawDate !== null ? Number(rawDate) : payload.next_exam_date_unix;
 
     if (!nextExamUnix) {
       await markEventFailed(event.id, "missing next_exam_date_unix");

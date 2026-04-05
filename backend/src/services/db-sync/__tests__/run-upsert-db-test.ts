@@ -34,15 +34,11 @@ import type {
   VietmisPrescriptionInsert,
   VietmisPatientFileInsert,
 } from "../../../shared/schema";
+import { requireTestDatabase } from "../../../shared/test-guard";
 
 // ── Safety guard ──────────────────────────────────────────────────────────────
 
-if (process.env["DB_NAME"] !== "clinic_test") {
-  console.error(
-    "ABORT: DB_NAME is not 'clinic_test'. Run via: npm run test:upsert:db",
-  );
-  process.exit(1);
-}
+const dbName = requireTestDatabase("npm run test:upsert:db");
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
 
@@ -627,7 +623,7 @@ async function testLightUpsertSecondPrescription(): Promise<void> {
 // ═════════════════════════════════════════════════════════════════════════════
 
 async function run(): Promise<void> {
-  console.log(`\nDB-sync upsert integration tests (DB: ${process.env["DB_NAME"]})`);
+  console.log(`\nDB-sync upsert integration tests (DB: ${dbName})`);
   console.log("═".repeat(55));
 
   await cleanup();

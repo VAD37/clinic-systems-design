@@ -8,8 +8,9 @@
  */
 
 import { query, closePool } from "./client";
+import { config } from "../shared/config";
 
-const dbName = process.env["DB_NAME"] ?? "clinic";
+const dbName = config.db.name;
 const confirmed = process.argv.includes("--confirm");
 if (!confirmed) {
   console.error(`ABORT: Pass --confirm to run this migration against DB '${dbName}'.`);

@@ -18,14 +18,11 @@
  */
 
 import { query, getPool, closePool } from "../../../db/client";
+import { requireTestDatabase } from "../../../shared/test-guard";
 
 // ── Safety guard ──────────────────────────────────────────────────────────────
 
-const dbName = process.env["DB_NAME"] ?? "clinic";
-if (dbName !== "clinic_test") {
-  console.error(`ABORT: DB_NAME=${dbName}. Run with: cross-env DB_NAME=clinic_test`);
-  process.exit(1);
-}
+requireTestDatabase("npm run test:db:refresh");
 
 const TEST_CODE = "BN990101099";  // seed-space code — never a real vietmis patient
 

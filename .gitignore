@@ -41,6 +41,7 @@ venv/
 # Environment variables
 .env
 .env.local
+.env.dev
 .env.production
 
 # IDE

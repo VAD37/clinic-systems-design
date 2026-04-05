@@ -2,7 +2,26 @@
  * Central config — single place all services read from.
  * All values come from environment variables (see /.env.example at repo root).
  * Never import process.env directly outside this file.
+ *
+ * Env file loading (dev only):
+ *   - Default:            loads .env.dev from repo root
+ *   - NODE_ENV=production: loads .env.production from repo root (if present)
+ *   - Docker containers:  env vars already injected — file load is a no-op
  */
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+
+const _isProd = process.env["NODE_ENV"] === "production";
+const _envFile = _isProd ? ".env.production" : ".env.dev";
+const _envPath = resolve(__dirname, "../../..", _envFile);
+if (existsSync(_envPath)) {
+  process.loadEnvFile(_envPath);
+} else if (!_isProd) {
+  throw new Error(
+    `[config] Missing required dev env file: ${_envPath}\n` +
+      `Create it by copying .env.example and filling in your local values.`
+  );
+}
 
 function required(key: string): string {
   const val = process.env[key];
@@ -14,11 +33,14 @@ function optional(key: string, fallback: string): string {
   return process.env[key] || fallback;
 }
 
+const nodeEnv = optional("NODE_ENV", "development");
+
 export const config = {
   app: {
-    port:    Number(optional("PORT", "3000")),
-    nodeEnv: optional("NODE_ENV", "development"),
-    isDev:   optional("NODE_ENV", "development") === "development",
+    port: Number(optional("PORT", "3000")),
+    nodeEnv,
+    isDev: nodeEnv === "development",
+    isProd: nodeEnv === "production",
   },
 
   db: {

@@ -1,8 +1,9 @@
 import express from "express";
 import { startCronScheduler } from "./services/scheduler/scheduler";
+import { config } from "./shared/config";
 
 const app = express();
-const port = Number(process.env.PORT) || 3001;
+const port = config.app.port;
 
 app.use(express.json());
 
