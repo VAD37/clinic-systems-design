@@ -48,16 +48,6 @@ export async function navigateToPrescriptionList(page: Page): Promise<void> {
   logger.info(SVC, `Loading prescription list: ${url}`);
   await page.goto(url, { waitUntil: "networkidle" });
   await clearDateRange(page);
-  // ASP.NET UpdatePanel finishes its XHR before DOM re-renders.
-  // Wait for the table to repopulate so the page-size dropdown is present.
-  // (Same pattern as run-paginate-40-test.ts.)
-  await page.waitForFunction(
-    `(function(){
-      var t = document.querySelector("#dm_list_tbl tbody") || document.querySelector("table tbody");
-      return t && t.querySelectorAll("tr").length > 0;
-    })()`,
-    { timeout: 10000 },
-  ).catch(() => undefined);
   await setMaxPageSize(page, SVC);
 }
 

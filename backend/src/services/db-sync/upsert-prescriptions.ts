@@ -30,12 +30,12 @@ export async function upsertVietmisPrescription(
         created_at_unix, raw_data, first_synced_at, last_synced_at)
      VALUES ($1,$2,$3,$4,$5,
        $6,
-       CASE WHEN $6::text IS NULL OR $6::text = '' OR $6::text !~ '^\d{2}/\d{2}/\d{4}$'
+       CASE WHEN $6::text IS NULL OR $6::text = '' OR $6::text !~ '^\\d{2}/\\d{2}/\\d{4}$'
             THEN NULL
             ELSE EXTRACT(EPOCH FROM to_timestamp($6::text, 'DD/MM/YYYY'))::BIGINT
        END,
        $7,$8,
-       CASE WHEN $8::text IS NULL OR $8::text = '' OR split_part($8::text, ' ', 1) !~ '^\d{2}/\d{2}/\d{4}$'
+       CASE WHEN $8::text IS NULL OR $8::text = '' OR split_part($8::text, ' ', 1) !~ '^\\d{2}/\\d{2}/\\d{4}$'
             THEN NULL
             ELSE EXTRACT(EPOCH FROM to_timestamp(split_part($8::text, ' ', 1), 'DD/MM/YYYY'))::BIGINT
        END,

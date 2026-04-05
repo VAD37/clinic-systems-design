@@ -8,7 +8,7 @@
  */
 
 import { query, closePool } from "../client";
-import { CLIENTS, VIETMIS_PATIENTS, PRESCRIPTIONS, MEDICINES, WORKFLOW_SEEDS } from "./data";
+import { CLIENTS, VIETMIS_PATIENTS, PRESCRIPTIONS, MEDICINES, WORKFLOW_SEEDS, WORKFLOW_EVENT_SEEDS } from "./data";
 import { requireTestDatabase } from "../../shared/test-guard";
 
 // ── Safety guard ──────────────────────────────────────────────────────────────
@@ -24,6 +24,7 @@ async function truncate(): Promise<void> {
   await query("DELETE FROM vietmis_prescriptions          WHERE prescription_code LIKE 'DT9901%'");
   await query("DELETE FROM vietmis_patients               WHERE patient_code      LIKE 'BN9901%'");
   await query("DELETE FROM clients                        WHERE id::text LIKE '01960000-5eed-%'");
+  await query("DELETE FROM clients                        WHERE patient_code      LIKE 'BN9901%'");
   console.log("[seed] Cleared previous seed rows ✓");
 }
 
@@ -117,29 +118,20 @@ async function insertWorkflows(): Promise<void> {
   for (const w of WORKFLOW_SEEDS) {
     await query(
       `INSERT INTO patient_workflows
-         (id, patient_id, workflow, stage, status, scheduled_at, metadata)
-       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-      [
-        w.id, w.patient_id, w.workflow, w.stage, w.status,
-        w.scheduled_at, JSON.stringify(w.metadata),
-      ],
+         (id, patient_id, patient_code)
+       VALUES ($1,$2,$3)`,
+      [w.id, w.patient_id, w.patient_code],
     );
   }
-  // Refresh tags on all seeded clients from workflow state
-  for (const c of CLIENTS) {
+  for (const e of WORKFLOW_EVENT_SEEDS) {
     await query(
-      `UPDATE clients SET
-         tags = ARRAY(
-           SELECT CONCAT(workflow, '_', stage, '_', status)
-             FROM patient_workflows
-            WHERE patient_id = $1
-              AND status IN ('pending', 'running', 'paused')
-         )
-       WHERE id = $1`,
-      [c.id],
+      `INSERT INTO patient_workflow_events
+         (id, workflow_id, prescription_code, event_type, status, scheduled_at, payload)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+      [e.id, e.workflow_id, e.prescription_code, e.event_type, e.status, e.scheduled_at, JSON.stringify(e.payload)],
     );
   }
-  console.log(`[seed] Inserted ${WORKFLOW_SEEDS.length} workflows + refreshed tags ✓`);
+  console.log(`[seed] Inserted ${WORKFLOW_SEEDS.length} workflows + ${WORKFLOW_EVENT_SEEDS.length} events ✓`);
 }
 
 // ── Named exports for use in integration tests ────────────────────────────────

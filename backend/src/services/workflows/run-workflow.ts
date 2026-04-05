@@ -48,10 +48,13 @@ async function getPrescriptionInfo(
   );
   const row = res.rows[0];
   if (!row || !row.client_id) return null;
+  // pg returns BIGINT as string; coerce to number for payload validation
+  const rawNext = row.next_exam_date_unix;
+  const nextExamDateUnix = rawNext == null ? null : Number(rawNext);
   return {
     patientCode:      row.patient_code,
     clientId:         row.client_id,
-    nextExamDateUnix: row.next_exam_date_unix,
+    nextExamDateUnix,
   };
 }
 

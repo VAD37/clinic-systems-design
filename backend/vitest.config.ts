@@ -1,0 +1,38 @@
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: {
+    fileParallelism: false,
+    projects: [
+      {
+        test: {
+          name: "unit",
+          include: ["tests/unit/**/*.test.ts"],
+        },
+      },
+      {
+        test: {
+          name: "integration",
+          include: ["tests/integration/**/*.test.ts"],
+          globalSetup: ["tests/setup/setup-db.ts"],
+          sequence: { concurrent: false },
+          fileParallelism: false,
+          pool: "forks",
+          poolOptions: { forks: { singleFork: true } }, // single fork = sequential files (shared DB)
+        },
+      },
+      {
+        test: {
+          name: "crawler",
+          include: ["tests/crawler/**/*.test.ts"],
+          globalSetup: ["tests/setup/setup-db.ts"],
+          testTimeout: 120_000,
+          sequence: { concurrent: false },
+          fileParallelism: false,
+          pool: "forks",
+          poolOptions: { forks: { singleFork: true } }, // single fork = sequential files (shared DB)
+        },
+      },
+    ],
+  },
+});

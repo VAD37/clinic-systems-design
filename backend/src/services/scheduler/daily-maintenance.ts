@@ -22,6 +22,7 @@ import { syncOnePatient }               from "../crawler/single";
 import { runIntegrityCheck, type IntegrityCheckResult } from "../crawler/integrity-check";
 import { scrapePrescDetailTyped }       from "../vietmis-crawler/prescription-detail";
 import { upsertPrescriptionMedicines }  from "../db-sync/upsert-prescriptions";
+import { refreshClientExamDatesByPatientCode } from "../db-sync/clients";
 import { skipOrphanedPendingEvents }    from "../../shared/db/workflows";
 
 const SVC = "cron/daily-maintenance";
@@ -82,6 +83,15 @@ async function repairPrescriptionDetail(page: Page, code: string): Promise<void>
     [code, detail.diagnosis, detail.reasonForVisit],
   );
   await upsertPrescriptionMedicines(code, detail.medicines);
+
+  // Refresh client exam dates — the prescription's diagnosis feeds clients.last_diagnosis.
+  const row = await query<{ patient_code: string }>(
+    "SELECT patient_code FROM vietmis_prescriptions WHERE prescription_code = $1",
+    [code],
+  );
+  if (row.rows[0]?.patient_code) {
+    await refreshClientExamDatesByPatientCode(row.rows[0].patient_code);
+  }
 }
 
 // ── Main export ───────────────────────────────────────────────────────────────

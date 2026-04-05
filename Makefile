@@ -5,7 +5,7 @@
 # All app commands (test, crawl, migrate, scheduler) run from backend/:
 #   cd backend && npm run <script>
 
-COMPOSE      = docker compose -f docker-compose.dev.yml
+COMPOSE      = docker compose -f docker-compose.dev.yml --env-file .env.dev
 COMPOSE_PROD = docker compose -f docker-compose.prod.yml --env-file .env.production
 BACKEND      = cd backend &&
 

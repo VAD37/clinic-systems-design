@@ -8,6 +8,50 @@
 import type { Page } from "playwright";
 import { logger } from "../../shared/logger";
 
+// ── Shared wait helper ─────────────────────────────────────────────────────────
+
+/**
+ * Wait for the list table to have at least one row after an ASP.NET postback.
+ *
+ * ASP.NET UpdatePanel finishes its XHR (network goes idle) before the DOM
+ * re-renders.  This helper bridges that gap so callers don't need their own
+ * table-repopulation waits.
+ */
+async function waitForTableReady(page: Page): Promise<void> {
+  await page
+    .waitForFunction(
+      `(function(){
+        var t = document.querySelector("#dm_list_tbl tbody") || document.querySelector("table tbody");
+        return t && t.querySelectorAll("tr").length > 0;
+      })()`,
+      { timeout: 10000 },
+    )
+    .catch(() => undefined);
+}
+
+/**
+ * Wait for an ASP.NET UpdatePanel postback to complete.
+ *
+ * ASP.NET wraps `__doPostBack` in `setTimeout(..., 0)`, so the XHR starts
+ * *after* the JS that triggered it finishes.  `page.waitForLoadState("networkidle")`
+ * will resolve immediately (no in-flight requests yet).
+ *
+ * Fix: register a response listener *before* the action, then await it after.
+ * We wait for full body download (`response.finished()`) because the DOM update
+ * happens in the XHR onreadystatechange callback after the response body arrives.
+ * Falls back gracefully (10 s timeout) if no POST fires (e.g. no-op change).
+ */
+async function waitForPostback(page: Page): Promise<void> {
+  const resp = await page
+    .waitForResponse(
+      (r) => r.request().method() === "POST",
+      { timeout: 10_000 },
+    )
+    .catch(() => null);
+  if (resp) await resp.finished().catch(() => undefined);
+  await waitForTableReady(page);
+}
+
 // ── Pagination ─────────────────────────────────────────────────────────────────
 
 /** Set the page-size dropdown to maximum available. Returns selected size. */
@@ -32,27 +76,33 @@ export async function setMaxPageSize(page: Page, svc = "page-helpers"): Promise<
   let selectedSize = 20;
   if (maxVal > 20) {
     try {
-      const fallbackValue = await page.evaluate((target) => {
-        const d = (globalThis as any).document;
-        const s = d
-          ? d.querySelector('[name="ucDMDataManager2$Paging21$ddl_PageSize"]')
-          : null;
-        if (!s) return 0;
-        s.value = String(target);
-        s.dispatchEvent(new (globalThis as any).Event("change", { bubbles: true }));
-        const parsed = Number.parseInt(String(s.value || "0"), 10);
-        return Number.isFinite(parsed) ? parsed : 0;
+      // Register a response listener BEFORE the action so we reliably catch the
+      // POST that ASP.NET fires via setTimeout(__doPostBack, 0).
+      const postback = waitForPostback(page);
+      // Set the value and call __doPostBack directly — selectOption may not
+      // trigger ASP.NET's inline onchange handler.
+      await page.evaluate((val: number) => {
+        const s = document.querySelector(
+          '[name="ucDMDataManager2$Paging21$ddl_PageSize"]',
+        ) as HTMLSelectElement | null;
+        if (!s) return;
+        s.value = String(val);
+        const w = globalThis as any;
+        if (typeof w.__doPostBack === "function") {
+          w.__doPostBack("ucDMDataManager2$Paging21$ddl_PageSize", "");
+        } else {
+          s.dispatchEvent(new Event("change", { bubbles: true }));
+        }
       }, maxVal);
-      if (fallbackValue > 0) selectedSize = fallbackValue;
+      await postback;
     } catch (err) {
-      logger.warn(svc, `Page size JS fallback failed: ${err instanceof Error ? err.message : String(err)}`);
+      logger.warn(svc, `Page size selection failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+    selectedSize = maxVal;
   } else {
     logger.info(svc, `Page size ${maxVal} is ≤ 20, keeping current value`);
     selectedSize = maxVal || 20;
   }
-
-  await page.waitForLoadState("networkidle");
 
   const selectedUi = Number.parseInt(await sel.inputValue().catch(() => String(selectedSize)), 10);
   const rowCount = await page.locator("table tbody tr").count().catch(() => 0);
@@ -269,6 +319,9 @@ export async function clearDateRange(page: Page): Promise<void> {
     const isChecked = await cbkAll.isChecked().catch(() => false);
     if (!isChecked) {
       await cbkAll.check();
+      // Checkbox may trigger an ASP.NET AutoPostBack — let it finish before
+      // we click the search button, otherwise two overlapping postbacks race.
+      await page.waitForLoadState("networkidle");
       shouldSubmitSearch = true;
     }
   } else {
@@ -289,8 +342,14 @@ export async function clearDateRange(page: Page): Promise<void> {
   // Resubmit search only when a date-related control was actually adjusted.
   const searchBtn = page.locator('[name="ucDMDataManager2$Search1$btn_Search"]');
   if (shouldSubmitSearch && (await searchBtn.count()) > 0) {
-    await Promise.all([page.waitForLoadState("networkidle"), searchBtn.click()]);
+    await searchBtn.click();
+    await page.waitForLoadState("networkidle");
+    await waitForTableReady(page);
   }
+
+  // Always ensure table is ready before returning — page.goto may have
+  // loaded the initial view before the data table was fully populated.
+  await waitForTableReady(page);
 }
 
 // ── Sorting ────────────────────────────────────────────────────────────────────
@@ -313,10 +372,12 @@ export async function sortByCreatedDateDesc(page: Page, svc = "page-helpers"): P
   }
 
   // First click → ascending; second click → descending (newest first)
+  const postback1 = waitForPostback(page);
   await th.click();
-  await page.waitForLoadState("networkidle");
+  await postback1;
+  const postback2 = waitForPostback(page);
   await th.click();
-  await page.waitForLoadState("networkidle");
+  await postback2;
 
   logger.info(svc, `Sorted by "Ngày tạo" descending (newest first)`);
 }

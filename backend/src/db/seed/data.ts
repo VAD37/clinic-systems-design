@@ -530,75 +530,89 @@ export const MEDICINES = [
 
 const DUE_NOW = new Date();   // scheduled_at in the past → runs immediately
 
+// ── Workflow identity rows (patient_workflows table) ──────────────────────────
+
 export const WORKFLOW_SEEDS = [
-  // P01: medicine_delivery due NOW (phone, 6 medicines, exam in 14d)
+  { id: "01960000-5eed-9001-0000-000099000001", patient_id: CLIENT_IDS.P01, patient_code: "BN990101001" },
+  { id: "01960000-5eed-9001-0000-000099000002", patient_id: CLIENT_IDS.P02, patient_code: "BN990101002" },
+  { id: "01960000-5eed-9001-0000-000099000003", patient_id: CLIENT_IDS.P03, patient_code: "BN990101003" },
+  { id: "01960000-5eed-9001-0000-000099000004", patient_id: CLIENT_IDS.P04, patient_code: "BN990101004" },
+  { id: "01960000-5eed-9001-0000-000099000006", patient_id: CLIENT_IDS.P06, patient_code: "BN990101006" },
+  { id: "01960000-5eed-9001-0000-000099000007", patient_id: CLIENT_IDS.P07, patient_code: "BN990101007" },
+  { id: "01960000-5eed-9001-0000-000099000008", patient_id: CLIENT_IDS.P08, patient_code: "BN990101008" },
+];
+
+// ── Workflow event rows (patient_workflow_events table) ───────────────────────
+
+export const WORKFLOW_EVENT_SEEDS = [
+  // P01: prescription_delivery due NOW (phone, 6 medicines, exam in 14d)
   {
-    id:           "01960000-5eed-9001-0000-000099000001",
-    patient_id:   CLIENT_IDS.P01,
-    workflow:     "post_exam",
-    stage:        "medicine_delivery",
-    status:       "pending",
-    scheduled_at: DUE_NOW,
-    metadata:     { prescription_code: "DT990101002" },
+    id:                "01960000-5eed-a001-0000-000099000001",
+    workflow_id:       "01960000-5eed-9001-0000-000099000001",
+    prescription_code: "DT990101002",
+    event_type:        "prescription_delivery",
+    status:            "pending",
+    scheduled_at:      DUE_NOW,
+    payload:           {},
   },
-  // P02: return_reminder in 29d (phone only, exam in 30d → reminder 1d before)
+  // P02: appointment_reminder in 29d (phone only, exam in 30d → reminder 1d before)
   {
-    id:           "01960000-5eed-9001-0000-000099000002",
-    patient_id:   CLIENT_IDS.P02,
-    workflow:     "post_exam",
-    stage:        "return_reminder",
-    status:       "pending",
-    scheduled_at: new Date(daysFromNow(29) * 1000),
-    metadata:     { prescription_code: "DT990101003" },
+    id:                "01960000-5eed-a001-0000-000099000002",
+    workflow_id:       "01960000-5eed-9001-0000-000099000002",
+    prescription_code: "DT990101003",
+    event_type:        "appointment_reminder",
+    status:            "pending",
+    scheduled_at:      new Date(daysFromNow(29) * 1000),
+    payload:           {},
   },
-  // P03: medicine_delivery due NOW (NO phone → skip + log)
+  // P03: prescription_delivery due NOW (NO phone → skip + log)
   {
-    id:           "01960000-5eed-9001-0000-000099000003",
-    patient_id:   CLIENT_IDS.P03,
-    workflow:     "post_exam",
-    stage:        "medicine_delivery",
-    status:       "pending",
-    scheduled_at: DUE_NOW,
-    metadata:     { prescription_code: "DT990101004" },
+    id:                "01960000-5eed-a001-0000-000099000003",
+    workflow_id:       "01960000-5eed-9001-0000-000099000003",
+    prescription_code: "DT990101004",
+    event_type:        "prescription_delivery",
+    status:            "pending",
+    scheduled_at:      DUE_NOW,
+    payload:           {},
   },
   // P04: post_checkup in 2d (exam yesterday + 3d = 2d from now)
   {
-    id:           "01960000-5eed-9001-0000-000099000004",
-    patient_id:   CLIENT_IDS.P04,
-    workflow:     "post_exam",
-    stage:        "post_checkup",
-    status:       "pending",
-    scheduled_at: new Date(daysFromNow(2) * 1000),
-    metadata:     { prescription_code: "DT990101005" },
+    id:                "01960000-5eed-a001-0000-000099000004",
+    workflow_id:       "01960000-5eed-9001-0000-000099000004",
+    prescription_code: "DT990101005",
+    event_type:        "post_checkup",
+    status:            "pending",
+    scheduled_at:      new Date(daysFromNow(2) * 1000),
+    payload:           {},
   },
-  // P06: medicine_delivery due NOW (no next exam date)
+  // P06: prescription_delivery due NOW (no next exam date)
   {
-    id:           "01960000-5eed-9001-0000-000099000006",
-    patient_id:   CLIENT_IDS.P06,
-    workflow:     "post_exam",
-    stage:        "medicine_delivery",
-    status:       "pending",
-    scheduled_at: DUE_NOW,
-    metadata:     { prescription_code: "DT990101008" },
+    id:                "01960000-5eed-a001-0000-000099000006",
+    workflow_id:       "01960000-5eed-9001-0000-000099000006",
+    prescription_code: "DT990101008",
+    event_type:        "prescription_delivery",
+    status:            "pending",
+    scheduled_at:      DUE_NOW,
+    payload:           {},
   },
-  // P07: return_reminder due NOW (exam tomorrow → reminder fires today)
+  // P07: appointment_reminder due NOW (exam tomorrow → reminder fires today)
   {
-    id:           "01960000-5eed-9001-0000-000099000007",
-    patient_id:   CLIENT_IDS.P07,
-    workflow:     "post_exam",
-    stage:        "return_reminder",
-    status:       "pending",
-    scheduled_at: DUE_NOW,
-    metadata:     { prescription_code: "DT990101010" },
+    id:                "01960000-5eed-a001-0000-000099000007",
+    workflow_id:       "01960000-5eed-9001-0000-000099000007",
+    prescription_code: "DT990101010",
+    event_type:        "appointment_reminder",
+    status:            "pending",
+    scheduled_at:      DUE_NOW,
+    payload:           {},
   },
-  // P08: workflow DONE (historical — no active processing)
+  // P08: post_checkup DONE (historical — no active processing)
   {
-    id:           "01960000-5eed-9001-0000-000099000008",
-    patient_id:   CLIENT_IDS.P08,
-    workflow:     "post_exam",
-    stage:        "post_checkup",
-    status:       "done",
-    scheduled_at: new Date(daysAgo(45) * 1000),
-    metadata:     { prescription_code: "DT990101011" },
+    id:                "01960000-5eed-a001-0000-000099000008",
+    workflow_id:       "01960000-5eed-9001-0000-000099000008",
+    prescription_code: "DT990101011",
+    event_type:        "post_checkup",
+    status:            "done",
+    scheduled_at:      new Date(daysAgo(45) * 1000),
+    payload:           {},
   },
 ];
