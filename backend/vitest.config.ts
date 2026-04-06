@@ -32,7 +32,7 @@ export default defineConfig({
           pool: "forks",
           poolOptions: { forks: { singleFork: true } }, // single fork = sequential files (shared DB)
         },
-      },
+      }
     ],
   },
 });
