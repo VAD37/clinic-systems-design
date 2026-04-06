@@ -11,6 +11,7 @@ import type { MedicineRow } from "../../../src/services/workflows/message-format
 
 export const PATIENT_CODE      = "BN260225002";
 export const PHONE_NORMALIZED  = "+84900000000";
+export const CLIENT_FULL_NAME  = "Bệnh nhân 260225002 (test)";
 export const PRESC_CODE_PREFIX = "DT9902"; // safe: real codes use DT{DDMMYY}{seq} e.g. DT260225004
 export const COUNTER_KEY       = "test_run_bn260225002_seq"; // clinic_config key for per-run counter
 

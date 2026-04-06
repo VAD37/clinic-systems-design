@@ -18,12 +18,22 @@
 import type { Page, BrowserContext } from "playwright";
 import { query }                        from "../../db/client";
 import { logger }                       from "../../shared/logger";
-import { syncOnePatient }               from "../crawler/single";
+import { syncOnePatient, syncOnePrescription } from "../crawler/single";
 import { runIntegrityCheck, type IntegrityCheckResult } from "../crawler/integrity-check";
 import { scrapePrescDetailTyped }       from "../vietmis-crawler/prescription-detail";
 import { upsertPrescriptionMedicines }  from "../db-sync/upsert-prescriptions";
 import { refreshClientExamDatesByPatientCode } from "../db-sync/clients";
 import { skipOrphanedPendingEvents }    from "../../shared/db/workflows";
+import {
+  goToPrescriptionListPage,
+  extractPrescriptionListRows,
+} from "../vietmis-crawler/prescriptions";
+import {
+  setMaxPageSize,
+  setDateRange,
+  getPageCount,
+  goToPage,
+} from "../vietmis-crawler/page-helpers";
 
 const SVC = "cron/daily-maintenance";
 
@@ -94,11 +104,84 @@ async function repairPrescriptionDetail(page: Page, code: string): Promise<void>
   }
 }
 
+// ── Recent-prescription force-resync ──────────────────────────────────────────
+
+export type RecentPrescriptionSummary = {
+  refreshedPatients:      number;
+  refreshedPrescriptions: number;
+  failed:                 number;
+};
+
+/**
+ * Force re-sync every patient and prescription from the past `daysBack` days
+ * (today + yesterday by default).
+ *
+ * Uses the prescription list date filter to narrow the vietmis query, then
+ * re-scrapes each matching row unconditionally — no DB existence check needed
+ * since upsert handles duplicates safely.
+ */
+export async function refreshRecentPrescriptions(
+  page: Page,
+  ctx: BrowserContext,
+  daysBack = 1,
+): Promise<RecentPrescriptionSummary> {
+  const result: RecentPrescriptionSummary = {
+    refreshedPatients:      0,
+    refreshedPrescriptions: 0,
+    failed:                 0,
+  };
+
+  const now       = new Date();
+  const fromDate  = new Date(now.getTime() - daysBack * 86_400_000);
+
+  await goToPrescriptionListPage(page);
+  await setDateRange(page, fromDate, now);
+  await setMaxPageSize(page, SVC);
+
+  const totalPages       = await getPageCount(page);
+  const refreshedPatients = new Set<string>();
+
+  logger.info(SVC, `Recent-prescription resync: ${totalPages} page(s), daysBack=${daysBack}`);
+
+  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    if (pageNum > 1) await goToPage(page, pageNum);
+
+    const rows = await extractPrescriptionListRows(page);
+    for (const row of rows) {
+      const patientCode      = row.patient.patientCode;
+      const prescriptionCode = row.prescriptionCode;
+
+      if (!patientCode) {
+        result.failed++;
+        continue;
+      }
+
+      try {
+        if (!refreshedPatients.has(patientCode)) {
+          await syncOnePatient(page, ctx, patientCode);
+          refreshedPatients.add(patientCode);
+          result.refreshedPatients = refreshedPatients.size;
+        }
+        await syncOnePrescription(page, row);
+        result.refreshedPrescriptions++;
+        logger.info(SVC, `Recent resync: ${prescriptionCode}`);
+      } catch (err) {
+        result.failed++;
+        logger.error(SVC, `Recent resync failed: ${prescriptionCode}`, { err: String(err) });
+      }
+    }
+  }
+
+  logger.info(SVC, "Recent-prescription resync complete", result);
+  return result;
+}
+
 // ── Main export ───────────────────────────────────────────────────────────────
 
 export type MaintenanceSummary = {
   patientsRepaired:      number;
   prescriptionsRepaired: number;
+  recentResync:          RecentPrescriptionSummary | null;
   gapCheckResult:        IntegrityCheckResult | null;
   errors:                Array<{ code: string; error: string }>;
 };
@@ -164,7 +247,22 @@ export async function runDailyMaintenance(
     }
   }
 
-  // ── Phase 2: full gap detection ────────────────────────────────────────────
+  // ── Phase 2: today + yesterday force-resync ────────────────────────────────
+  // Unconditionally re-crawl every prescription (and its patient) from the last
+  // 2 days so any edits made by nurses/doctors after the incremental run are
+  // picked up before the daily gap detection.
+
+  logger.info(SVC, "recent prescription resync phase starting (today + yesterday)");
+  let recentResync: RecentPrescriptionSummary | null = null;
+  try {
+    recentResync = await refreshRecentPrescriptions(page, ctx, 1);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errors.push({ code: "recent-resync", error: msg });
+    logger.error(SVC, "recent prescription resync failed", err instanceof Error ? err : new Error(msg));
+  }
+
+  // ── Phase 3: full gap detection ────────────────────────────────────────────
 
   logger.info(SVC, "gap detection phase starting (full vietmis vs DB scan)");
   let gapCheckResult: IntegrityCheckResult | null = null;
@@ -176,19 +274,20 @@ export async function runDailyMaintenance(
     logger.error(SVC, "gap detection failed", err instanceof Error ? err : new Error(msg));
   }
 
-  // ── Phase 3: Skip orphaned pending events ────────────────────────────────
+  // ── Phase 4: Skip orphaned pending events ────────────────────────────────
   // Safety net: marks pending events as skipped when their prescription_code
   // is no longer the most recent for their patient (supersession miss catch).
   const orphanCount = await skipOrphanedPendingEvents();
   if (orphanCount > 0) {
-    logger.info(SVC, `Phase 3: skipped ${orphanCount} orphaned pending event(s)`);
+    logger.info(SVC, `Phase 4: skipped ${orphanCount} orphaned pending event(s)`);
   } else {
-    logger.info(SVC, "Phase 3: no orphaned events found");
+    logger.info(SVC, "Phase 4: no orphaned events found");
   }
 
   const summary: MaintenanceSummary = {
     patientsRepaired,
     prescriptionsRepaired,
+    recentResync,
     gapCheckResult,
     errors,
   };
@@ -196,6 +295,8 @@ export async function runDailyMaintenance(
   logger.info(SVC, "daily maintenance complete", {
     patientsRepaired,
     prescriptionsRepaired,
+    recentPatientsRefreshed:      recentResync?.refreshedPatients      ?? null,
+    recentPrescriptionsRefreshed: recentResync?.refreshedPrescriptions ?? null,
     gapPatients:      gapCheckResult?.patients.passed ?? null,
     gapPrescriptions: gapCheckResult?.prescriptions.passed ?? null,
     errorCount:       errors.length,

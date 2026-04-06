@@ -10,18 +10,22 @@ import { runPendingPrescriptionDeliveries } from "../workflows/run-workflow";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
 import { getLoggedInPage } from "../vietmis-crawler/auth";
 import {
-  collectIncrementalPrescriptionRows,
-  type IncrementalPrescriptionCollectOpts,
+  goToPrescriptionListPage,
+  extractPrescriptionListRows,
 } from "../vietmis-crawler/prescriptions";
+import {
+  setMaxPageSize,
+  getPageCount,
+  goToPage,
+} from "../vietmis-crawler/page-helpers";
+import { checkActivityChanged } from "../vietmis-crawler/activities";
 import { syncOnePatient, syncOnePrescription } from "../crawler/single";
-import { getMaxPrescriptionCode } from "../db-sync/upsert-prescriptions";
 
 const SVC = "cron-prescription-refresh";
 
 const DEFAULT_LIMITS = {
   maxPages: 10,
   maxPatients: 50,
-  maxPrescriptions: 100,
 };
 
 type PatientLinkRow = {
@@ -29,12 +33,13 @@ type PatientLinkRow = {
   client_id: string | null;
 };
 
-export type IncrementalPrescriptionRefreshOpts = IncrementalPrescriptionCollectOpts & {
+export type IncrementalPrescriptionRefreshOpts = {
+  maxPages?: number;
   maxPatients?: number;
 };
 
 export type IncrementalPrescriptionRefreshSummary = {
-  maxPrescriptionCode: string;
+  skipped: boolean;
   collectedPrescriptions: number;
   syncedPatients: number;
   syncedPrescriptions: number;
@@ -52,19 +57,26 @@ async function getPatientLink(patientCode: string): Promise<PatientLinkRow | nul
   return res.rows[0] ?? null;
 }
 
+/** Bulk-check which of the given prescription codes already exist in the DB. */
+async function getExistingCodes(codes: string[]): Promise<Set<string>> {
+  if (codes.length === 0) return new Set();
+  const res = await query<{ prescription_code: string }>(
+    "SELECT prescription_code FROM vietmis_prescriptions WHERE prescription_code = ANY($1)",
+    [codes],
+  );
+  return new Set(res.rows.map((r) => r.prescription_code));
+}
 
 export async function runIncrementalPrescriptionRefresh(
   opts: IncrementalPrescriptionRefreshOpts = {},
 ): Promise<IncrementalPrescriptionRefreshSummary> {
   const limits = {
-    maxPages: opts.maxPages ?? DEFAULT_LIMITS.maxPages,
+    maxPages:    opts.maxPages    ?? DEFAULT_LIMITS.maxPages,
     maxPatients: opts.maxPatients ?? DEFAULT_LIMITS.maxPatients,
-    maxRows: opts.maxRows ?? DEFAULT_LIMITS.maxPrescriptions,
   };
 
-  const maxPrescriptionCode = await getMaxPrescriptionCode();
   const summary: IncrementalPrescriptionRefreshSummary = {
-    maxPrescriptionCode,
+    skipped: false,
     collectedPrescriptions: 0,
     syncedPatients: 0,
     syncedPrescriptions: 0,
@@ -72,95 +84,123 @@ export async function runIncrementalPrescriptionRefresh(
     stoppedReason: null,
   };
 
-  logger.info(SVC, "Starting incremental prescription refresh", {
-    maxPrescriptionCode,
-    limits,
-  });
+  logger.info(SVC, "Starting incremental prescription refresh", { limits });
 
   const context = await getBrowserContext();
   const page = await getLoggedInPage(context);
   const refreshedPatients = new Set<string>();
 
   try {
-    const rows = await collectIncrementalPrescriptionRows(page, maxPrescriptionCode, {
-      maxPages: limits.maxPages,
-      maxRows: limits.maxRows,
-    });
+    // ── Step 1: check activity feed for changes ─────────────────────────────
+    const { changed } = await checkActivityChanged(page);
+    if (!changed) {
+      summary.skipped = true;
+      logger.info(SVC, "No activity change detected — skipping prescription scan");
+      return summary;
+    }
 
-    summary.collectedPrescriptions = rows.length;
+    // ── Step 2: navigate to prescription list (preserve 7-day/newest default) ─
+    await goToPrescriptionListPage(page);
+    await setMaxPageSize(page, SVC);
 
-    for (const row of rows) {
-      const patientCode = row.patient.patientCode;
-      const prescriptionCode = row.prescriptionCode;
+    const totalPages = await getPageCount(page);
+    const maxPages = Math.min(limits.maxPages, totalPages);
 
-      if (!patientCode) {
-        summary.failed++;
-        logger.warn(SVC, `Skipping ${prescriptionCode}: missing patient code in prescription row`);
-        continue;
+    logger.info(SVC, `Scanning ${maxPages}/${totalPages} page(s) for new prescriptions`);
+
+    // ── Step 3: page-by-page scan with bulk DB check ────────────────────────
+    for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
+      if (pageNum > 1) {
+        await goToPage(page, pageNum);
       }
 
-      try {
-        if (!refreshedPatients.has(patientCode)) {
-          if (refreshedPatients.size >= limits.maxPatients) {
-            summary.stoppedReason = `maxPatients:${limits.maxPatients}`;
-            logger.warn(SVC, `Stopping incremental refresh after reaching patient cap ${limits.maxPatients}`);
-            break;
-          }
+      const rows = await extractPrescriptionListRows(page);
+      if (rows.length === 0) break;
 
-          await syncOnePatient(page, context, patientCode);
-          refreshedPatients.add(patientCode);
-          summary.syncedPatients = refreshedPatients.size;
-          logger.info(SVC, `Patient refreshed before prescription sync: ${patientCode}`);
-        }
+      const codes = rows.map((r) => r.prescriptionCode);
+      const existingCodes = await getExistingCodes(codes);
+      const newRows = rows.filter((r) => !existingCodes.has(r.prescriptionCode));
 
-        await syncOnePrescription(page, row);
-        summary.syncedPrescriptions++;
+      summary.collectedPrescriptions += rows.length;
 
-        const patientLink = await getPatientLink(patientCode);
-        if (!patientLink?.client_id) {
-          logger.warn(SVC, `Prescription ${prescriptionCode} synced but client link is missing for ${patientCode}`);
+      logger.info(SVC, `Page ${pageNum}/${maxPages}: ${rows.length} row(s), ${newRows.length} new`);
+
+      // Process all new rows on this page
+      for (const row of newRows) {
+        const patientCode      = row.patient.patientCode;
+        const prescriptionCode = row.prescriptionCode;
+
+        if (!patientCode) {
+          summary.failed++;
+          logger.warn(SVC, `Skipping ${prescriptionCode}: missing patient code`);
           continue;
         }
 
-        // Upsert patient workflow (one row per patient)
-        const workflowId = await upsertPatientWorkflow({
-          patientId:   patientLink.client_id,
-          patientCode,
-        });
+        try {
+          if (!refreshedPatients.has(patientCode)) {
+            if (refreshedPatients.size >= limits.maxPatients) {
+              summary.stoppedReason = `maxPatients:${limits.maxPatients}`;
+              logger.warn(SVC, `Patient cap ${limits.maxPatients} reached — stopping`);
+              break;
+            }
+            await syncOnePatient(page, context, patientCode);
+            refreshedPatients.add(patientCode);
+            summary.syncedPatients = refreshedPatients.size;
+            logger.info(SVC, `Patient refreshed: ${patientCode}`);
+          }
 
-        // Skip old pending events from previous cycles
-        await supersedePendingEvents(workflowId, prescriptionCode);
+          await syncOnePrescription(page, row);
+          summary.syncedPrescriptions++;
 
-        // Create prescription_delivery event if not already registered
-        const alreadyExists = await hasWorkflowEvent(
-          workflowId, prescriptionCode, "prescription_delivery",
-        );
-        if (!alreadyExists) {
-          // Fetch next_exam_date fresh from DB after sync
-          const prescRow = await query<{ next_exam_date_at: Date | null }>(
-            "SELECT next_exam_date_at FROM vietmis_prescriptions WHERE prescription_code = $1",
-            [prescriptionCode],
-          );
-          const nextExamDate = prescRow.rows[0]?.next_exam_date_at ?? null;
+          const patientLink = await getPatientLink(patientCode);
+          if (!patientLink?.client_id) {
+            logger.warn(SVC, `${prescriptionCode} synced but client link missing for ${patientCode}`);
+            continue;
+          }
 
-          await createWorkflowEvent({
-            workflowId,
-            prescriptionCode,
-            eventType:   "prescription_delivery",
-            payload:     { next_exam_date_iso: nextExamDate?.toISOString() ?? null },
-            scheduledAt: new Date(Date.now() + 10 * 60 * 1000), // +10 min
+          const workflowId = await upsertPatientWorkflow({
+            patientId:   patientLink.client_id,
+            patientCode,
           });
-          logger.info(SVC, `prescription_delivery event created for ${prescriptionCode}`);
+
+          await supersedePendingEvents(workflowId, prescriptionCode);
+
+          const alreadyExists = await hasWorkflowEvent(
+            workflowId, prescriptionCode, "prescription_delivery",
+          );
+          if (!alreadyExists) {
+            const prescRow = await query<{ next_exam_date_at: Date | null }>(
+              "SELECT next_exam_date_at FROM vietmis_prescriptions WHERE prescription_code = $1",
+              [prescriptionCode],
+            );
+            const nextExamDate = prescRow.rows[0]?.next_exam_date_at ?? null;
+
+            await createWorkflowEvent({
+              workflowId,
+              prescriptionCode,
+              eventType:   "prescription_delivery",
+              payload:     { next_exam_date_iso: nextExamDate?.toISOString() ?? null },
+              scheduledAt: new Date(Date.now() + 10 * 60 * 1000), // +10 min
+            });
+            logger.info(SVC, `prescription_delivery event created for ${prescriptionCode}`);
+          }
+          logger.info(SVC, `Prescription synced: ${prescriptionCode}`);
+        } catch (err) {
+          summary.failed++;
+          logger.error(SVC, `Failed sync for ${prescriptionCode}`, { err: String(err) });
         }
-        logger.info(SVC, `Prescription synced: ${prescriptionCode}`);
-      } catch (err) {
-        summary.failed++;
-        logger.error(SVC, `Failed incremental sync for ${prescriptionCode}`, { err: String(err) });
+      }
+
+      // Stop paginating when the entire page was already in DB — no older rows
+      // will be new either (list is newest-first by default).
+      if (summary.stoppedReason) break;
+      if (newRows.length === 0) {
+        logger.info(SVC, `Page ${pageNum} fully known in DB — stopping pagination`);
+        break;
       }
     }
 
-    // Fire any prescription_delivery events that are now due (covers the +10 min events
-    // from previous runs that have since matured)
+    // ── Step 4: fire any matured delivery events from previous runs ─────────
     const deliverySummary = await runPendingPrescriptionDeliveries();
     if (deliverySummary.processed > 0) {
       logger.info(SVC, "prescription deliveries fired", deliverySummary);

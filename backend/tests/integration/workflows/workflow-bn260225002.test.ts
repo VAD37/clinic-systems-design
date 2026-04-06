@@ -29,6 +29,7 @@ import type { ZaloSendFn }               from "../../../src/services/workflows/z
 import {
   PATIENT_CODE,
   PHONE_NORMALIZED,
+  CLIENT_FULL_NAME,
   PRESC_CODE_PREFIX,
   COUNTER_KEY,
   TEST_EXAM_MEDICINES,
@@ -85,12 +86,12 @@ async function findOrCreateClient(): Promise<ClientInfo> {
   const { v7: uuidv7 } = await import("uuid");
   const clientId = uuidv7();
   await query(
-    `INSERT INTO clients (id, patient_code, phone_normalized, tags, created_at, updated_at)
-     VALUES ($1, $2, $3, '{}', NOW(), NOW())
+    `INSERT INTO clients (id, patient_code, phone_normalized, full_name, tags, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, '{}', NOW(), NOW())
      ON CONFLICT (patient_code) DO NOTHING`,
-    [clientId, PATIENT_CODE, PHONE_NORMALIZED],
+    [clientId, PATIENT_CODE, PHONE_NORMALIZED, CLIENT_FULL_NAME],
   );
-  // Re-fetch in case ON CONFLICT triggered (race with concurrent setup)
+  // Re-fetch (row now guaranteed to exist)
   const refetch = await query<{ id: string; full_name: string | null }>(
     "SELECT id, full_name FROM clients WHERE patient_code = $1",
     [PATIENT_CODE],
@@ -325,7 +326,7 @@ describe("workflow-bn260225002", () => {
       (DELIVERY_DELAY_SEC + 10) * 1000,
     );
     console.log(`Firing event ${stage1.id}`);
-    await handlePrescriptionDelivery(stage1, consoleSend);
+    await handlePrescriptionDelivery(stage1, consoleSend, async () => false);
 
     // Assert stage 1 done
     const delivery = await query<{ status: string }>(

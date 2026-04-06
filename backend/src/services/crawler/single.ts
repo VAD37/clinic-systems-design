@@ -20,6 +20,7 @@ import sharp from "sharp";
 import type { Page, BrowserContext } from "playwright";
 import { logger } from "../../shared/logger";
 import { config } from "../../shared/config";
+import { query } from "../../db/client";
 import type { CrawlerPatientProfile, CrawlerFileAttachment } from "../../shared/schema";
 
 // ── vietmis-crawler imports ────────────────────────────────────────────────────
@@ -33,6 +34,8 @@ import {
 import { normalizePhone, parseViDate } from "../vietmis-crawler/parse-utils";
 import { scrapePrescDetailTyped } from "../vietmis-crawler/prescription-detail";
 import type { CrawlerPrescriptionListRow } from "../../shared/schema";
+import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
+import { getLoggedInPage } from "../vietmis-crawler/auth";
 
 // ── db-sync imports ────────────────────────────────────────────────────────────
 import {
@@ -277,6 +280,62 @@ export async function syncOnePrescription(
   const detail = await scrapePrescDetailTyped(page, listRow.prescriptionCode);
   await upsertVietmisPrescription(listRow, detail);
   await upsertPrescriptionMedicines(listRow.prescriptionCode, detail.medicines);
+}
+
+/**
+ * Re-fetch and re-sync a single prescription by code using a fresh browser session.
+ *
+ * Logs in then issues a direct GET /presc/{code} — no list-page scanning needed.
+ * Updates medicines, diagnosis, and reason_for_visit in the DB.
+ * Caller should fall back to cached DB data if this returns false.
+ *
+ * Returns `true` if the re-sync succeeded, `false` on any error.
+ */
+export async function refreshOnePrescriptionByCode(
+  prescriptionCode: string,
+): Promise<boolean> {
+  const context = await getBrowserContext();
+  const page    = await getLoggedInPage(context);
+
+  try {
+    const detail = await scrapePrescDetailTyped(page, prescriptionCode);
+
+    // Update fields from the detail page.
+    // next_exam_date_raw / next_exam_date_at: use detail revisitDateRaw when non-empty
+    //   (COALESCE preserves existing value if detail returns empty string).
+    // created_date_raw intentionally excluded: detail page has no time component.
+    await query(
+      `UPDATE vietmis_prescriptions
+          SET diagnosis          = COALESCE(NULLIF($2, ''), diagnosis),
+              reason_for_visit   = COALESCE(NULLIF($3, ''), reason_for_visit),
+              next_exam_date_raw = COALESCE(NULLIF($4, ''), next_exam_date_raw),
+              next_exam_date_at  = CASE
+                WHEN $4::text IS NOT NULL AND $4::text != ''
+                     AND $4::text ~ '^\\d{2}/\\d{2}/\\d{4}$'
+                THEN to_timestamp($4::text, 'DD/MM/YYYY')
+                ELSE next_exam_date_at
+              END,
+              doctor_name        = COALESCE(NULLIF($5, ''), doctor_name),
+              last_synced_at     = NOW()
+        WHERE prescription_code = $1`,
+      [
+        prescriptionCode,
+        detail.diagnosis         || null,
+        detail.reasonForVisit    || null,
+        detail.revisitDateRaw    || null,
+        detail.doctorName        || null,
+      ],
+    );
+    await upsertPrescriptionMedicines(prescriptionCode, detail.medicines);
+
+    logger.info(SVC, `refreshOnePrescriptionByCode: re-synced ${prescriptionCode}`);
+    return true;
+  } catch (err) {
+    logger.warn(SVC, `refreshOnePrescriptionByCode: failed for ${prescriptionCode}`, { err: String(err) });
+    return false;
+  } finally {
+    await closeBrowser();
+  }
 }
 
 // ── Summary helpers ────────────────────────────────────────────────────────────

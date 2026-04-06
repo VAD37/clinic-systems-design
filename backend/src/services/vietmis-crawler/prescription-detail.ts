@@ -129,6 +129,17 @@ export function parsePrescDetailHtml(html: string): PrescDetail {
   if (createdDate) result.header["Ngày tạo"] = createdDate;
   if (doctor) result.header["Bác sĩ"] = doctor;
 
+  // Revisit date: ".l" side has <div><strong>Ngày tái khám</strong>: 15/03/2026</div>
+  // Extract the text after the colon (after stripping the <strong> label).
+  const revisitDiv = footer.find(".l div").filter((_i, el) => {
+    return $(el).text().toLowerCase().includes("tái khám");
+  }).first();
+  if (revisitDiv.length > 0) {
+    const revisitText = revisitDiv.clone().find("strong").remove().end().text()
+      .replace(/^:/, "").trim();
+    if (revisitText) result.header["Ngày tái khám"] = revisitText;
+  }
+
   result.medicineHeaders = ["STT", "Tên thuốc", "SL", "ĐVT", "Cách dùng"];
 
   let drugTable = $("table.print_drugtable").first();
@@ -217,6 +228,12 @@ export async function scrapePrescDetailTyped(
 
   const reasonForVisit = get("lý do", "ly do", "lý do khám");
   const diagnosis      = get("chẩn đoán", "chan doan", "diagnosis");
+  const doctorName     = get("bác sĩ", "bs", "doctor");
+
+  // Revisit date: the footer .l side has "<strong>Ngày tái khám</strong>: <date>"
+  // The text after the colon is the date value (may be empty).
+  const revisitRaw = raw.header["Ngày tái khám"] ?? "";
+  const revisitDateRaw = revisitRaw.trim();
 
   const medicines: CrawlerMedicineItem[] = raw.medicineRows.map((row) => {
     // row: [idx/medIdRaw, name, qty, unit, usage]
@@ -235,7 +252,7 @@ export async function scrapePrescDetailTyped(
     };
   });
 
-  return { prescriptionCode: code, reasonForVisit, diagnosis, medicines };
+  return { prescriptionCode: code, reasonForVisit, diagnosis, revisitDateRaw, doctorName, medicines };
 }
 
 /** Map a PrescDetail into flat output rows matching OUTPUT_HEADERS */

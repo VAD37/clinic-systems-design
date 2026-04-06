@@ -14,8 +14,16 @@
  * Each item: .code  .name  .date  .status
  */
 
+import fs from "fs";
+import path from "path";
+import type { Page } from "playwright";
 import { getBrowserContext, closeBrowser } from "./browser";
 import { getLoggedInPage } from "./auth";
+import { config } from "../../shared/config";
+import { logger } from "../../shared/logger";
+
+const SVC = "activities";
+const ACTIVITY_CACHE_FILE = path.join(config.cache.dir, "prescription-activity-cache.json");
 
 export type ActivityItem = {
   code:        string;   // e.g. DT260318003
@@ -26,16 +34,45 @@ export type ActivityItem = {
   doctor:      string;   // e.g. Bs. Nguyễn Văn B
 };
 
-/**
- * Fetch prescription activities (tab t=1) and return as structured data.
- * Called by the cron light job — does NOT print and does NOT close the browser.
- * Caller is responsible for managing browser context lifecycle.
- */
-export async function fetchPrescriptionActivities(): Promise<ActivityItem[]> {
-  const context = await getBrowserContext();
-  const page    = await getLoggedInPage(context);
+type ActivityCache = {
+  firstCode: string;
+  firstDate: string;
+  updatedAt: string;
+};
 
-  const items: ActivityItem[] = await page.evaluate(async () => {
+// ── Activity cache (JSON file in CACHE_DIR) ───────────────────────────────────
+
+function readActivityCache(): ActivityCache | null {
+  try {
+    const raw = fs.readFileSync(ACTIVITY_CACHE_FILE, "utf-8");
+    return JSON.parse(raw) as ActivityCache;
+  } catch {
+    return null;
+  }
+}
+
+function writeActivityCache(first: ActivityItem): void {
+  try {
+    fs.mkdirSync(path.dirname(ACTIVITY_CACHE_FILE), { recursive: true });
+    const cache: ActivityCache = {
+      firstCode: first.code,
+      firstDate: first.date,
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(ACTIVITY_CACHE_FILE, JSON.stringify(cache, null, 2), "utf-8");
+  } catch (err) {
+    logger.warn(SVC, "Failed to write activity cache", { err: String(err) });
+  }
+}
+
+// ── Core page-level fetcher (no browser lifecycle) ────────────────────────────
+
+/**
+ * Fetch prescription activities from the page already open and authenticated.
+ * Does NOT open or close the browser — caller owns the browser context lifecycle.
+ */
+export async function fetchActivitiesFromPage(page: Page): Promise<ActivityItem[]> {
+  return page.evaluate(async () => {
     const g = globalThis as any;
     const res = await g.fetch("/ajaxh.axd", {
       method:  "POST",
@@ -62,7 +99,55 @@ export async function fetchPrescriptionActivities(): Promise<ActivityItem[]> {
     });
     return results;
   });
+}
 
+// ── Change detection ──────────────────────────────────────────────────────────
+
+/**
+ * Compare the live activity feed against the local cache.
+ * Returns `changed: true` when the first item's code or date differs from cache.
+ * On first run (no cache), always returns `changed: true`.
+ * Writes the updated cache only when a change is detected.
+ */
+export async function checkActivityChanged(
+  page: Page,
+): Promise<{ changed: boolean; activities: ActivityItem[] }> {
+  const activities = await fetchActivitiesFromPage(page);
+  const first = activities[0];
+
+  if (!first) {
+    logger.warn(SVC, "Activity feed returned no items — treating as unchanged");
+    return { changed: false, activities };
+  }
+
+  const cached = readActivityCache();
+  const changed =
+    cached === null ||
+    cached.firstCode !== first.code ||
+    cached.firstDate !== first.date;
+
+  if (changed) {
+    writeActivityCache(first);
+    logger.info(SVC, "Activity changed", {
+      prev: cached ? `${cached.firstCode} / ${cached.firstDate}` : "(none)",
+      curr: `${first.code} / ${first.date}`,
+    });
+  }
+
+  return { changed, activities };
+}
+
+// ── Standalone fetcher (opens + closes its own browser) ──────────────────────
+
+/**
+ * Fetch prescription activities standalone — opens browser, fetches, closes browser.
+ * Use for ad-hoc calls. For scheduler use, prefer fetchActivitiesFromPage() with
+ * a shared browser context.
+ */
+export async function fetchPrescriptionActivities(): Promise<ActivityItem[]> {
+  const context = await getBrowserContext();
+  const page    = await getLoggedInPage(context);
+  const items   = await fetchActivitiesFromPage(page);
   await closeBrowser();
   return items;
 }

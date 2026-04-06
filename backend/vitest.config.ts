@@ -12,6 +12,17 @@ export default defineConfig({
       },
       {
         test: {
+          name: "workflows",
+          include: ["tests/integration/workflows/**/*.test.ts"],
+          globalSetup: ["tests/setup/setup-db.ts"],
+          sequence: { concurrent: false },
+          fileParallelism: false,
+          pool: "forks",
+          poolOptions: { forks: { singleFork: true } },
+        },
+      },
+      {
+        test: {
           name: "integration",
           include: ["tests/integration/**/*.test.ts"],
           globalSetup: ["tests/setup/setup-db.ts"],

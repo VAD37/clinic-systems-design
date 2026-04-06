@@ -352,6 +352,51 @@ export async function clearDateRange(page: Page): Promise<void> {
   await waitForTableReady(page);
 }
 
+/**
+ * Apply a date range filter ("Từ ngày" / "Đến ngày") and refresh the table.
+ *
+ * Unchecks the "Tất Cả" (all-time) checkbox first if it is checked, then
+ * fills the two date inputs with Vietnamese dd/MM/yyyy format and clicks
+ * the search button to trigger an ASP.NET postback.
+ *
+ * @param from  Start date (inclusive)
+ * @param to    End date (inclusive)
+ */
+export async function setDateRange(page: Page, from: Date, to: Date): Promise<void> {
+  const fmt = (d: Date): string => {
+    const dd   = String(d.getDate()).padStart(2, "0");
+    const mm   = String(d.getMonth() + 1).padStart(2, "0");
+    const yyyy = String(d.getFullYear());
+    return `${dd}/${mm}/${yyyy}`;
+  };
+
+  // Uncheck "Tất Cả" if it is ticked — otherwise the date inputs are disabled
+  const cbkAll = page.locator('[name="cbk_all_ucDMDataManager2_Search1"]');
+  if ((await cbkAll.count()) > 0 && (await cbkAll.isChecked().catch(() => false))) {
+    await cbkAll.uncheck();
+    await page.waitForLoadState("networkidle");
+  }
+
+  // Fill date inputs via JS to avoid datepicker widget interactions
+  await page.evaluate(
+    ([start, end]) => {
+      const d = (globalThis as any).document;
+      const s = d.getElementById("dp_ucDMDataManager2_Search1");
+      const e = d.getElementById("dp_ucDMDataManager2_Search12");
+      if (s) s.value = start;
+      if (e) e.value = end;
+    },
+    [fmt(from), fmt(to)],
+  );
+
+  const searchBtn = page.locator('[name="ucDMDataManager2$Search1$btn_Search"]');
+  if ((await searchBtn.count()) > 0) {
+    await searchBtn.click();
+    await page.waitForLoadState("networkidle");
+    await waitForTableReady(page);
+  }
+}
+
 // ── Sorting ────────────────────────────────────────────────────────────────────
 
 /**

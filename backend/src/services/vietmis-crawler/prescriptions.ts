@@ -37,16 +37,28 @@ import type { CrawlerPrescriptionListRow } from "../../shared/schema";
 const SVC = "prescription-list";
 const PRESC_LIST_PATH = "/_a1_1-117_14-presc_2-1.html";
 
-// ── Navigation helper ─────────────────────────────────────────────────────────
+// ── Navigation helpers ────────────────────────────────────────────────────────
 
 /**
- * Navigate to the prescription list page and set max page size.
- * Must be called before extractPrescriptionListRows when the page is not already there.
+ * Navigate to the prescription list page and wait for it to load.
+ * Does NOT clear date filters or change page size — preserves site defaults
+ * (last 7 days, newest-updated first).
+ * Use this when you want the default view intact (e.g. incremental scan).
  */
-export async function navigateToPrescriptionList(page: Page): Promise<void> {
+export async function goToPrescriptionListPage(page: Page): Promise<void> {
   const url = config.vietmis.baseUrl + PRESC_LIST_PATH;
   logger.info(SVC, `Loading prescription list: ${url}`);
   await page.goto(url, { waitUntil: "networkidle" });
+}
+
+/**
+ * Navigate to the prescription list page, clear all date filters (show all
+ * records), and set the maximum page size.
+ * Must be called before extractPrescriptionListRows when the page is not
+ * already there and you need the full unfiltered view.
+ */
+export async function navigateToPrescriptionList(page: Page): Promise<void> {
+  await goToPrescriptionListPage(page);
   await clearDateRange(page);
   await setMaxPageSize(page, SVC);
 }

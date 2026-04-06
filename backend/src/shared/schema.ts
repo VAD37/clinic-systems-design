@@ -62,6 +62,10 @@ export type CrawlerPrescriptionDetail = {
   prescriptionCode: string;
   reasonForVisit:   string;  // Lý do khám — only on detail page
   diagnosis:        string;  // Chẩn đoán
+  revisitDateRaw:   string;  // Ngày tái khám (DD/MM/YYYY or empty)
+  doctorName:       string;  // Bác sĩ from footer
+  // createdDateRaw intentionally absent: detail page has date-only (no time),
+  // so the list page value is authoritative and must not be overwritten.
   medicines:        CrawlerMedicineItem[];
 };
 

@@ -18,19 +18,40 @@ import type { WorkflowEventWithPatient }  from "../../shared/db/workflows";
 import { parseEventPayload }              from "./event-schemas";
 import { formatMedicineList, type MedicineRow } from "./message-formatters";
 import { defaultZaloSend, type ZaloSendFn } from "./zalo-delivery";
+import { refreshOnePrescriptionByCode }   from "../crawler/single";
 
 const SVC = "workflow:prescription-delivery";
 
+/** Threshold: prescriptions updated within 2 hours may still be edited by staff. */
+const FRESH_THRESHOLD_MS = 2 * 60 * 60 * 1000;
+
 export async function handlePrescriptionDelivery(
-  event:    WorkflowEventWithPatient,
-  zaloSend: ZaloSendFn = defaultZaloSend,
+  event:       WorkflowEventWithPatient,
+  zaloSend:    ZaloSendFn = defaultZaloSend,
+  refreshFn:   (code: string) => Promise<boolean> = refreshOnePrescriptionByCode,
 ): Promise<void> {
   await markEventRunning(event.id);
 
   try {
     const payload = parseEventPayload("prescription_delivery", event.payload);
 
-    // Fetch medicines fresh from DB
+    // ── Staleness guard: re-sync from vietmis if prescription is < 2h old ───
+    // Prescriptions created/updated recently may still be edited by nurses or
+    // doctors. Re-fetch before sending to guarantee the medicine list is current.
+    const ageRes = await query<{ last_synced_at: Date | null }>(
+      "SELECT last_synced_at FROM vietmis_prescriptions WHERE prescription_code = $1",
+      [event.prescription_code],
+    );
+    const updatedAt = ageRes.rows[0]?.last_synced_at ?? null;
+    if (updatedAt !== null && Date.now() - updatedAt.getTime() < FRESH_THRESHOLD_MS) {
+      logger.info(SVC, `${event.id} prescription is fresh (<2h) — re-fetching from vietmis`);
+      const resynced = await refreshFn(event.prescription_code);
+      if (!resynced) {
+        logger.warn(SVC, `${event.id} vietmis re-fetch failed — proceeding with cached DB data`);
+      }
+    }
+
+    // Fetch medicines fresh from DB (may have just been updated by re-sync above)
     const medsRes = await query<MedicineRow>(
       `SELECT name, quantity, unit, usage
          FROM vietmis_prescription_medicines

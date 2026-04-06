@@ -245,7 +245,7 @@ describe("workflow-trace", () => {
       (DELIVERY_DELAY_SEC + 10) * 1000,
     );
     console.log(`Firing event ${stage1.id}`);
-    await handlePrescriptionDelivery(stage1, consoleSend);
+    await handlePrescriptionDelivery(stage1, consoleSend, async () => false);
 
     // ── Stage 2: appointment_reminder — fast-forward ─────────────────────────
 

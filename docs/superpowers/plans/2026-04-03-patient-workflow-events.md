@@ -1490,7 +1490,7 @@ const TEST_CLIENT_ID    = "01960000-0000-7000-0000-000099000099";
 const TEST_PATIENT_CODE = "BN990101999";
 const TEST_PRESC_CODE   = "DT990101001";
 const TEST_PRESC_CODE2  = "DT990101002";
-const TEST_PHONE        = "+84900000099";
+const TEST_PHONE        = "+84900000000";
 
 // next_exam_date = 7 days from a fixed baseline (for deterministic tests)
 const BASELINE_UNIX     = Math.floor(new Date("2026-06-01T00:00:00Z").getTime() / 1000);

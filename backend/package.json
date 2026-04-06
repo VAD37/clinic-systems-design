@@ -28,6 +28,7 @@
     "explore:sort": "tsx src/scripts/explore-sort.ts",
     "test": "vitest run --project=unit",
     "test:integration": "vitest run --project=integration",
+    "test:workflows": "vitest run --project=workflows",
     "test:crawler": "vitest run --project=crawler",
     "test:all": "vitest run",
     "test:watch": "vitest --project=unit"
