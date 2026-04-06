@@ -12,6 +12,7 @@ import {
   markEventRunning,
   markEventDone,
   markEventFailed,
+  markEventSkipped,
   createWorkflowEvent,
 }                                         from "../../shared/db/workflows";
 import type { WorkflowEventWithPatient }  from "../../shared/db/workflows";
@@ -22,8 +23,16 @@ import { refreshOnePrescriptionByCode }   from "../crawler/single";
 
 const SVC = "workflow:prescription-delivery";
 
-/** Threshold: prescriptions updated within 2 hours may still be edited by staff. */
+/** Prescriptions updated within 2 hours may still be edited by staff — re-sync before send. */
 const FRESH_THRESHOLD_MS = 2 * 60 * 60 * 1000;
+
+/**
+ * Prescriptions imported more than 24 hours ago are considered stale.
+ * Sending medicine lists for old visits is confusing for patients and nurses.
+ * The event is marked skipped (not failed) — the import cycle is recorded,
+ * but no Zalo message is sent and no appointment_reminder is created.
+ */
+const STALE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 
 export async function handlePrescriptionDelivery(
   event:       WorkflowEventWithPatient,
@@ -35,13 +44,30 @@ export async function handlePrescriptionDelivery(
   try {
     const payload = parseEventPayload("prescription_delivery", event.payload);
 
-    // ── Staleness guard: re-sync from vietmis if prescription is < 2h old ───
-    // Prescriptions created/updated recently may still be edited by nurses or
-    // doctors. Re-fetch before sending to guarantee the medicine list is current.
-    const ageRes = await query<{ last_synced_at: Date | null }>(
-      "SELECT last_synced_at FROM vietmis_prescriptions WHERE prescription_code = $1",
+    // ── Age check: fetch both last_synced_at (freshness) and created_at (staleness) ─
+    const ageRes = await query<{ last_synced_at: Date | null; created_at: Date | null }>(
+      "SELECT last_synced_at, created_at FROM vietmis_prescriptions WHERE prescription_code = $1",
       [event.prescription_code],
     );
+
+    // ── Stale guard: skip delivery if prescription was created more than 24h ago ───
+    // This happens when a server is restarted after a long downtime and processes a
+    // backlog of old imports. Sending stale medicine lists would confuse patients.
+    const prescCreatedAt = ageRes.rows[0]?.created_at ?? null;
+    if (prescCreatedAt !== null && Date.now() - prescCreatedAt.getTime() > STALE_THRESHOLD_MS) {
+      const ageHours = Math.floor((Date.now() - prescCreatedAt.getTime()) / 3_600_000);
+      logger.info(
+        SVC,
+        `${event.id} skipped: prescription ${event.prescription_code} is ${ageHours}h old (stale threshold 24h)`,
+        { prescriptionCode: event.prescription_code, ageHours },
+      );
+      await markEventSkipped(event.id);
+      return;
+    }
+
+    // ── Freshness guard: re-sync from vietmis if prescription is < 2h old ────
+    // Prescriptions created/updated recently may still be edited by nurses or
+    // doctors. Re-fetch before sending to guarantee the medicine list is current.
     const updatedAt = ageRes.rows[0]?.last_synced_at ?? null;
     if (updatedAt !== null && Date.now() - updatedAt.getTime() < FRESH_THRESHOLD_MS) {
       logger.info(SVC, `${event.id} prescription is fresh (<2h) — re-fetching from vietmis`);

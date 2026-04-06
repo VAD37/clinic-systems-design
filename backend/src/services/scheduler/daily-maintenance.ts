@@ -1,18 +1,16 @@
 /**
- * daily-maintenance.ts — Daily DB gap detection and repair.
+ * daily-maintenance.ts — Full nightly patient sweep + DB gap repair.
  *
- * Runs two phases:
+ * Runs four phases in order:
+ *   Phase 0 — Patient list freshness scan: compares vietmis list against DB, re-crawls drifted patients; then syncs clients table.
  *   Phase 1 — DB-driven repair: queries for inconsistent rows, re-crawls affected patients/prescriptions.
- *   Phase 2 — Gap detection:    full vietmis.vn vs DB comparison (same as former weekly integrity-check).
- *
- * Checks performed (in order):
- *   1. vietmis_patients with client_id IS NULL         → re-crawl patient
- *   2. clients with stale exam dates or missing diagnosis + has prescriptions → re-crawl patient
- *   3. vietmis_patient_files with minio_key IS NULL    → re-crawl patient (syncOnePatient handles files)
- *   4. vietmis_prescriptions with diagnosis IS NULL    → re-scrape detail page + update row
- *   5. Full vietmis.vn gap scan (runIntegrityCheck)
+ *   Phase 2 — Recent resync: force-refresh today + yesterday prescriptions to catch nurse/doctor edits.
+ *   Phase 3 — Full gap detection: vietmis.vn vs DB comparison.
+ *   Phase 4 — Orphan cleanup: skip pending events whose prescription_code is no longer current.
  *
  * Caller (scheduler) owns browser open/close — this function receives page + ctx.
+ * Previously cron-sync-patients (02:00 VN) ran Phase 0 separately. Merged here to
+ * share one browser session and one run-log entry for the full nightly sweep.
  */
 
 import type { Page, BrowserContext } from "playwright";
@@ -24,6 +22,8 @@ import { scrapePrescDetailTyped }       from "../vietmis-crawler/prescription-de
 import { upsertPrescriptionMedicines }  from "../db-sync/upsert-prescriptions";
 import { refreshClientExamDatesByPatientCode } from "../db-sync/clients";
 import { skipOrphanedPendingEvents }    from "../../shared/db/workflows";
+import { runPatientMismatchRefresh, type PatientMismatchRefreshSummary } from "./patient-mismatch-refresh";
+import { syncClientsFromVietmis, type SyncSummary } from "../db-sync/clients";
 import {
   goToPrescriptionListPage,
   extractPrescriptionListRows,
@@ -179,6 +179,8 @@ export async function refreshRecentPrescriptions(
 // ── Main export ───────────────────────────────────────────────────────────────
 
 export type MaintenanceSummary = {
+  mismatchRefresh:       PatientMismatchRefreshSummary | null;
+  clientSync:            SyncSummary | null;
   patientsRepaired:      number;
   prescriptionsRepaired: number;
   recentResync:          RecentPrescriptionSummary | null;
@@ -197,6 +199,33 @@ export async function runDailyMaintenance(
   const errors: Array<{ code: string; error: string }> = [];
   let patientsRepaired      = 0;
   let prescriptionsRepaired = 0;
+  let mismatchRefresh: PatientMismatchRefreshSummary | null = null;
+  let clientSync: SyncSummary | null = null;
+
+  // ── Phase 0: patient list freshness scan + client sync ─────────────────────
+  // Re-crawl patients whose vietmis list data (last_exam_date, last_diagnosis)
+  // has drifted from the DB, then rebuild the clients table.
+  // Reuses the already-open browser session (no second login needed).
+
+  logger.info(SVC, "Phase 0: patient mismatch scan starting");
+  try {
+    mismatchRefresh = await runPatientMismatchRefresh({}, page, ctx);
+    logger.info(SVC, "Phase 0: mismatch refresh complete", mismatchRefresh);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errors.push({ code: "mismatch-refresh", error: msg });
+    logger.error(SVC, "Phase 0: mismatch refresh failed", err instanceof Error ? err : new Error(msg));
+  }
+
+  logger.info(SVC, "Phase 0: client sync starting");
+  try {
+    clientSync = await syncClientsFromVietmis();
+    logger.info(SVC, "Phase 0: client sync complete", clientSync);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errors.push({ code: "client-sync", error: msg });
+    logger.error(SVC, "Phase 0: client sync failed", err instanceof Error ? err : new Error(msg));
+  }
 
   // ── Phase 1a: collect patient codes to repair ─────────────────────────────
 
@@ -285,6 +314,8 @@ export async function runDailyMaintenance(
   }
 
   const summary: MaintenanceSummary = {
+    mismatchRefresh,
+    clientSync,
     patientsRepaired,
     prescriptionsRepaired,
     recentResync,
@@ -293,6 +324,8 @@ export async function runDailyMaintenance(
   };
 
   logger.info(SVC, "daily maintenance complete", {
+    mismatchedPatients:           mismatchRefresh?.mismatchedPatients    ?? null,
+    clientsSynced:                clientSync                              ?? null,
     patientsRepaired,
     prescriptionsRepaired,
     recentPatientsRefreshed:      recentResync?.refreshedPatients      ?? null,

@@ -293,7 +293,26 @@ EXCEPTION WHEN OTHERS THEN NULL;
 END
 $$;
 
+-- ── 12. Scheduler Run Log (v0.11.0) ──────────────────────────────────────────
+-- Persistent record of every cron job execution: timing, outcome, and summary.
+-- Used for startup recovery (detect stale jobs on server restart) and operational visibility.
+
+CREATE TABLE IF NOT EXISTS scheduler_run_log (
+  id           BIGSERIAL    PRIMARY KEY,
+  job_name     TEXT         NOT NULL,
+  started_at   TIMESTAMPTZ  NOT NULL,
+  finished_at  TIMESTAMPTZ  NOT NULL,
+  ok           BOOLEAN      NOT NULL,
+  duration_ms  INTEGER      NOT NULL,
+  summary      JSONB,                    -- job-specific result object (e.g. IncrementalPrescriptionRefreshSummary)
+  error_msg    TEXT                      -- populated on failure
+);
+
+-- Fast lookup: "when did job X last run?" used by startup recovery
+CREATE INDEX IF NOT EXISTS srl_job_started_idx
+  ON scheduler_run_log (job_name, started_at DESC);
+
 -- ── Version bump ──────────────────────────────────────────────────────────────
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.10.0')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.11.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

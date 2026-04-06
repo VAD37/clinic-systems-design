@@ -24,9 +24,7 @@ import { query }                         from "../../db/client";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
 import { runDailyMaintenance }             from "./daily-maintenance";
 import { getLoggedInPage }               from "../vietmis-crawler/auth";
-import { syncClientsFromVietmis }        from "../db-sync/clients";
 import { runIncrementalPrescriptionRefresh } from "./incremental-prescription-refresh";
-import { runPatientMismatchRefresh }     from "./patient-mismatch-refresh";
 import {
   runPendingAppointmentReminders,
   runPendingPostCheckups,
@@ -37,6 +35,10 @@ import {
   tryAcquireCrawlerJob,
   tryAcquireJob,
 } from "./lock";
+import {
+  insertSchedulerRun,
+  getStaleJobs,
+}                                        from "../../shared/db/scheduler-log";
 import type { ClinicConfigKey, JobName } from "../../shared/schema";
 
 const SVC = "cron";
@@ -126,39 +128,130 @@ function releaseJob(jobName: JobName): void {
   releaseScheduledJob(lockState, jobName);
 }
 
+// ── Startup recovery thresholds ───────────────────────────────────────────────
+// Jobs that haven't had a successful run within these windows are re-triggered
+// immediately on server restart to catch up for any downtime.
+const STALE_THRESHOLDS: Partial<Record<JobName, number>> = {
+  "cron-incremental-prescription-refresh": 30 * 60 * 1000,      // 30 minutes
+  "cron-daily-maintenance":               25 * 60 * 60 * 1000,  // 25 hours
+};
+
+/**
+ * On startup, check which jobs haven't run recently and fire them immediately.
+ * Uses the same enable/lock guards as the regular cron path.
+ * Non-blocking — errors are logged but never thrown.
+ */
+async function checkAndRecoverOnStartup(): Promise<void> {
+  let staleJobs: JobName[];
+  try {
+    staleJobs = await getStaleJobs(STALE_THRESHOLDS);
+  } catch (err) {
+    logger.warn(SVC, "startup recovery: could not query stale jobs", { err: String(err) });
+    return;
+  }
+
+  if (staleJobs.length === 0) {
+    logger.info(SVC, "startup recovery: all jobs are fresh — nothing to recover");
+    return;
+  }
+
+  logger.info(SVC, "startup recovery: stale jobs detected — triggering immediately", { staleJobs });
+
+  for (const job of staleJobs) {
+    switch (job) {
+      case "cron-incremental-prescription-refresh": {
+        tryAcquireCrawler(job, "cron_incremental_prescription_refresh").then((ok) => {
+          if (!ok) return;
+          const startedAt = new Date();
+          let capturedSummary: Record<string, unknown> | undefined;
+          runService("cron:incremental-prescription-refresh (recovery)", async () => {
+            capturedSummary = (await runIncrementalPrescriptionRefresh()) as unknown as Record<string, unknown>;
+            logger.info(SVC, "startup recovery: incremental-prescription-refresh complete", capturedSummary);
+          }).then((result) => {
+            void insertSchedulerRun({
+              job_name:    job,
+              started_at:  startedAt,
+              finished_at: new Date(),
+              ok:          result.ok,
+              duration_ms: result.durationMs,
+              summary:     capturedSummary ?? null,
+              error_msg:   result.error ?? null,
+            });
+          }).finally(() => releaseJob(job));
+        });
+        break;
+      }
+
+      case "cron-daily-maintenance": {
+        tryAcquireCrawler(job, "cron_daily_maintenance_config").then((ok) => {
+          if (!ok) return;
+          const startedAt = new Date();
+          let capturedSummary: Record<string, unknown> | undefined;
+          runService("cron:daily-maintenance (recovery)", async () => {
+            const ctx  = await getBrowserContext();
+            const page = await getLoggedInPage(ctx);
+            try {
+              const result = await runDailyMaintenance(page, ctx);
+              capturedSummary = result as unknown as Record<string, unknown>;
+              logger.info(SVC, "startup recovery: daily-maintenance complete", result);
+            } finally {
+              await closeBrowser();
+            }
+          }).then((result) => {
+            void insertSchedulerRun({
+              job_name:    job,
+              started_at:  startedAt,
+              finished_at: new Date(),
+              ok:          result.ok,
+              duration_ms: result.durationMs,
+              summary:     capturedSummary ?? null,
+              error_msg:   result.error ?? null,
+            });
+          }).finally(() => releaseJob(job));
+        });
+        break;
+      }
+
+      default:
+        break;
+    }
+  }
+}
+
 export async function startCronScheduler(): Promise<void> {
   await ensureConfigDefaults();
   await appCache.refresh();
   const { cronConfig } = appCache.get();
 
-  // ── 1. sync-patients: daily mismatch refresh + client sync ────────────────
-  cron.schedule(cronConfig.syncPatientsSchedule, () => {
-    const job: JobName = "cron-sync-patients";
-    tryAcquireCrawler(job, "cron_sync_patients").then((ok) => {
-      if (!ok) return;
-      runService("cron:sync-patients", async () => {
-        const refreshResult = await runPatientMismatchRefresh();
-        logger.info(SVC, "sync-patients mismatch refresh complete", refreshResult);
-        const syncResult = await syncClientsFromVietmis();
-        logger.info(SVC, "sync-patients client sync complete", syncResult);
-      }).finally(() => releaseJob(job));
-    });
-  });
-
-  // ── 1b. daily-maintenance: DB repair + full gap detection (03:00 VN) ─────────
-  cron.schedule("0 20 * * *", () => {
+  // ── 1. daily-maintenance: full nightly sweep (02:00 VN) ──────────────────────
+  // Replaces the former cron-sync-patients (was 02:00) + cron-daily-maintenance (was 03:00).
+  // Phase 0: mismatch refresh + client sync; Phase 1–4: DB repair, resync, gap scan, orphan cleanup.
+  cron.schedule("0 19 * * *", () => {
     const job: JobName = "cron-daily-maintenance";
     tryAcquireCrawler(job, "cron_daily_maintenance_config").then((ok) => {
       if (!ok) return;
+      const startedAt = new Date();
+      let capturedSummary: Record<string, unknown> | undefined;
       runService("cron:daily-maintenance", async () => {
         const ctx  = await getBrowserContext();
         const page = await getLoggedInPage(ctx);
         try {
           const result = await runDailyMaintenance(page, ctx);
           logger.info(SVC, "daily-maintenance complete", result);
+          capturedSummary = result as unknown as Record<string, unknown>;
         } finally {
           await closeBrowser();
         }
+      }).then((result) => {
+        void insertSchedulerRun({
+          job_name:    job,
+          started_at:  startedAt,
+          finished_at: new Date(),
+          ok:          result.ok,
+          duration_ms: result.durationMs,
+          summary:     capturedSummary ?? null,
+          error_msg:   result.error ?? null,
+        });
       }).finally(() => releaseJob(job));
     });
   });
@@ -169,11 +262,23 @@ export async function startCronScheduler(): Promise<void> {
     const job: JobName = "cron-incremental-prescription-refresh";
     tryAcquireCrawler(job, "cron_incremental_prescription_refresh").then((ok) => {
       if (!ok) return;
+      const startedAt = new Date();
+      let capturedSummary: Record<string, unknown> | undefined;
       runService("cron:incremental-prescription-refresh", async () => {
         const summary = await runIncrementalPrescriptionRefresh();
         logger.info(SVC, "incremental-prescription-refresh complete", summary);
-      })
-        .finally(() => releaseJob(job));
+        capturedSummary = summary as unknown as Record<string, unknown>;
+      }).then((result) => {
+        void insertSchedulerRun({
+          job_name:    job,
+          started_at:  startedAt,
+          finished_at: new Date(),
+          ok:          result.ok,
+          duration_ms: result.durationMs,
+          summary:     capturedSummary ?? null,
+          error_msg:   result.error ?? null,
+        });
+      }).finally(() => releaseJob(job));
     });
   }, pollMs);
 
@@ -182,9 +287,22 @@ export async function startCronScheduler(): Promise<void> {
     const job: JobName = "cron-reminder-check";
     tryAcquire(job, "cron_reminder_check").then((ok) => {
       if (!ok) return;
+      const startedAt = new Date();
+      let capturedSummary: Record<string, unknown> | undefined;
       runService("cron:reminder-check", async () => {
         const summary = await runPendingAppointmentReminders();
         logger.info(SVC, "reminder-check complete", summary);
+        capturedSummary = summary as unknown as Record<string, unknown>;
+      }).then((result) => {
+        void insertSchedulerRun({
+          job_name:    job,
+          started_at:  startedAt,
+          finished_at: new Date(),
+          ok:          result.ok,
+          duration_ms: result.durationMs,
+          summary:     capturedSummary ?? null,
+          error_msg:   result.error ?? null,
+        });
       }).finally(() => releaseJob(job));
     });
   });
@@ -194,10 +312,23 @@ export async function startCronScheduler(): Promise<void> {
     const job: JobName = "cron-post-exam-check";
     tryAcquire(job, "cron_post_exam_check").then((ok) => {
       if (!ok) return;
+      const startedAt = new Date();
+      let capturedSummary: Record<string, unknown> | undefined;
       runService("cron:post-exam-check", async () => {
         const enabled = await isEnabled("workflow_post_exam_enabled");
         const summary = await runPendingPostCheckups({ enabled });
         logger.info(SVC, "post-exam-check complete", summary);
+        capturedSummary = summary as unknown as Record<string, unknown>;
+      }).then((result) => {
+        void insertSchedulerRun({
+          job_name:    job,
+          started_at:  startedAt,
+          finished_at: new Date(),
+          ok:          result.ok,
+          duration_ms: result.durationMs,
+          summary:     capturedSummary ?? null,
+          error_msg:   result.error ?? null,
+        });
       }).finally(() => releaseJob(job));
     });
   });
@@ -207,19 +338,31 @@ export async function startCronScheduler(): Promise<void> {
     const job: JobName = "cron-admin-digest";
     tryAcquire(job, "cron_admin_digest").then((ok) => {
       if (!ok) return;
+      const startedAt = new Date();
       runService("cron:admin-digest", async () => {
         // TODO: implement admin digest logic
         logger.info(SVC, "admin-digest: stub — not yet implemented");
+      }).then((result) => {
+        void insertSchedulerRun({
+          job_name:    job,
+          started_at:  startedAt,
+          finished_at: new Date(),
+          ok:          result.ok,
+          duration_ms: result.durationMs,
+          summary:     null,
+          error_msg:   result.error ?? null,
+        });
       }).finally(() => releaseJob(job));
     });
   });
 
   logger.info(SVC, "scheduler started", {
-    syncPatientsSchedule:  cronConfig.syncPatientsSchedule,
-    incrementalPrescriptionRefreshIntervalMinutes: cronConfig.incrementalPrescriptionRefreshIntervalMinutes,
-    dailyMaintenanceSchedule: "0 20 * * * (03:00 VN)",
+    dailyMaintenanceSchedule: "0 19 * * * (02:00 VN) — patient sweep + DB repair",
     reminderCheckSchedule: cronConfig.reminderCheckSchedule,
     postExamCheckSchedule: cronConfig.postExamCheckSchedule,
     adminDigestSchedule:   cronConfig.adminDigestSchedule,
   });
+
+  // ── Startup recovery: re-run stale jobs immediately if server was down ─────
+  await checkAndRecoverOnStartup();
 }

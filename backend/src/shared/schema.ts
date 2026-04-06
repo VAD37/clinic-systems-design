@@ -401,6 +401,21 @@ export type PatientWorkflowEvent = {
 
 export type PatientWorkflowEventInsert = Omit<PatientWorkflowEvent, "created_at">;
 
+// ── Scheduler Run Log — persistent record of every cron job execution ─────────
+
+export type SchedulerRunLog = {
+  id:          number;          // BIGSERIAL
+  job_name:    JobName;
+  started_at:  Date;
+  finished_at: Date;
+  ok:          boolean;
+  duration_ms: number;
+  summary:     Record<string, unknown> | null;  // job-specific result object
+  error_msg:   string | null;
+};
+
+export type SchedulerRunLogInsert = Omit<SchedulerRunLog, "id">;
+
 // ── Job Names — known background jobs ─────────────────────────────────────────
 
 export type JobName =

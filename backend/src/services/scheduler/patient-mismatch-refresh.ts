@@ -1,3 +1,4 @@
+import type { Page, BrowserContext } from "playwright";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
 import { getLoggedInPage } from "../vietmis-crawler/auth";
 import { collectPatientListRows } from "../vietmis-crawler/patient-detail";
@@ -54,9 +55,14 @@ export async function scanPatientMismatches(
 
 export async function runPatientMismatchRefresh(
   opts: PatientMismatchRefreshOpts = {},
+  externalPage?: Page,
+  externalCtx?: BrowserContext,
 ): Promise<PatientMismatchRefreshSummary> {
-  const context = await getBrowserContext();
-  const page = await getLoggedInPage(context);
+  // Reuse an existing browser session when called from daily-maintenance;
+  // open/close our own session when running standalone (tests, standalone job).
+  const ownsBrowser = !externalPage || !externalCtx;
+  const context = externalCtx ?? await getBrowserContext();
+  const page    = externalPage ?? await getLoggedInPage(context);
 
   const summary: PatientMismatchRefreshSummary = {
     collectedRows: 0,
@@ -94,6 +100,6 @@ export async function runPatientMismatchRefresh(
     logger.info(SVC, "Patient mismatch refresh complete", summary);
     return summary;
   } finally {
-    await closeBrowser();
+    if (ownsBrowser) await closeBrowser();
   }
 }
