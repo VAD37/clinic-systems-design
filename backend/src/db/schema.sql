@@ -312,7 +312,35 @@ CREATE TABLE IF NOT EXISTS scheduler_run_log (
 CREATE INDEX IF NOT EXISTS srl_job_started_idx
   ON scheduler_run_log (job_name, started_at DESC);
 
--- ── Version bump ──────────────────────────────────────────────────────────────
+-- ── Vietmis Medicines catalog \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.11.0')
+CREATE TABLE IF NOT EXISTS vietmis_medicines (
+  id                  BIGSERIAL    PRIMARY KEY,
+  medicine_id         INTEGER      NOT NULL UNIQUE,   -- Mã thuốc: Vietmis numeric ID
+  code                TEXT,                            -- Code column (often empty)
+  med_name            TEXT         NOT NULL DEFAULT '',
+  unit                TEXT,                            -- Đơn vị
+  sell_price          NUMERIC(12,4),                   -- Giá bán
+  input_price         NUMERIC(12,4),                   -- Giá nhập
+  stock               TEXT,                            -- Tồn kho — raw string e.g. "150 Viên"
+  packaging_note      TEXT,                            -- Quy cách — free-text packaging note
+  how_to_use          TEXT,                            -- Cách dùng
+  default_qty_per_day INTEGER,                         -- Số lượng mặc định /ngày
+  category            TEXT,                            -- Danh mục display name
+  category_id         TEXT,                            -- Danh mục option value
+  is_active           BOOLEAN      NOT NULL DEFAULT true,
+  -- Zalo override fields: set manually by nurses, NEVER overwritten by crawler
+  zalo_medicine_name  TEXT
+    CHECK (zalo_medicine_name IS NULL
+           OR (char_length(zalo_medicine_name) >= 3 AND char_length(zalo_medicine_name) <= 36)),
+  zalo_how_description TEXT
+    CHECK (zalo_how_description IS NULL
+           OR (char_length(zalo_how_description) >= 3 AND char_length(zalo_how_description) <= 90)),
+  first_synced_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  last_synced_at      TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+-- ── Version bump \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.12.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

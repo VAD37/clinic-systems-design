@@ -14,5 +14,6 @@
 
   "cron_last_seen_activity_code": { "code": null },
 
-  "cron_daily_maintenance_config": { "enabled": true, "cron": "0 20 * * *", "note": "03:00 VN (UTC+7) — repair checks + gap detection" }
+  "cron_daily_maintenance_config": { "enabled": true, "cron": "0 20 * * *", "note": "03:00 VN (UTC+7) — repair checks + gap detection" },
+  "cron_medicines_sync":            { "enabled": true, "cron": "0 21 * * *", "note": "04:00 VN (UTC+7) — full medicines catalog scrape + DB upsert" }
 }

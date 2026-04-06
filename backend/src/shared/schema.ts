@@ -55,6 +55,36 @@ export type CrawlerMedicineItem = {
   usage:         string;
 };
 
+// ── Medicine catalog list row (/_a1_1-117_14-drugadm_2-1.html table) ───────────
+
+export type CrawlerMedicineListRow = {
+  medicineId:    number;   // Mã thuốc — numeric ID extracted from first column
+  code:          string;   // Code column (often empty)
+  medName:       string;   // Tên thuốc
+  unit:          string;   // Đơn vị
+  sellPrice:     string;   // Giá bán — raw string e.g. "9,500"
+  stock:         string;   // Tồn kho — raw string e.g. "150 Viên"
+  packagingNote: string;   // Quy cách — free-text packaging note e.g. "Hộp 30 viên"
+  category:      string;   // Danh mục display name
+  isActive:      boolean;  // Kích hoạt checkbox
+};
+
+// ── Medicine catalog detail page (/_a1_1-117_2-1_3-1_14-drugadm_4-{id}.html) ───
+
+export type CrawlerMedicineDetail = {
+  medicineId:        number;  // from #ucDMDataManager2_Edit1_hdf_ID
+  code:              string;  // Code field (often empty)
+  medName:           string;  // Tên thuốc
+  unit:              string;  // Đơn vị
+  packagingNote:     string;  // Quy cách
+  sellPrice:         string;  // Giá bán — raw string with decimals e.g. "9500.0000"
+  inputPrice:        string;  // Giá nhập
+  howToUse:          string;  // Cách dùng
+  defaultQtyPerDay:  string;  // Số lượng mặc định /ngày
+  category:          string;  // Danh mục display name from selected option
+  categoryId:        string;  // Danh mục option value e.g. "12"
+};
+
 // ── Prescription detail page (/presc/{DT...}) ─────────────────────────────────
 // Only fields that MUST come from the detail page (not the list).
 
@@ -142,6 +172,7 @@ export type ClinicConfigKey =
   // ── Poll cursor ─────────────────────────────────────────────────────────────
   | "cron_last_seen_activity_code"          // { code: string | null }
   | "cron_daily_maintenance_config"        // { enabled, cron, note }
+  | "cron_medicines_sync"                  // { enabled, cron, note }
   // ── Zalo access token rotation ───────────────────────────────────────────────
   | "zalo_access_token"                 // overrides ZALO_ACCESS_TOKEN env var (rotated at runtime)
   | "zalo_access_token_expires_at";     // unix timestamp (seconds) when the token expires
@@ -263,6 +294,32 @@ export type VietmisPatientFile = {
 export type VietmisPatientFileInsert = Omit<VietmisPatientFile, "id">;
 
 // ── Vietmis Diagnostic Slips — vietmis_diagnostic_slips ──────────────────────
+
+// ── Vietmis Medicines catalog ────────────────────────────────────────────────
+
+export type VietmisMedicine = {
+  id:                  number;        // BIGSERIAL
+  medicine_id:         number;        // Mã thuốc — Vietmis numeric ID, natural key
+  code:                string | null; // Code column (often empty)
+  med_name:            string;        // Tên thuốc
+  unit:                string | null; // Đơn vị
+  sell_price:          number | null; // Giá bán — parsed decimal
+  input_price:         number | null; // Giá nhập — parsed decimal
+  stock:               string | null; // Tồn kho — raw string
+  packaging_note:      string | null; // Quy cách — free-text packaging note
+  how_to_use:          string | null; // Cách dùng
+  default_qty_per_day: number | null; // Số lượng mặc định /ngày
+  category:            string | null; // Danh mục display name
+  category_id:         string | null; // Danh mục option value
+  is_active:           boolean;       // Kích hoạt
+  // Zalo override fields — set manually by nurses, never overwritten by crawler
+  zalo_medicine_name:    string | null; // 3–36 chars (Zalo template constraint)
+  zalo_how_description:  string | null; // 3–90 chars (Zalo template constraint)
+  first_synced_at:     Date;
+  last_synced_at:      Date;
+};
+
+export type VietmisMedicineInsert = Omit<VietmisMedicine, "id">;
 
 export type VietmisDiagnosticSlip = {
   id:            number;
@@ -421,9 +478,11 @@ export type SchedulerRunLogInsert = Omit<SchedulerRunLog, "id">;
 export type JobName =
   | "crawler-activities"
   | "crawler-patient-list"
+  | "crawler-medicines"
   | "cron-sync-patients"
   | "cron-incremental-prescription-refresh"
   | "cron-daily-maintenance"
+  | "cron-medicines-sync"
   | "cron-reminder-check"
   | "cron-post-exam-check"
   | "cron-admin-digest";

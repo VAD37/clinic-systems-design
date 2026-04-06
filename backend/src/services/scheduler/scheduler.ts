@@ -25,6 +25,7 @@ import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
 import { runDailyMaintenance }             from "./daily-maintenance";
 import { getLoggedInPage }               from "../vietmis-crawler/auth";
 import { runIncrementalPrescriptionRefresh } from "./incremental-prescription-refresh";
+import { syncMedicinesFromList }             from "../crawler/medicines";
 import {
   runPendingAppointmentReminders,
   runPendingPostCheckups,
@@ -256,7 +257,38 @@ export async function startCronScheduler(): Promise<void> {
     });
   });
 
-  // ── 2. prescription-refresh: frequent incremental DT sync ─────────────────
+  // ── 2. medicines-sync: daily catalog scrape (04:00 VN = 21:00 UTC) ──────────
+  cron.schedule("0 21 * * *", () => {
+    const job: JobName = "cron-medicines-sync";
+    tryAcquireCrawler(job, "cron_medicines_sync").then((ok) => {
+      if (!ok) return;
+      const startedAt = new Date();
+      let capturedSummary: Record<string, unknown> | undefined;
+      runService("cron:medicines-sync", async () => {
+        const ctx  = await getBrowserContext();
+        const page = await getLoggedInPage(ctx);
+        try {
+          const result = await syncMedicinesFromList(page);
+          logger.info(SVC, "medicines-sync complete", result);
+          capturedSummary = result as unknown as Record<string, unknown>;
+        } finally {
+          await closeBrowser();
+        }
+      }).then((result) => {
+        void insertSchedulerRun({
+          job_name:    job,
+          started_at:  startedAt,
+          finished_at: new Date(),
+          ok:          result.ok,
+          duration_ms: result.durationMs,
+          summary:     capturedSummary ?? null,
+          error_msg:   result.error ?? null,
+        });
+      }).finally(() => releaseJob(job));
+    });
+  });
+
+  // ── 3. prescription-refresh: frequent incremental DT sync ─────────────────
   const pollMs = cronConfig.incrementalPrescriptionRefreshIntervalMinutes * 60 * 1000;
   setInterval(() => {
     const job: JobName = "cron-incremental-prescription-refresh";

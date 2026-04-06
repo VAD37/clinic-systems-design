@@ -11,6 +11,8 @@
  *   npm run migrate -- --action=refresh-prescriptions
  *   npm run migrate -- --action=full-refresh [--days=N]
  *   npm run migrate -- --action=integrity-check
+ *   npm run migrate -- --action=crawl-medicines
+ *   npm run migrate -- --action=migrate-medicines
  *
  * Actions:
  *   migrate-patients       → migration.ts — one-time full patient migration
@@ -19,6 +21,7 @@
  *   refresh-prescriptions  → refresh.ts   — refresh prescriptions from list page
  *   full-refresh           → refresh.ts   — both passes (patients + prescriptions)
  *   integrity-check        → integrity-check.ts — gap check against vietmis
+ *   crawl-medicines        → medicines.ts — full catalog scrape → DB upsert
  */
 
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
@@ -27,6 +30,7 @@ import { runService }                      from "../../shared/runner";
 import { runMigratePatients, runMigratePrescriptions } from "./migration";
 import { runRefreshPatients, runRefreshPrescriptions, runFullRefresh } from "./refresh";
 import { runIntegrityCheck } from "./integrity-check";
+import { syncMedicinesFromList, migrateMedicineDetails } from "./medicines";
 
 // ── Arg parser ────────────────────────────────────────────────────────────────
 
@@ -111,6 +115,32 @@ async function fullRefresh(): Promise<void> {
   });
 }
 
+async function crawlMedicines(): Promise<void> {
+  await runService("crawler-medicines", async () => {
+    const ctx     = await getBrowserContext();
+    const page    = await getLoggedInPage(ctx);
+    const summary = await syncMedicinesFromList(page);
+    await closeBrowser();
+    console.log(
+      `Done: ${summary.upserted}/${summary.total} medicines synced ` +
+      `(new: ${summary.newMedicines}, detail failures: ${summary.detailFailed}, upsert failures: ${summary.upsertFailed})`,
+    );
+  });
+}
+
+async function migrateAllMedicineDetails(): Promise<void> {
+  await runService("crawler-medicines", async () => {
+    const ctx     = await getBrowserContext();
+    const page    = await getLoggedInPage(ctx);
+    const summary = await migrateMedicineDetails(page);
+    await closeBrowser();
+    console.log(
+      `Done: ${summary.upserted}/${summary.total} medicines migrated with full detail ` +
+      `(failures: ${summary.detailFailed + summary.upsertFailed})`,
+    );
+  });
+}
+
 async function integrityCheck(): Promise<void> {
   await runService("integrity-check", async () => {
     const ctx    = await getBrowserContext();
@@ -135,6 +165,8 @@ const actions: Record<string, () => Promise<void>> = {
   "refresh-prescriptions": refreshPrescriptions,
   "full-refresh":          fullRefresh,
   "integrity-check":       integrityCheck,
+  "crawl-medicines":       crawlMedicines,
+  "migrate-medicines":     migrateAllMedicineDetails,
 };
 
 // ── CLI entry (only when executed directly) ───────────────────────────────────
