@@ -16,7 +16,7 @@ import { logger }                 from "../../shared/logger";
 
 const SVC = "workflows:zalo-delivery";
 
-export type TemplateType = "prescription" | "reminder" | "postCheckup";
+export type TemplateType = "prescription_table" | "prescription_short" | "prescription_extra" | "reminder" | "postCheckup";
 
 export type ZaloSendFn = (
   zaloContactId:   string | null,

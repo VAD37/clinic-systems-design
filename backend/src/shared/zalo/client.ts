@@ -12,6 +12,8 @@
  * Never import from services/ — this is a shared library.
  */
 
+import { createHmac } from "node:crypto";
+
 import { config }                                          from "../config";
 import { getAccessToken, invalidateCache }                 from "./auth";
 import { ZaloApiError, isAuthErrorCode, type ZaloApi, type ZaloRawResponse } from "./errors";
@@ -43,10 +45,15 @@ async function doFetch(
     url = `${url}?${qs}`;
   }
 
+  const appsecretProof = createHmac("sha256", config.zalo.secretKey())
+    .update(token)
+    .digest("hex");
+
   const fetchInit: RequestInit = {
     method,
     headers: {
       "access_token": token,
+      "appsecret_proof": appsecretProof,
       ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
     },
     ...(method === "POST" && options.body !== undefined
@@ -101,13 +108,13 @@ async function callApi(
  *
  * @example
  *   // GET with query params
- *   const data = await callOaApi("/v3/oa/user/getlist", {
+ *   const data = await callOaApi("/v3.0/oa/user/getlist", {
  *     method: "GET",
  *     params: { data: JSON.stringify({ phone }) },
  *   });
  *
  *   // POST with JSON body
- *   const data = await callOaApi("/v3/oa/message/cs", {
+ *   const data = await callOaApi("/v3.0/oa/message/cs", {
  *     body: { recipient: { user_id }, message: { text } },
  *   });
  */
@@ -120,7 +127,7 @@ export async function callOaApi(path: string, options: ZaloRequestOptions = {}):
  * Handles GET and POST with built-in auth retry.
  *
  * @example
- *   const data = await callZbsApi("/message/template/sdt", {
+ *   const data = await callZbsApi("/message/template", {
  *     body: { phone, template_id, template_data, tracking_id },
  *   });
  */

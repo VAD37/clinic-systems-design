@@ -14,131 +14,98 @@
  *   --action=send   --phone=0900000000 --template=prescription   Test send
  */
 
-import { config } from "../shared/config";
-import { getAccessToken, readTemplates, writeTemplates } from "../shared/zalo/auth";
+import { readTemplates, writeTemplates } from "../shared/zalo/auth";
+import { callZbsApi } from "../shared/zalo/client";
 import { sendTemplate, normalizePhoneForZalo } from "../shared/zalo/send";
 import { getPool } from "../db/client";
+import type { ZaloRawResponse } from "../shared/zalo/errors";
 
 // ── Template definitions ────────────────────────────────────────────────────
 
+// ── Registered templates (match what's actually approved on Zalo) ───────────
+// These definitions mirror the live templates — used for test-send sample data.
+// Template IDs stored in .secrets/zalo-templates.json.
+
 const TEMPLATES = {
-  prescription: {
-    template_name: "Thông báo đơn thuốc",
+  // ── Prescription delivery (3 variants by medicine count) ──────────────
+
+  // prescription_table — 2-8 medicines, with table component
+  // Columns: STT | Tên thuốc | SL | Cách dùng
+  prescription_table: {
+    template_name: "Đơn thuốc sau khám (bảng)",
     template_type: 1,
     tag: "2",
-    layout: {
-      body: {
-        components: [
-          { TITLE: { value: "Đơn thuốc <prescription_code>" } },
-          { PARAGRAPH: { value: "Xin chào <patient_name>! Đây là danh sách thuốc theo đơn khám của bạn." } },
-          {
-            TABLE: {
-              rows: [
-                { title: "Đơn thuốc", value: "<prescription_code>" },
-                { title: "Ngày tái khám", value: "<next_exam_date>" },
-              ],
-            },
-          },
-          { PARAGRAPH: { value: "<medicine_list>" } },
-        ],
-      },
-      footer: {
-        components: [
-          { BUTTONS: { items: [{ type: 2, title: "Gọi phòng khám", content: "0968945045" }] } },
-        ],
-      },
-    },
     params: [
-      { name: "patient_name", type: 1, sample_value: "Nguyễn Văn A" },
-      { name: "prescription_code", type: 4, sample_value: "DT070426001" },
-      { name: "next_exam_date", type: 11, sample_value: "15/04/2026" },
-      { name: "medicine_list", type: 9, sample_value: "Paracetamol 500mg: 2 viên/ngày" },
+      { name: "customer_name", type: 1, sample_value: "Nguyễn Văn A" },
+      { name: "phone", type: 2, sample_value: "0900000000" },
+      { name: "date", type: 11, sample_value: "07/04/2026" },
+      // Table rows sent via template_data.table (2-8 items)
+      // Each row: { stt, medicine_name, quantity, usage }
     ],
   },
 
+  // prescription_short — 1 medicine only (below table minimum), paragraph format
+  prescription_short: {
+    template_name: "Đơn thuốc sau khám (đơn giản)",
+    template_type: 1,
+    tag: "2",
+    params: [
+      { name: "customer_name", type: 1, sample_value: "Nguyễn Văn A" },
+      { name: "phone", type: 2, sample_value: "0900000000" },
+      { name: "date", type: 11, sample_value: "07/04/2026" },
+      { name: "medicine_text", type: 9, sample_value: "Meloxicam 7.5mg — 20 viên — 2 viên/ngày, sau ăn" },
+    ],
+  },
+
+  // prescription_extra — overflow items 9+ when prescription has >8 medicines
+  // Sent as second message after prescription_table (first 8)
+  prescription_extra: {
+    template_name: "Đơn thuốc tiếp theo",
+    template_type: 1,
+    tag: "2",
+    params: [
+      { name: "customer_name", type: 1, sample_value: "Nguyễn Văn A" },
+      // Table rows for items 9+ (2-8 items)
+      // Each row: { stt, medicine_name, quantity, usage }
+    ],
+  },
+
+  // ── Appointment reminder ──────────────────────────────────────────────
+
+  // 550633 — Nhắc lịch khám trước 1 ngày v2 (ENABLE)
   reminder: {
-    template_name: "Nhắc nhở tái khám",
+    template_name: "Nhắc lịch khám trước 1 ngày v2",
     template_type: 1,
     tag: "2",
-    layout: {
-      body: {
-        components: [
-          { TITLE: { value: "Nhắc nhở tái khám" } },
-          {
-            PARAGRAPH: {
-              value: "Xin chào <patient_name>! Nhắc nhở: ngày mai (<exam_date>) là ngày tái khám của bạn. Phòng khám mở cửa từ 7:30 – 11:30 và 13:30 – 17:30.",
-            },
-          },
-        ],
-      },
-      footer: {
-        components: [
-          { BUTTONS: { items: [{ type: 2, title: "Gọi phòng khám", content: "0968945045" }] } },
-        ],
-      },
-    },
     params: [
-      { name: "patient_name", type: 1, sample_value: "Nguyễn Văn A" },
-      { name: "exam_date", type: 11, sample_value: "15/04/2026" },
+      { name: "customer_name", type: 1, sample_value: "Nguyễn Văn A" },
+      { name: "phone", type: 2, sample_value: "0900000000" },
+      { name: "booking_date", type: 11, sample_value: "08/04/2026" },
     ],
   },
 
+  // ── Post-checkup follow-up ────────────────────────────────────────────
+
+  // postCheckup — not yet registered (template/create API blocked by -1241)
   postCheckup: {
     template_name: "Theo dõi sau tái khám",
     template_type: 1,
     tag: "2",
-    layout: {
-      body: {
-        components: [
-          { TITLE: { value: "Theo dõi sau tái khám" } },
-          {
-            PARAGRAPH: {
-              value: "Xin chào <patient_name>! Sau lần tái khám vừa rồi, bạn có cảm thấy khỏe hơn không? Vui lòng cho chúng tôi biết tình trạng sức khỏe của bạn.",
-            },
-          },
-        ],
-      },
-      footer: {
-        components: [
-          { BUTTONS: { items: [{ type: 2, title: "Gọi phòng khám", content: "0968945045" }] } },
-        ],
-      },
-    },
     params: [
-      { name: "patient_name", type: 1, sample_value: "Nguyễn Văn A" },
+      { name: "customer_name", type: 1, sample_value: "Nguyễn Văn A" },
     ],
   },
 } as const;
 
 type TemplateName = keyof typeof TEMPLATES;
 
-// ── ZBS API helper ──────────────────────────────────────────────────────────
+// ── ZBS API helper (uses shared client with appsecret_proof) ────────────────
 
-interface ZbsResponse {
-  error:   number;
-  message: string;
-  data?:   Record<string, unknown>;
-}
-
-async function callZbs(method: string, path: string, body?: unknown): Promise<ZbsResponse> {
-  const token = await getAccessToken();
-  const url = `${config.zalo.zbsApiBase}${path}`;
-
-  const res = await fetch(url, {
-    method,
-    headers: {
-      "access_token": token,
-      "Content-Type": "application/json",
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
-
-  const text = await res.text();
-  try {
-    return JSON.parse(text) as ZbsResponse;
-  } catch {
-    throw new Error(`Non-JSON response from ${url}: ${text.slice(0, 200)}`);
+async function callZbs(method: "GET" | "POST", path: string, body?: unknown): Promise<ZaloRawResponse> {
+  if (method === "GET") {
+    return callZbsApi(path, { method: "GET" });
   }
+  return callZbsApi(path, { body });
 }
 
 // ── Actions ─────────────────────────────────────────────────────────────────
@@ -176,27 +143,33 @@ async function actionRegister(): Promise<void> {
 
 async function actionList(): Promise<void> {
   console.log("\n── Listing all ZBS templates...\n");
-  const res = await callZbs("GET", "/template/list");
+  const res = await callZbsApi("/template/all", {
+    method: "GET",
+    params: { offset: "0", limit: "100" },
+  });
 
   if (res.error !== 0) {
     console.error(`  ✗ Failed: ${res.message} (error ${res.error})`);
     return;
   }
 
-  const templates = (res.data?.templates ?? res.data?.data) as Array<Record<string, unknown>> | undefined;
+  const templates = res.data as unknown as Array<Record<string, unknown>> | undefined;
   if (!templates?.length) {
     console.log("  No templates found.");
     return;
   }
 
   for (const t of templates) {
-    console.log(`  ID: ${t.template_id}  Name: ${t.template_name}  Status: ${t.status}  Quality: ${t.quality ?? "N/A"}`);
+    console.log(`  ID: ${t.templateId}  Name: ${t.templateName}  Status: ${t.status}  Quality: ${t.templateQuality ?? "N/A"}`);
   }
 }
 
 async function actionStatus(templateId: string): Promise<void> {
   console.log(`\n── Template detail: ${templateId}\n`);
-  const res = await callZbs("GET", `/template/detail?template_id=${templateId}`);
+  const res = await callZbsApi("/template/info/v2", {
+    method: "GET",
+    params: { template_id: templateId },
+  });
 
   if (res.error !== 0) {
     console.error(`  ✗ Failed: ${res.message} (error ${res.error})`);
@@ -274,6 +247,51 @@ async function actionSend(phone: string, templateName: string): Promise<void> {
   }
 }
 
+// ── Send prescription_table with 8 items ──────────────────────────────────
+
+async function actionSendTable(phone: string): Promise<void> {
+  console.log(`\n── Test send: prescription_table (8 items) → ${phone}\n`);
+
+  const templates = await readTemplates();
+  const templateId = templates["prescription_table" as TemplateName];
+  if (!templateId) {
+    console.error(`  ✗ No template ID for "prescription_table" in .secrets/zalo-templates.json`);
+    console.error(`  Run --action=register first.`);
+    return;
+  }
+
+  // Sample 8-item prescription
+  const tableRows = [
+    { stt: "1", medicine_name: "Meloxicam 7.5mg",       quantity: "20 viên",  usage: "1 viên/ngày, sau ăn" },
+    { stt: "2", medicine_name: "Glucosamine 500mg",     quantity: "30 viên",  usage: "2 viên/ngày, sau ăn" },
+    { stt: "3", medicine_name: "Pantoprazole 40mg",     quantity: "14 viên",  usage: "1 viên/ngày, trước ăn" },
+    { stt: "4", medicine_name: "Calcium 500mg + D3",    quantity: "30 viên",  usage: "1 viên/ngày, sau ăn" },
+    { stt: "5", medicine_name: "Methylprednisolone 4mg", quantity: "10 viên", usage: "1 viên/ngày, sau ăn" },
+    { stt: "6", medicine_name: "Vitamin B1 B6 B12",     quantity: "20 viên",  usage: "1 viên/ngày, sau ăn" },
+    { stt: "7", medicine_name: "Diclofenac 50mg",       quantity: "10 viên",  usage: "1 viên/ngày, sau ăn" },
+    { stt: "8", medicine_name: "Colchicine 0.6mg",      quantity: "10 viên",  usage: "1 viên/ngày, sau ăn" },
+  ];
+
+  const templateData = {
+    params: {
+      customer_name: "Nguyễn Văn A",
+      phone:         normalizePhoneForZalo(phone),
+      date:          new Date().toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" }),
+    },
+    table: tableRows,
+  };
+
+  console.log(`  Template ID: ${templateId}`);
+  console.log(`  Payload:\n${JSON.stringify(templateData, null, 4)}`);
+
+  try {
+    const msgId = await sendTemplate(phone, templateId, templateData);
+    console.log(`  ✓ Sent! msg_id=${msgId}`);
+  } catch (err) {
+    console.error(`  ✗ Send failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 // ── CLI entry ───────────────────────────────────────────────────────────────
 
 function parseArg(args: string[], name: string): string | undefined {
@@ -287,12 +305,13 @@ async function run(): Promise<void> {
   const action = parseArg(args, "action");
 
   if (!action) {
-    console.log("Usage: --action=register|list|status|edit|send [options]");
-    console.log("  --action=register                            Register all templates");
-    console.log("  --action=list                                List all templates");
-    console.log("  --action=status --id=<template_id>           Template detail");
-    console.log("  --action=edit   --id=<template_id>           Edit rejected template");
+    console.log("Usage: --action=register|list|status|edit|send|send-table [options]");
+    console.log("  --action=register                                         Register all templates");
+    console.log("  --action=list                                             List all templates");
+    console.log("  --action=status --id=<template_id>                        Template detail");
+    console.log("  --action=edit   --id=<template_id>                        Edit rejected template");
     console.log("  --action=send   --phone=0900000000 --template=prescription  Test send");
+    console.log("  --action=send-table --phone=0900000000                    Test prescription_table with 8 items");
     process.exit(0);
   }
 
@@ -319,6 +338,11 @@ async function run(): Promise<void> {
       const phone = parseArg(args, "phone") ?? "0900000000";
       const template = parseArg(args, "template") ?? "prescription";
       await actionSend(phone, template);
+      break;
+    }
+    case "send-table": {
+      const phone = parseArg(args, "phone") ?? "0900000000";
+      await actionSendTable(phone);
       break;
     }
     default:

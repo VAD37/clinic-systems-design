@@ -94,7 +94,7 @@ async function logMessage(
  * @returns           — Zalo message_id
  */
 export async function sendText(zaloUserId: string, text: string): Promise<string> {
-  const data = await callOaApi("/v3/oa/message/cs", { body: {
+  const data = await callOaApi("/v3.0/oa/message/cs", { body: {
     recipient: { user_id: zaloUserId },
     message:   { text },
   } });
@@ -118,14 +118,14 @@ export async function sendText(zaloUserId: string, text: string): Promise<string
 export async function sendTemplate(
   phone:      string,
   templateId: string,
-  params:     Record<string, string>,
+  params:     Record<string, unknown>,
 ): Promise<string> {
   const normalizedPhone = normalizePhoneForZalo(phone);
 
-  const data = await callZbsApi("/message/template/sdt", { body: {
+  const data = await callZbsApi("/message/template", { body: {
     phone:         normalizedPhone,
     template_id:   templateId,
-    template_data: { params },
+    template_data: params,
     tracking_id:   `clinic_${Date.now()}`,
   } });
 

@@ -34,7 +34,7 @@ export async function lookupByPhone(phone: string): Promise<string | null> {
   }
 
   // 2. Zalo OA API lookup
-  const data = await callOaApi("/v3/oa/user/getlist", {
+  const data = await callOaApi("/v3.0/oa/user/detail", {
     method: "GET",
     params: { data: JSON.stringify({ phone }) },
   });

@@ -89,7 +89,7 @@ export async function getAccessToken(): Promise<string> {
 
   cachedToken = {
     value: file.access_token,
-    expiresAt: file.expires_at ? new Date(file.expires_at) : new Date(Date.now() + 24 * 60 * 60 * 1000),
+    expiresAt: file.expires_at ? new Date(file.expires_at) : new Date(0),
   };
 
   // If loaded token is already near expiry, try refresh
@@ -185,9 +185,11 @@ export function invalidateCache(): void {
 // ── Template secrets helper ──────────────────────────────────────────────────
 
 interface TemplateFile {
-  prescription: string;
-  reminder:     string;
-  postCheckup:  string;
+  prescription_table: string;
+  prescription_short: string;
+  prescription_extra: string;
+  reminder:           string;
+  postCheckup:        string;
 }
 
 export async function readTemplates(): Promise<TemplateFile> {

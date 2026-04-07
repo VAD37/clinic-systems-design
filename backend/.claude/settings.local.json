@@ -2,7 +2,11 @@
   "permissions": {
     "allow": [
       "Bash(npx tsc:*)",
-      "Bash(npx vitest:*)"
+      "Bash(npx vitest:*)",
+      "Bash(npm run:*)",
+      "Bash(npx tsx:*)",
+      "Bash(node:*)",
+      "WebFetch(domain:developers.zalo.me)"
     ]
   },
   "spinnerTipsEnabled": true
