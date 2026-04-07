@@ -63,6 +63,10 @@ All Zalo credentials come from `shared/config.ts`:
 - `config.zalo.accessToken`
 - `config.zalo.zbsTemplateId`
 
+## Zalo API Reference
+
+For full Zalo ZBS (Zalo Business Solutions) API documentation — template types, components, parameter types, sending endpoints (SĐT vs UID), webhooks, and error codes — see [docs/research/zalo-zbs-api-reference.md](../research/zalo-zbs-api-reference.md).
+
 ---
 
 ## Rules

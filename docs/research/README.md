@@ -16,3 +16,11 @@ Exploratory research findings from clinic.vietmis.vn. These files are the refere
 
 These files are historical snapshots. The site may have changed since capture.
 If a scraper change breaks an expected value, check these files for context before updating the scraper.
+
+## Zalo ZBS API Reference
+
+| File | Purpose |
+|---|---|
+| [zalo-zbs-api-reference.md](zalo-zbs-api-reference.md) | Complete Zalo Business Solutions (ZBS) Template Message API reference — template types, components, parameters, sending APIs (SĐT & UID), webhooks, and clinic-specific notes |
+
+Source: Official Zalo Developer docs (`developers.zalo.me`), captured 2026-04-07.
