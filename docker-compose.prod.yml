@@ -348,6 +348,7 @@ services:
   # ── Backend: Zalo webhook server ──────────────────────────────────────────────
   # Receives inbound events from Zalo OA. No scheduler — no Playwright.
   # Public via pk.z7r.DOMAIN — no auth middleware (Zalo server POSTs here).
+  # ── Backend: Zalo webhook server (disabled — not yet in use) ──────────────────
   backend-zalo:
     container_name: clinic_backend_zalo
     build:
@@ -355,6 +356,7 @@ services:
       dockerfile: Dockerfile
       target: production-zalo
     restart: unless-stopped
+    profiles: [disabled]
     env_file: .env.production
     depends_on:
       db:
@@ -365,6 +367,7 @@ services:
       DB_HOST: db
     volumes:
       - cache_data:/data/cache
+      - ./secrets:/data/secrets:ro
     networks:
       - prodnet
     labels:
@@ -445,8 +448,10 @@ services:
       PORT: ${PORT_SCHEDULER:-3001}
       DB_HOST: db
       MINIO_ENDPOINT: http://minio:9000
+      ZALO_SECRETS_DIR: /data/secrets
     volumes:
       - cache_data:/data/cache
+      - ./secrets:/data/secrets:rw
     networks:
       - prodnet
     # Not exposed via Traefik — internal only

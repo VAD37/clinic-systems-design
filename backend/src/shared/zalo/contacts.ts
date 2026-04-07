@@ -8,9 +8,10 @@
  * Never import from services/ — this is a shared library.
  */
 
-import { config } from "../config";
-import { query }  from "../../db/client";
-import { logger } from "../logger";
+import { query }   from "../../db/client";
+import { logger }  from "../logger";
+import { callOaApi } from "./client";
+import { assertZaloSuccess } from "./errors";
 
 const SVC = "zalo:contacts";
 
@@ -33,46 +34,37 @@ export async function lookupByPhone(phone: string): Promise<string | null> {
   }
 
   // 2. Zalo OA API lookup
-  try {
-    const res = await fetch(
-      `${config.zalo.apiBase}/v3/oa/user/getlist?data=${encodeURIComponent(JSON.stringify({ phone }))}`,
-      {
-        headers: { "access_token": config.zalo.accessToken() },
-      },
-    );
-    const data = await res.json() as {
-      error:   number;
-      message: string;
-      data?:   { users?: { user_id?: string; display_name?: string; avatar?: string }[] };
-    };
+  const data = await callOaApi("/v3/oa/user/getlist", {
+    method: "GET",
+    params: { data: JSON.stringify({ phone }) },
+  });
 
-    if (data.error !== 0 || !data.data?.users?.length) {
-      logger.info(SVC, `Phone ${phone} not found in Zalo OA: ${data.message}`);
-      return null;
-    }
+  assertZaloSuccess(data, `lookupByPhone(${phone})`, "oa");
 
-    const user = data.data.users[0];
-    if (!user.user_id) return null;
-
-    // Upsert into zalo_contacts cache
-    await query(
-      `INSERT INTO zalo_contacts (zalo_id, phone, display_name, avatar_url, raw_data, synced_at)
-       VALUES ($1, $2, $3, $4, $5, NOW())
-       ON CONFLICT (zalo_id) DO UPDATE SET
-         phone        = EXCLUDED.phone,
-         display_name = EXCLUDED.display_name,
-         avatar_url   = EXCLUDED.avatar_url,
-         raw_data     = EXCLUDED.raw_data,
-         synced_at    = NOW()`,
-      [user.user_id, phone, user.display_name ?? null, user.avatar ?? null, JSON.stringify(data.data)],
-    );
-
-    logger.info(SVC, `API lookup: ${phone} → ${user.user_id}`);
-    return user.user_id;
-  } catch (err) {
-    logger.warn(SVC, `Zalo lookup failed for ${phone}: ${err instanceof Error ? err.message : String(err)}`);
+  const users = data.data?.["users"] as { user_id?: string; display_name?: string; avatar?: string }[] | undefined;
+  if (!users?.length) {
+    logger.info(SVC, `Phone ${phone} not found in Zalo OA: ${data.message}`);
     return null;
   }
+
+  const user = users[0];
+  if (!user.user_id) return null;
+
+  // Upsert into zalo_contacts cache
+  await query(
+    `INSERT INTO zalo_contacts (zalo_id, phone, display_name, avatar_url, raw_data, synced_at)
+     VALUES ($1, $2, $3, $4, $5, NOW())
+     ON CONFLICT (zalo_id) DO UPDATE SET
+       phone        = EXCLUDED.phone,
+       display_name = EXCLUDED.display_name,
+       avatar_url   = EXCLUDED.avatar_url,
+       raw_data     = EXCLUDED.raw_data,
+       synced_at    = NOW()`,
+    [user.user_id, phone, user.display_name ?? null, user.avatar ?? null, JSON.stringify(data.data)],
+  );
+
+  logger.info(SVC, `API lookup: ${phone} → ${user.user_id}`);
+  return user.user_id;
 }
 
 /**

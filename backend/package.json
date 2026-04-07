@@ -27,11 +27,15 @@
     "explore:fields": "tsx src/scripts/explore-fields.ts",
     "explore:pagination": "tsx src/scripts/explore-pagination.ts",
     "explore:sort": "tsx src/scripts/explore-sort.ts",
+    "zalo:auth": "tsx src/scripts/zalo-auth.ts",
+    "zalo:lookup": "tsx src/scripts/zalo-lookup.ts",
+    "zbs:template": "tsx src/scripts/zalo-zbs-template.ts",
     "test": "vitest run --project=unit",
     "test:integration": "vitest run --project=integration",
     "test:workflows": "vitest run --project=workflows",
     "test:crawler": "vitest run --project=crawler",
-    "test:all": "vitest run",
+    "test:zalo": "vitest run --project=zalo",
+    "test:all": "vitest run --project=unit --project=integration --project=workflows --project=crawler",
     "test:watch": "vitest --project=unit"
   },
   "dependencies": {

@@ -16,7 +16,8 @@ Any service that needs to send a Zalo message or look up a contact imports from 
 
 | File | Purpose |
 |---|---|
-| `send.ts` | Send text messages and ZBS template messages via Zalo OA API |
+| `auth.ts` | OA access token management — cached reads, file-based storage, auto-refresh |
+| `send.ts` | Send text messages (OA API) and ZBS template messages (ZBS API) |
 | `contacts.ts` | Look up a Zalo user ID by phone number; link contact to client |
 | `__tests__/run-zalo-send-test.ts` | Unit tests for send.ts (mocked HTTP) |
 | `__tests__/run-zalo-contacts-test.ts` | Integration tests for contacts.ts (clinic_test DB) |
@@ -25,14 +26,37 @@ Any service that needs to send a Zalo message or look up a contact imports from 
 
 ## API
 
+### `auth.ts`
+
+```typescript
+getAccessToken(): Promise<string>
+// → returns valid OA access token from in-memory cache or .secrets/zalo-tokens.json
+// → auto-refreshes if <1h from expiry
+
+refreshTokens(): Promise<void>
+// → exchanges refresh_token for new pair via Zalo OAuth API
+// → writes new tokens to .secrets/zalo-tokens.json + updates cache
+
+invalidateCache(): void
+// → clears in-memory token cache (call on -201 auth error)
+
+readTemplates(): Promise<{ prescription, reminder, postCheckup }>
+// → reads ZBS template IDs from .secrets/zalo-templates.json
+```
+
 ### `send.ts`
 
 ```typescript
 sendText(zaloUserId: string, text: string): Promise<string>
+// → OA API (openapi.zalo.me) — free, requires 48h CS window
 // → returns zalo message_id; logs to zalo_messages (direction='out')
 
 sendTemplate(phone: string, templateId: string, params: Record<string, string>): Promise<string>
-// → ZBS fallback for users without OA connection
+// → ZBS API (business.openapi.zalo.me) — paid per message
+// → phone auto-normalized to "84XXXXXXXXX" format
+
+normalizePhoneForZalo(phone: string): string
+// → "0900000000" → "84900000000", "+84..." → "84...", etc.
 ```
 
 ### `contacts.ts`
@@ -58,10 +82,43 @@ class ZaloDeliveryError extends Error {}    // message rejected (invalid user, O
 
 ## Config
 
-All Zalo credentials come from `shared/config.ts`:
-- `config.zalo.oaId`
-- `config.zalo.accessToken`
-- `config.zalo.zbsTemplateId`
+Static credentials from `shared/config.ts`:
+- `config.zalo.appId` — Zalo App ID
+- `config.zalo.secretKey` — Zalo app secret key
+- `config.zalo.oaId` — Official Account ID
+- `config.zalo.apiBase` — OA API base (`openapi.zalo.me`)
+- `config.zalo.zbsApiBase` — ZBS API base (`business.openapi.zalo.me`)
+- `config.zalo.secretsDir` — path to secrets directory
+
+Dynamic tokens from `.secrets/zalo-tokens.json` (managed by `auth.ts`):
+- Access token (25h validity, auto-refreshed)
+- Refresh token (3 months, single-use, rotates on each refresh)
+
+Template IDs from `.secrets/zalo-templates.json` (managed by `zalo-zbs-template.ts` script).
+
+---
+
+## Authentication & token lifecycle
+
+Tokens stored in `.secrets/zalo-tokens.json` (file-based, not DB). `backend-scheduler` is the sole writer:
+- **Startup:** `refreshTokens()` runs before cron jobs start
+- **Cron:** `cron-zalo-token-refresh` every 20h (safety net)
+
+Other services cache the token in memory. On auth failure (-201), they call `invalidateCache()` and retry, which re-reads the JSON file.
+
+Initial tokens obtained manually from Zalo API Explorer, validated via `npm run zalo:auth`.
+
+---
+
+## Cost and delivery preference
+
+| Mode | Function | API base | Cost | Requirement |
+|---|---|---|---|---|
+| Direct OA text | `sendText()` | `openapi.zalo.me` | Free | Patient followed OA + interacted within 48h |
+| ZBS template via UID | OA template API | `openapi.zalo.me` | Lower (`price_uid`) | Patient followed OA |
+| ZBS template via SĐT | `sendTemplate()` | `business.openapi.zalo.me` | Higher (`price_sdt`) | Phone number only |
+
+**Strategy:** Always attempt UUID lookup first (`lookupByPhone`). Only fall back to ZBS template when the patient hasn't followed the OA. Encourage patients to follow the OA during clinic visits to convert them to free messaging.
 
 ## Zalo API Reference
 

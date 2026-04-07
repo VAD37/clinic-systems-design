@@ -64,11 +64,15 @@ Source of truth is always `patient_workflows` — tags are a fast-scan cache onl
 | `post_checkup` | `awaiting_response: boolean`, `admin_note?: string` |
 | any | `error?: string`, `retry_count?: number`, `zalo_msg_id?: string` |
 
-### Zalo delivery modes
+### Zalo delivery modes (cheapest first)
 
-1. **Zalo text** — patient has a linked `zalo_contact_id` (preferred)
-2. **ZBS template** — patient has a phone but no OA connection (fallback)
+1. **Zalo text** — patient has a linked `zalo_contact_id` → **free** (requires 48h CS window)
+2. **ZBS template via SĐT** — patient has a phone but no OA connection → **paid per message**
 3. **Skip + log** — no phone number (log warning, don't fail the workflow)
+
+**Cost rationale:** Direct OA text messaging (`sendText`) is free under Zalo's standard OA tier, while ZBS template messages (`sendTemplate`) incur a per-message charge. The `defaultZaloSend()` function in `zalo-delivery.ts` implements this preference: it tries `sendText` first when a `zaloContactId` is available, then falls back to `sendTemplate` with the appropriate template type.
+
+To convert a ZBS-only patient to free messaging, the patient must follow the clinic's Official Account. Once they do, `lookupByPhone()` finds their UUID and `linkToClient()` associates it with their record.
 
 ---
 

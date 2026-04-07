@@ -64,7 +64,6 @@ All handlers wrapped in `shared/runner.ts` `runService()`.
 | `crawlerExportPatients` not exported | `vietmis-crawler/index.ts` |
 | `crawlerSearch` not exported | `vietmis-crawler/index.ts` |
 | No other event types handled (`follow`, `unfollow`, `payment`) | `webhook.ts` |
-| No outbound Zalo API client (cannot send reply messages) | needs new file |
 
 ---
 

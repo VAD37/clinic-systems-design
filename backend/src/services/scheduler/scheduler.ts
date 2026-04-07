@@ -30,6 +30,7 @@ import {
   runPendingAppointmentReminders,
   runPendingPostCheckups,
 }                                        from "../workflows/run-workflow";
+import { refreshTokens }                 from "../../shared/zalo/auth";
 import {
   createSchedulerLockState,
   releaseJob as releaseScheduledJob,
@@ -388,11 +389,35 @@ export async function startCronScheduler(): Promise<void> {
     });
   });
 
+  // ── 6. zalo-token-refresh: proactive token rotation (every 20h) ─────────────
+  cron.schedule("0 */20 * * *", () => {
+    const job: JobName = "cron-zalo-token-refresh";
+    tryAcquire(job, "cron_zalo_token_refresh").then((ok) => {
+      if (!ok) return;
+      const startedAt = new Date();
+      runService("cron:zalo-token-refresh", async () => {
+        await refreshTokens();
+        logger.info(SVC, "zalo-token-refresh complete");
+      }).then((result) => {
+        void insertSchedulerRun({
+          job_name:    job,
+          started_at:  startedAt,
+          finished_at: new Date(),
+          ok:          result.ok,
+          duration_ms: result.durationMs,
+          summary:     null,
+          error_msg:   result.error ?? null,
+        });
+      }).finally(() => releaseJob(job));
+    });
+  });
+
   logger.info(SVC, "scheduler started", {
     dailyMaintenanceSchedule: "0 19 * * * (02:00 VN) — patient sweep + DB repair",
     reminderCheckSchedule: cronConfig.reminderCheckSchedule,
     postExamCheckSchedule: cronConfig.postExamCheckSchedule,
     adminDigestSchedule:   cronConfig.adminDigestSchedule,
+    zaloTokenRefresh:      "0 */20 * * * — proactive token rotation",
   });
 
   // ── Startup recovery: re-run stale jobs immediately if server was down ─────

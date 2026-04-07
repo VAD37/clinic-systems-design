@@ -173,9 +173,8 @@ export type ClinicConfigKey =
   | "cron_last_seen_activity_code"          // { code: string | null }
   | "cron_daily_maintenance_config"        // { enabled, cron, note }
   | "cron_medicines_sync"                  // { enabled, cron, note }
-  // ── Zalo access token rotation ───────────────────────────────────────────────
-  | "zalo_access_token"                 // overrides ZALO_ACCESS_TOKEN env var (rotated at runtime)
-  | "zalo_access_token_expires_at";     // unix timestamp (seconds) when the token expires
+  // ── Zalo token refresh cron ────────────────────────────────────────────────
+  | "cron_zalo_token_refresh";          // { enabled, note } — proactive token refresh every 20h
 
 export type DayHours = { open: string; close: string } | null;  // null = closed that day
 
@@ -485,7 +484,8 @@ export type JobName =
   | "cron-medicines-sync"
   | "cron-reminder-check"
   | "cron-post-exam-check"
-  | "cron-admin-digest";
+  | "cron-admin-digest"
+  | "cron-zalo-token-refresh";
 
 // ── Log types (used by shared/logger.ts) ──────────────────────────────────────
 

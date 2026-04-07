@@ -82,10 +82,11 @@ export const config = {
   },
 
   zalo: {
-    oaId:          () => required("ZALO_OA_ID"),
-    accessToken:   () => required("ZALO_ACCESS_TOKEN"),
-    secretKey:     () => required("ZALO_SECRET_KEY"),
-    apiBase:       optional("ZALO_API_BASE", "https://openapi.zalo.me"),
-    zbsTemplateId: () => required("ZALO_ZBS_TEMPLATE_ID"),
+    appId:       () => required("ZALO_APP_ID"),
+    secretKey:   () => required("ZALO_SECRET_KEY"),
+    oaId:        () => required("ZALO_OA_ID"),
+    apiBase:     optional("ZALO_API_BASE", "https://openapi.zalo.me"),
+    zbsApiBase:  optional("ZALO_ZBS_API_BASE", "https://business.openapi.zalo.me"),
+    secretsDir:  optional("ZALO_SECRETS_DIR", resolve(__dirname, "../../../.secrets")),
   },
 } as const;

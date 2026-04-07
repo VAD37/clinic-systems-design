@@ -5,7 +5,7 @@
 
 export interface MedicineRow {
   name:     string;
-  quantity: number | null;
+  quantity: string | number | null;
   unit:     string | null;
   usage:    string | null;
 }

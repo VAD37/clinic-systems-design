@@ -43,7 +43,16 @@ export default defineConfig({
           pool: "forks",
           poolOptions: { forks: { singleFork: true } }, // single fork = sequential files (shared DB)
         },
-      }
+      },
+      {
+        test: {
+          name: "zalo",
+          include: ["tests/zalo/**/*.test.ts"],
+          testTimeout: 30_000,
+          sequence: { concurrent: false },
+          fileParallelism: false,
+        },
+      },
     ],
   },
 });

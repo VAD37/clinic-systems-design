@@ -4,34 +4,49 @@
  * In production: use defaultZaloSend (real Zalo API).
  * In tests:      inject a mock created with createMockZaloSend().
  *
- * TODO: replace defaultZaloSend with actual Zalo integration once OA number is confirmed.
+ * Delivery priority (cheapest first):
+ *   1. Direct OA text — free (requires OA follow + 48h CS window)
+ *   2. ZBS template via phone — paid per message (fallback)
+ *   3. Skip + log — no contact info
  */
 
 import { sendText, sendTemplate } from "../../shared/zalo/send";
-import { config }                 from "../../shared/config";
+import { readTemplates }          from "../../shared/zalo/auth";
 import { logger }                 from "../../shared/logger";
 
 const SVC = "workflows:zalo-delivery";
+
+export type TemplateType = "prescription" | "reminder" | "postCheckup";
 
 export type ZaloSendFn = (
   zaloContactId:   string | null,
   phoneNormalized: string | null,
   text:            string,
+  templateType?:   TemplateType,
 ) => Promise<string | null>;
 
 /**
  * Default production sender.
- * 1. Direct OA text if patient has a linked zalo_contact_id.
- * 2. ZBS template fallback if phone only.
+ * 1. Direct OA text if patient has a linked zalo_contact_id (free).
+ * 2. ZBS template fallback if phone only (paid per message).
  * 3. Returns null if no contact info.
  */
-export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text) => {
+export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text, templateType) => {
   if (zaloContactId) {
     return sendText(zaloContactId, text);
   }
+  if (phone && templateType) {
+    const templates = await readTemplates();
+    const templateId = templates[templateType];
+    if (!templateId) {
+      logger.warn(SVC, `No ZBS template ID for "${templateType}" — cannot send via phone`);
+      return null;
+    }
+    return sendTemplate(phone, templateId, { message: text });
+  }
   if (phone) {
-    // TODO: confirm ZBS template ID supports a free-form "message" param
-    return sendTemplate(phone, config.zalo.zbsTemplateId(), { message: text });
+    logger.warn(SVC, "Phone available but no templateType specified — cannot send ZBS template");
+    return null;
   }
   return null;
 };
@@ -41,11 +56,11 @@ export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text) =>
  * Pass in a shared array — it will receive all sent messages for assertion.
  */
 export function createMockZaloSend(
-  sent: Array<{ to: string | null; text: string }>,
+  sent: Array<{ to: string | null; text: string; templateType?: TemplateType }>,
 ): ZaloSendFn {
-  return async (zaloContactId, phone, text) => {
+  return async (zaloContactId, phone, text, templateType) => {
     const to = zaloContactId ?? phone;
-    sent.push({ to, text });
+    sent.push({ to, text, templateType });
     logger.info(SVC, `[MOCK] would send to ${to ?? "NO_CONTACT"}: ${text.slice(0, 60)}...`);
     return `mock-msg-${Date.now()}`;
   };
