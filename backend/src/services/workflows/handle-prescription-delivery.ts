@@ -17,7 +17,8 @@ import {
 }                                         from "../../shared/db/workflows";
 import type { WorkflowEventWithPatient }  from "../../shared/db/workflows";
 import { parseEventPayload }              from "./event-schemas";
-import { formatMedicineList, type MedicineRow } from "./message-formatters";
+import { formatMedicineList }                         from "./message-formatters";
+import { resolveZaloMedicineRows, type RawPrescriptionMedicine } from "../../shared/db/prescription-medicine-formatter";
 import { defaultZaloSend, type ZaloSendFn } from "./zalo-delivery";
 import { refreshOnePrescriptionByCode }   from "../crawler/single";
 
@@ -78,8 +79,8 @@ export async function handlePrescriptionDelivery(
     }
 
     // Fetch medicines fresh from DB (may have just been updated by re-sync above)
-    const medsRes = await query<MedicineRow>(
-      `SELECT name, quantity, unit, usage
+    const medsRes = await query<RawPrescriptionMedicine>(
+      `SELECT medicine_id, name, quantity, unit, usage
          FROM vietmis_prescription_medicines
         WHERE prescription_code = $1
         ORDER BY sort_order`,
@@ -88,11 +89,13 @@ export async function handlePrescriptionDelivery(
 
     const nextExamDate = payload.next_exam_date_iso ? new Date(payload.next_exam_date_iso) : null;
 
+    const formattedMeds = await resolveZaloMedicineRows(medsRes.rows);
+
     const text = formatMedicineList(
       event.client_full_name,
       event.prescription_code,
       nextExamDate,
-      medsRes.rows,
+      formattedMeds,
     );
 
     const msgId = await zaloSend(
