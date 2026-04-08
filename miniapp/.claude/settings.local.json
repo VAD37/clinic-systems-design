@@ -1,7 +1,15 @@
 {
   "permissions": {
     "allow": [
-      "Bash(wc -l /d/personal/clinic-backend/miniapp/src/**/*.tsx /d/personal/clinic-backend/miniapp/src/**/*.ts)"
+      "Bash(wc -l /d/personal/clinic-backend/miniapp/src/**/*.tsx /d/personal/clinic-backend/miniapp/src/**/*.ts)",
+      "Bash(npm install:*)",
+      "Bash(rm -rf src/components/form src/components/items)",
+      "Bash(rm -f src/components/footer.tsx src/components/section.tsx src/components/marked-title-section.tsx src/components/tabs.tsx src/components/polarized-list.tsx src/components/dashed-divider.tsx src/components/horizontal-divider.tsx)",
+      "Bash(rm -f src/utils/mock.ts)",
+      "Bash(rm -f src/static/doctor-giam-can.png src/static/doctor-tri-nam.png src/static/doctor-xoa-can.png src/static/header-illus.svg src/static/history.svg src/static/news.png src/static/success-check.svg)",
+      "Bash(rm -rf figma_design/src/app/components/ui figma_design/src/app/components/figma figma_design/src/styles figma_design/node_modules)",
+      "Bash(rm -f figma_design/package.json figma_design/vite.config.ts figma_design/postcss.config.mjs figma_design/ATTRIBUTIONS.md)",
+      "Bash(rm -rf figma_design/guidelines)"
     ]
   }
 }

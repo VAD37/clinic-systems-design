@@ -1,29 +1,14 @@
-import { useAtomValue } from "jotai";
 import { To, useLocation, useNavigate } from "react-router-dom";
 import { useRouteHandle } from "@/hooks";
 import { BackIcon } from "./icons/back";
-import { customTitleState, userState } from "@/state";
 import { getConfig } from "@/utils/miscellaneous";
-import HeaderShieldIcon from "./icons/header-shield";
 
-function ProfileHeader() {
-  const { userInfo } = useAtomValue(userState);
-
-  return (
-    <div className="flex items-center justify-center space-x-3">
-      <img
-        src={userInfo.avatar}
-        className="rounded-full h-10 w-10 object-cover border border-white"
-      />
-      <div className="w-40 font-medium">{userInfo.name}</div>
-    </div>
-  );
-}
-
-function CustomTitle() {
-  const title = useAtomValue(customTitleState);
-  return title;
-}
+// REMOVED: template header features
+// import { useAtomValue } from "jotai";
+// import { customTitleState, userState } from "@/state";
+// import HeaderShieldIcon from "./icons/header-shield";
+// function ProfileHeader() { ... } — profile page header with avatar
+// function CustomTitle() { ... } — dynamic title from atom
 
 export default function Header() {
   const navigate = useNavigate();
@@ -40,20 +25,15 @@ export default function Header() {
       <div className="flex items-center min-h-12">
         {showMainHeader ? (
           <>
-            <div className="fixed inset-0 h-[230px] z-0 bg-gradient-to-br from-highlight from-[1.36%] to-background to-[61.49%]" />
-            <HeaderShieldIcon className="fixed top-0 right-0" />
+            {/* Original: had gradient background div + HeaderShieldIcon + ProfileHeader */}
             <div className="relative z-10">
-              {handle.profile ? (
-                <ProfileHeader />
-              ) : (
-                <div className="flex items-center text-primary space-x-1.5">
-                  <h1 className="text-xl font-bold">
-                    {getConfig((c) => c.app.title)}
-                  </h1>
-                  <span>|</span>
-                  <span className="text-base">Chào bạn</span>
-                </div>
-              )}
+              <div className="flex items-center text-primary space-x-1.5">
+                <h1 className="text-xl font-bold">
+                  {getConfig((c) => c.app.title)}
+                </h1>
+                <span>|</span>
+                <span className="text-base">Chào bạn</span>
+              </div>
             </div>
           </>
         ) : (
@@ -71,7 +51,7 @@ export default function Header() {
               </div>
             )}
             <div className="text-xl font-medium truncate">
-              {handle.title === "custom" ? <CustomTitle /> : handle.title}
+              {handle.title}
             </div>
           </>
         )}

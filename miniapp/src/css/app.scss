@@ -1,9 +1,17 @@
 :root {
-  --primary: #00abbb;
-  --primary-gradient: #00bead;
-  --highlight: #01bdaf1a;
-  --background: #f2f9f9;
-  --disabled: #9a9a9a;
+  /* Old template theme:
+    --primary: #00abbb;
+    --primary-gradient: #00bead;
+    --highlight: #01bdaf1a;
+    --background: #f2f9f9;
+    --disabled: #9a9a9a;
+  */
+  --primary: #2563eb;           /* blue-600 — main brand, icons, buttons, selected states */
+  --primary-gradient: #1d4ed8;  /* blue-700 — gradient end, hover states */
+  --primary-focus: #3b82f6;     /* blue-500 — focus rings */
+  --highlight: #2563eb1a;       /* blue-600 at 10% opacity — subtle highlights */
+  --background: #f9fafb;        /* gray-50 — page background */
+  --disabled: #d1d5db;          /* gray-300 — disabled states */
 
   --zaui-light-body-background-color: var(--background);
   --zaui-light-input-border-color: rgba(0, 0, 0, 0.1);
@@ -51,4 +59,20 @@
 
 .zaui-sheet-content {
   max-height: calc(100vh - 200px);
+}
+
+/* react-day-picker overrides — tint with --primary */
+.rdp-day_selected,
+.rdp-day_selected:focus-visible,
+.rdp-day_selected:hover {
+  background-color: var(--primary);
+  color: white;
+}
+
+.rdp-button:hover:not([disabled]):not(.rdp-day_selected) {
+  background-color: var(--highlight);
+}
+
+.rdp-button:focus-visible {
+  outline-color: var(--primary-focus);
 }

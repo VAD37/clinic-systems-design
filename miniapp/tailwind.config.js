@@ -9,6 +9,7 @@ module.exports = {
       colors: {
         primary: "var(--primary)",
         "primary-gradient": "var(--primary-gradient)",
+        "primary-focus": "var(--primary-focus)",
         highlight: "var(--highlight)",
         background: "var(--background)",
         disabled: "var(--disabled)",
