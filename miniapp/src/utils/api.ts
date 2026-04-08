@@ -5,6 +5,7 @@
 //   VITE_BACKEND_URL       — Internal backend base URL
 // ============================================================================
 
+import { getAccessToken } from 'zmp-sdk';
 import type { ClinicConfig } from './schedule';
 import { DEFAULT_CLINIC_CONFIG } from './schedule';
 
@@ -16,6 +17,19 @@ const MIN_PENDING_MS = 2_500;
 
 /** Max ms to wait for both API calls before resolving anyway (optimistic UX). */
 const SUBMIT_TIMEOUT_MS = 10_000;
+
+/**
+ * Fetch the current user's Zalo access token from the SDK.
+ * The token is short-lived and should be fetched fresh on each submission.
+ */
+async function getZaloAccessToken(): Promise<string | null> {
+  try {
+    const token = await getAccessToken();
+    return token ?? null;
+  } catch {
+    return null;
+  }
+}
 
 export interface AppointmentPayload {
   name: string;
@@ -37,11 +51,15 @@ async function postToGoogleSheet(payload: AppointmentPayload): Promise<void> {
   if (!res.ok) throw new Error(`Google Sheet responded ${res.status}`);
 }
 
-/** POST appointment data to the internal backend. */
-async function postToBackend(payload: AppointmentPayload): Promise<void> {
-  const res = await fetch(`${BACKEND_URL}/appointments`, {
+/** POST appointment data to the internal backend with Zalo token auth. */
+async function postToBackend(payload: AppointmentPayload, accessToken: string | null): Promise<void> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (accessToken) {
+    headers['Authorization'] = `Bearer ${accessToken}`;
+  }
+  const res = await fetch(`${BACKEND_URL}/api/v1/appointments`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error(`Backend responded ${res.status}`);
@@ -56,6 +74,10 @@ async function postToBackend(payload: AppointmentPayload): Promise<void> {
  * Google Sheets is expected to always succeed and acts as the ground-truth log.
  */
 export async function submitAppointment(payload: AppointmentPayload): Promise<void> {
+  // Fetch the Zalo access token before starting timers so it doesn't eat into
+  // the minimum pending display time.
+  const accessToken = await getZaloAccessToken();
+
   const minDelay = new Promise<void>((resolve) =>
     setTimeout(resolve, MIN_PENDING_MS)
   );
@@ -68,7 +90,7 @@ export async function submitAppointment(payload: AppointmentPayload): Promise<vo
     await Promise.all([
       minDelay,
       Promise.race([
-        Promise.all([postToGoogleSheet(payload), postToBackend(payload)]),
+        Promise.all([postToGoogleSheet(payload), postToBackend(payload, accessToken)]),
         timeout,
       ]),
     ]);

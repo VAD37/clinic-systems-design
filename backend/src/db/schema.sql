@@ -339,3 +339,30 @@ CREATE TABLE IF NOT EXISTS vietmis_medicines (
 
 INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.13.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();
+
+-- ── 13. Mini App Appointments (v0.14.0) ──────────────────────────────────────
+-- Appointment requests submitted from the Zalo Mini App.
+-- zalo_user_id is verified server-side against Zalo Open API before insert.
+
+CREATE TABLE IF NOT EXISTS miniapp_appointments (
+  id               UUID         PRIMARY KEY,
+  zalo_user_id     TEXT         NOT NULL,
+  zalo_name        TEXT,
+  name             TEXT         NOT NULL,
+  phone            TEXT,
+  address          TEXT,
+  symptoms         TEXT         NOT NULL,
+  appointment_date DATE         NOT NULL,
+  appointment_time TEXT         NOT NULL,   -- "09:30"
+  additional_help  TEXT,
+  created_at       TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS miniapp_appt_user_idx
+  ON miniapp_appointments (zalo_user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS miniapp_appt_date_idx
+  ON miniapp_appointments (appointment_date);
+
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.14.0')
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

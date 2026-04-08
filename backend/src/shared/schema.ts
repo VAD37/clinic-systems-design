@@ -514,3 +514,36 @@ export type JobName =
 
 export type LogLevel  = "info" | "warn" | "error";
 export type LogSource = "crawler" | "zalo-webhook" | "cron" | "sync" | "api";
+
+// ════════════════════════════════════════════════════════════════════════════════
+// MINI APP TYPES — Zalo Mini App appointment submissions
+// ════════════════════════════════════════════════════════════════════════════════
+
+/** Response shape from GET https://graph.zalo.me/v2.0/me */
+export type ZaloGraphProfile = {
+  id:           string;   // unique user ID scoped to your Zalo App ID
+  name:         string;
+  error:        number;   // 0 = success
+  message:      string;
+  is_sensitive: boolean;
+  picture?: {
+    data: { url: string };
+  };
+};
+
+/** Row type for miniapp_appointments table */
+export type MiniAppAppointment = {
+  id:               string;       // UUIDv7
+  zalo_user_id:     string;
+  zalo_name:        string | null;
+  name:             string;
+  phone:            string | null;
+  address:          string | null;
+  symptoms:         string;
+  appointment_date: string;       // YYYY-MM-DD (DATE stored as string from pg)
+  appointment_time: string;       // HH:MM
+  additional_help:  string | null;
+  created_at:       Date;
+};
+
+export type MiniAppAppointmentInsert = Omit<MiniAppAppointment, "created_at">;
