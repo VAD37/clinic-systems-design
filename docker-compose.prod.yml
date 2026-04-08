@@ -9,6 +9,7 @@
 #
 # Public services (via Cloudflare Tunnel → Traefik):
 #   pkz7r.DOMAIN       — Zalo webhook   (public — Zalo OA server POSTs here)
+#   pkapi.DOMAIN       — Public API     (read-only clinic data for mini app)
 #   pk.DOMAIN          — NocoDB         (NocoDB login — ADMIN_USER/ADMIN_PASSWORD)
 #   pks3.DOMAIN        — MinIO S3 API   (S3 client endpoint)
 #   pkobj.DOMAIN       — MinIO console  (MinIO login — ADMIN_USER/ADMIN_PASSWORD)
@@ -52,13 +53,11 @@ services:
       retries: 5
       start_period: 20s
 
-  # ── Redis (required by Authentik — disabled with Authentik) ─────────────────
-  # To re-enable: remove `profiles` line and re-enable authentik-* services.
+  # ── Redis (used by backend-api for 5-min read cache) ───────────────────────
   redis:
     container_name: clinic_redis
     image: redis:7-alpine
     restart: unless-stopped
-    profiles: [disabled]
     networks:
       - prodnet
     healthcheck:
@@ -325,6 +324,7 @@ services:
   # All entries point to http://traefik:80 — Traefik routes by Host header.
   # Configure in CF Zero Trust → Networks → Tunnels → your tunnel → Public Hostnames:
   #   pkz7r.DOMAIN       → http://traefik:80   (Zalo webhook — public)
+  #   pkapi.DOMAIN       → http://traefik:80   (miniapp public API)
   #   pk.DOMAIN          → http://traefik:80   (NocoDB — own login)
   #   pks3.DOMAIN        → http://traefik:80   (MinIO S3 API)
   #   pkobj.DOMAIN       → http://traefik:80   (MinIO console — own login)
@@ -426,6 +426,38 @@ services:
       - "traefik.http.routers.kuma.rule=Host(`pkmon.${DOMAIN}`)"
       - "traefik.http.routers.kuma.entrypoints=web"
       - "traefik.http.services.kuma.loadbalancer.server.port=3001"
+
+  # ── Backend: Public read-only API (Zalo mini app) ───────────────────────────
+  # Serves clinic info + open hours. Read-only DB user (clinic_reader).
+  # Public via pkapi.DOMAIN (CF Tunnel → Traefik). Dedicated subdomain — no
+  # path-prefix middleware, no interference with NocoDB auth redirects.
+  backend-api:
+    container_name: clinic_backend_api
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production-api
+    restart: unless-stopped
+    env_file: .env.production
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: ${PORT_API:-3002}
+      DB_HOST: db
+      DB_USER: clinic_reader
+      DB_PASSWORD: ${DB_API_PASSWORD}
+      REDIS_URL: redis://redis:6379
+    networks:
+      - prodnet
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.clinic-api.rule=Host(`pkapi.${DOMAIN}`)"
+      - "traefik.http.routers.clinic-api.entrypoints=web"
+      - "traefik.http.services.clinic-api.loadbalancer.server.port=${PORT_API:-3002}"
 
   # ── Backend: Scheduler (cron jobs) ───────────────────────────────────────────
   # Runs all cron jobs + crawls. No public HTTP route.

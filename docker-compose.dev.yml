@@ -77,6 +77,50 @@ services:
       retries: 5
       start_period: 10s
 
+  # ── Redis (API read cache) ────────────────────────────────────────────────
+  redis:
+    container_name: clinic_redis_dev
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    networks:
+      - devnet
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Backend API (public read-only, miniapp data) ──────────────────────────
+  # Reachable at http://localhost:3002
+  # GET /health           → { ok: true, mode: "api" }
+  # GET /api/v1/clinic    → clinic config data
+  backend-api:
+    container_name: clinic_backend_api_dev
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: production-api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3002
+      DB_HOST: db
+      DB_NAME: ${DB_NAME}
+      DB_USER: clinic_reader
+      DB_PASSWORD: ${DB_API_PASSWORD:?DB_API_PASSWORD is required}
+      REDIS_URL: redis://redis:6379
+    ports:
+      - "3002:3002"
+    networks:
+      - devnet
+
 networks:
   devnet:
     driver: bridge

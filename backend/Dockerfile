@@ -45,6 +45,15 @@ COPY --from=builder /app/dist ./dist
 EXPOSE 3001
 CMD ["node", "dist/index-scheduler.js"]
 
+# ─── production-api (public read-only API for Zalo mini app) ─────────────────
+FROM node:22-alpine AS production-api
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --omit=dev
+COPY --from=builder /app/dist ./dist
+EXPOSE 3002
+CMD ["node", "dist/index-api.js"]
+
 # ─── production-zalo (webhook server only) ────────────────────────────────────
 FROM node:22-alpine AS production-zalo
 WORKDIR /app

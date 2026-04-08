@@ -47,6 +47,44 @@ async function ensureClinicDatabase(): Promise<void> {
 
 const SCHEMA_FILE = join(__dirname, "schema.sql");
 
+// ── ensureReaderUser ─────────────────────────────────────────────────────
+// Creates clinic_reader (SELECT-only) if it doesn't exist.
+// Requires DB_API_PASSWORD env var. Skips silently when not set (dev environments).
+// Safe: password comes from a trusted operator-controlled env var, not user input.
+async function ensureReaderUser(pool: import("pg").Pool): Promise<void> {
+  const dbName = config.db.name;
+  const password = config.db.apiPassword();
+
+  if (!password) {
+    console.log("[db:init] DB_API_PASSWORD not set — skipping clinic_reader setup");
+    return;
+  }
+
+  // Check existence before CREATE to stay idempotent without DDL errors
+  const exists = await pool.query<{ exists: boolean }>(
+    "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1",
+    ["clinic_reader"],
+  );
+
+  if ((exists.rowCount ?? 0) === 0) {
+    // Operator-supplied password — escape embedded single-quotes for SQL literal safety
+    const safePw = password.replace(/'/g, "''");
+    await pool.query(`CREATE USER clinic_reader WITH PASSWORD '${safePw}'`);
+    console.log("[db:init] clinic_reader user created ✓");
+  } else {
+    console.log("[db:init] clinic_reader user already exists ✓");
+  }
+
+  // Idempotent grants — safe to run on every db:init
+  await pool.query(`GRANT CONNECT ON DATABASE "${dbName}" TO clinic_reader`);
+  await pool.query(`GRANT USAGE ON SCHEMA public TO clinic_reader`);
+  await pool.query(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO clinic_reader`);
+  await pool.query(
+    `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO clinic_reader`,
+  );
+  console.log("[db:init] clinic_reader grants applied ✓");
+}
+
 async function main(): Promise<void> {
   await ensureClinicDatabase();
 
@@ -109,6 +147,13 @@ async function main(): Promise<void> {
   } catch (err: unknown) {
     // MinIO may not be running in all dev environments — warn but don't abort
     console.warn("[db:init] MinIO not reachable — skipping bucket init:", String(err));
+  }
+
+  // ── 5. Ensure clinic_reader read-only user ────────────────────────────────
+  try {
+    await ensureReaderUser(pool);
+  } catch (err: unknown) {
+    console.warn("[db:init] could not create clinic_reader user:", String(err));
   }
 
   console.log("\n[db:init] Done.");

@@ -49,6 +49,7 @@ export const config = {
     name:     optional("DB_NAME", "clinic"),
     user:     optional("DB_USER", "clinic_user"),
     password: () => required("DB_PASSWORD"),  // lazy — throws only when DB is used
+    apiPassword: () => optional("DB_API_PASSWORD", ""),  // reader user — empty = skip creation
   },
 
   nocodb: {

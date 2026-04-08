@@ -31,6 +31,19 @@ setup:
 	@echo "  MinIO    → http://localhost:9001"
 	@echo "  Postgres → localhost:5432"
 
+# Build and start the API container locally (uses production-api Dockerfile target)
+# Requires DB_API_PASSWORD in .env.dev (clinic_reader user must exist — run db:init first)
+dev-api:
+	$(COMPOSE) build backend-api
+	$(COMPOSE) up -d backend-api
+	@echo ""
+	@echo "API running at http://localhost:3002"
+	@echo "  GET http://localhost:3002/health"
+	@echo "  GET http://localhost:3002/api/v1/clinic"
+
+dev-api-logs:
+	$(COMPOSE) logs -f backend-api
+
 # ── Production (uses .env.production) ────────────────────────────────────────
 # Prerequisites on the RPI:
 #   1. cp .env.example.prod .env.production  and fill in all values
@@ -60,8 +73,17 @@ prod-setup:
 
 # Rebuild and restart backend containers (after git pull / code change)
 prod-deploy:
-	$(COMPOSE_PROD) build backend-zalo backend-scheduler
-	$(COMPOSE_PROD) up -d --no-deps backend-zalo backend-scheduler
+	$(COMPOSE_PROD) build backend-zalo backend-scheduler backend-api
+	$(COMPOSE_PROD) up -d --no-deps backend-zalo backend-scheduler backend-api
+
+# Deploy only the API container
+prod-deploy-api:
+	$(COMPOSE_PROD) build backend-api
+	$(COMPOSE_PROD) up -d --no-deps backend-api
+
+# Bust the Redis clinic config cache (forces next API request to re-read Postgres)
+prod-cache-bust:
+	docker exec clinic_redis redis-cli DEL clinic:config:v1
 
 # ── Cleanup ──────────────────────────────────────────────────────────────────
 
@@ -73,4 +95,4 @@ clean:
 prod-clean:
 	$(COMPOSE_PROD) down -v --remove-orphans
 
-.PHONY: setup prod-setup prod-deploy clean prod-clean
+.PHONY: setup dev-api dev-api-logs prod-setup prod-deploy prod-deploy-api prod-cache-bust clean prod-clean
