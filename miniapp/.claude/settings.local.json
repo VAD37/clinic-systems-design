@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(wc -l /d/personal/clinic-backend/miniapp/src/**/*.tsx /d/personal/clinic-backend/miniapp/src/**/*.ts)"
+    ]
+  }
+}

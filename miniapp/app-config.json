@@ -1,0 +1,17 @@
+{
+  "app": {
+    "title": "Miniapp",
+    "textColor": "black",
+    "statusBar": "transparent",
+    "actionBarHidden": true,
+    "hideIOSSafeAreaBottom": true,
+    "hideAndroidBottomNavigationBar": false
+  },
+  "listCSS": [],
+  "listSyncJS": [],
+  "listAsyncJS": [],
+  "template": {
+    "name": "zaui-doctor",
+    "oaID": "2914499508857460585"
+  }
+}
