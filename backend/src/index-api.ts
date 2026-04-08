@@ -9,6 +9,7 @@
  * Routes:
  *   GET  /health                  → { ok: true, mode: "api" }
  *   GET  /api/v1/clinic           → { ok: true, data: ClinicPublicData }
+ *   GET  /api/v1/clinic/hours     → { ok: true, data: { working_hours, clinic_hours_override } }
  *   POST /api/v1/appointments     → Zalo-verified appointment submission
  */
 
@@ -19,7 +20,7 @@ import { Pool } from "pg";
 import { v7 as uuidv7 } from "uuid";
 import { config } from "./shared/config";
 import { logger } from "./shared/logger";
-import type { MiniAppAppointmentInsert } from "./shared/schema";
+import type { MiniAppAppointmentInsert, WorkingHours, ClinicHoursOverride } from "./shared/schema";
 import { verifyZaloToken } from "./services/zalo/verify-token";
 
 // ── Postgres (read-only) ──────────────────────────────────────────────────────
@@ -200,6 +201,32 @@ async function requireZaloAuth(
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+
+function isDayHours(v: unknown): boolean {
+  if (v === null) return true;
+  if (typeof v !== "object" || v === undefined) return false;
+  const d = v as Record<string, unknown>;
+  return typeof d["open"] === "string" && TIME_RE.test(d["open"])
+      && typeof d["close"] === "string" && TIME_RE.test(d["close"]);
+}
+
+function isWorkingHours(v: unknown): v is WorkingHours {
+  if (typeof v !== "object" || v === null) return false;
+  const o = v as Record<string, unknown>;
+  return DAYS.every((d) => d in o && isDayHours(o[d]));
+}
+
+function isClinicHoursOverride(v: unknown): v is ClinicHoursOverride {
+  if (typeof v !== "object" || v === null) return false;
+  const o = v as Record<string, unknown>;
+  if (typeof o["from"] !== "string" || !DATE_RE.test(o["from"])) return false;
+  if (typeof o["to"] !== "string" || !DATE_RE.test(o["to"])) return false;
+  if (typeof o["reason"] !== "string") return false;
+  if (o["open"] !== undefined && o["open"] !== null && (typeof o["open"] !== "string" || !TIME_RE.test(o["open"]))) return false;
+  if (o["close"] !== undefined && o["close"] !== null && (typeof o["close"] !== "string" || !TIME_RE.test(o["close"]))) return false;
+  return true;
+}
 
 function validateAppointmentBody(body: unknown): string | null {
   if (!body || typeof body !== "object") return "Request body must be JSON";
@@ -226,6 +253,42 @@ app.get("/api/v1/clinic", async (_req: Request, res: Response) => {
     res.json({ ok: true, data });
   } catch (err) {
     logger.error("api", "Failed to fetch clinic data", { message: String(err) });
+    res.status(500).json({ ok: false, error: "Internal server error" });
+  }
+});
+
+app.get("/api/v1/clinic/hours", async (_req: Request, res: Response) => {
+  try {
+    const result = await db.query<{ key: string; value: string }>(
+      `SELECT key, value FROM clinic_config WHERE key IN ($1, $2)`,
+      ["working_hours", "clinic_hours_override"],
+    );
+
+    const row = (k: string) => result.rows.find((r) => r.key === k);
+
+    let working_hours: WorkingHours | null = null;
+    let overrides: ClinicHoursOverride[] = [];
+
+    const whRaw = row("working_hours");
+    if (whRaw) {
+      const parsed: unknown = JSON.parse(whRaw.value);
+      if (isWorkingHours(parsed)) working_hours = parsed;
+      else logger.warn("api", "working_hours failed validation — returning null");
+    }
+
+    const ovRaw = row("clinic_hours_override");
+    if (ovRaw) {
+      const parsed: unknown = JSON.parse(ovRaw.value);
+      if (Array.isArray(parsed) && parsed.every(isClinicHoursOverride)) {
+        overrides = parsed as ClinicHoursOverride[];
+      } else {
+        logger.warn("api", "clinic_hours_override failed validation — returning []");
+      }
+    }
+
+    res.json({ ok: true, data: { working_hours, clinic_hours_override: overrides } });
+  } catch (err) {
+    logger.error("api", "Failed to fetch clinic hours", { message: String(err) });
     res.status(500).json({ ok: false, error: "Internal server error" });
   }
 });

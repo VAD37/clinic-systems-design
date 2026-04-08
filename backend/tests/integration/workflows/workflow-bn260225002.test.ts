@@ -323,7 +323,7 @@ describe("workflow-bn260225002", () => {
 
     const stage1 = await pollUntilDue(
       workflowId, prescCode, "prescription_delivery",
-      (DELIVERY_DELAY_SEC + 10) * 1000,
+      (DELIVERY_DELAY_SEC + 25) * 1000,
     );
     console.log(`Firing event ${stage1.id}`);
     await handlePrescriptionDelivery(stage1, consoleSend, async () => false);

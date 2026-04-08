@@ -28,6 +28,7 @@ Serve clinic data and accept appointment submissions from the Zalo mini app. Thi
 |---|---|---|---|
 | `GET` | `/health` | None | `{ ok: true, mode: "api" }` |
 | `GET` | `/api/v1/clinic` | None | Public clinic config (name, address, phone, hours) |
+| `GET` | `/api/v1/clinic/hours` | None | Parsed weekly schedule + date-range overrides ([contract](#clinic-hours-contract)) |
 | `POST` | `/api/v1/appointments` | Zalo Bearer token | Submit appointment from mini app |
 
 ---
@@ -143,11 +144,84 @@ Read from `shared/config.ts` (standard DB + Redis vars). Key additions:
 
 ---
 
+## Clinic hours contract
+
+Shared between backend-api and Zalo mini app frontend. Backend types live in `backend/src/shared/schema.ts`. Frontend types live in `miniapp/src/utils/schedule.ts`. Both define identical `WorkingHours`, `DayHours`, and `ClinicHoursOverride` types — keep them in sync when changing the contract.
+
+Frontend validation lives in `miniapp/src/utils/api.ts` (`parseClinicHoursResponse`).
+
+### `GET /api/v1/clinic/hours` response
+
+```typescript
+// Response envelope
+type ClinicHoursResponse = {
+  ok: true;
+  data: {
+    working_hours: WorkingHours;              // null if DB data is missing or corrupted
+    clinic_hours_override: ClinicHoursOverride[];  // [] if missing or corrupted
+  };
+};
+
+// Regular weekly schedule — "HH:MM" 24-hour times
+type DayHours = { open: string; close: string } | null;  // null = closed
+
+type WorkingHours = {
+  mon: DayHours; tue: DayHours; wed: DayHours; thu: DayHours;
+  fri: DayHours; sat: DayHours; sun: DayHours;
+};
+
+// Date-range override — closures or modified hours
+type ClinicHoursOverride = {
+  from:    string;          // "YYYY-MM-DD"
+  to:      string;          // "YYYY-MM-DD"
+  reason:  string;          // shown to users
+  open?:   string | null;   // "HH:MM" — null/omitted = fully closed
+  close?:  string | null;   // "HH:MM" — null/omitted = fully closed
+};
+```
+
+### Validation
+
+Backend validates DB data before returning — corrupted values become `null` / `[]` with a server-side warning log. Frontend validates and normalizes the response in `toClinicConfigOrDefault()` before use — falls back to `DEFAULT_CLINIC_CONFIG` on any mismatch.
+
+### Example response
+
+```json
+{
+  "ok": true,
+  "data": {
+    "working_hours": {
+      "mon": { "open": "16:30", "close": "19:00" },
+      "tue": { "open": "16:30", "close": "19:00" },
+      "wed": { "open": "16:30", "close": "19:00" },
+      "thu": { "open": "16:30", "close": "19:00" },
+      "fri": { "open": "16:30", "close": "19:00" },
+      "sat": { "open": "09:00", "close": "12:00" },
+      "sun": null
+    },
+    "clinic_hours_override": [
+      {
+        "from": "2026-05-01",
+        "to": "2026-05-03",
+        "reason": "Nghỉ cuối tuần",
+        "open": null,
+        "close": null
+      }
+    ]
+  }
+}
+```
+
+---
+
 ## File map
 
 | File | Purpose |
 |---|---|
 | `backend/src/index-api.ts` | Express app, routes, middleware, DB/Redis setup |
 | `backend/src/services/zalo/verify-token.ts` | Zalo token → Graph API verification |
-| `backend/src/shared/schema.ts` | `MiniAppAppointment`, `MiniAppAppointmentInsert`, `ZaloGraphProfile` types |
+| `backend/src/shared/schema.ts` | `MiniAppAppointment`, `MiniAppAppointmentInsert`, `ClinicHoursResponse` types |
 | `backend/src/db/schema.sql` | `miniapp_appointments` table DDL |
+| `miniapp/src/utils/schedule.ts` | Frontend `WorkingHours`, `ClinicHoursOverride`, `ClinicConfig` types + slot generation |
+| `miniapp/src/utils/api.ts` | Frontend API calls (fetch + submit) |
+| `miniapp/src/utils/api-contract.ts` | Frontend endpoint constants, DTOs, and runtime response validation |

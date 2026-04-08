@@ -223,6 +223,18 @@ export type ClinicHoursOverride = {
   description?: string;   // agent/nurse-facing note — not shown to patients
 };
 
+// ── Public API response: GET /api/v1/clinic/hours ────────────────────────────
+// Shared contract between backend-api and Zalo mini app frontend.
+// Frontend should validate with isClinicHoursResponse() before using.
+// data shape matches miniapp ClinicConfig so the frontend can use it directly.
+export type ClinicHoursResponse = {
+  ok: true;
+  data: {
+    working_hours: WorkingHours;
+    clinic_hours_override: ClinicHoursOverride[];
+  };
+};
+
 // ── Vietmis Patients — vietmis_patients ───────────────────────────────────────
 
 export type VietmisPatient = {

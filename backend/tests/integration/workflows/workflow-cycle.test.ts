@@ -31,6 +31,7 @@ const TEST_PRESC_CODE2  = "DT990101002";
 const TEST_PHONE        = "+84900000000";
 
 const BASELINE_DATE  = new Date("2026-06-01T00:00:00Z");
+const OLD_SYNC_DATE  = new Date("2025-01-01T00:00:00Z");
 const NEXT_EXAM_DATE = new Date("2026-06-08T00:00:00Z"); // June 8
 const NEXT_EXAM_ISO  = NEXT_EXAM_DATE.toISOString();
 
@@ -51,17 +52,23 @@ async function seed(): Promise<void> {
   );
   await query(
     `INSERT INTO vietmis_prescriptions
-       (prescription_code, patient_code, next_exam_date_at, created_at)
-     VALUES ($1, $2, $3, $4)
+       (prescription_code, patient_code, next_exam_date_at, created_at, last_synced_at)
+     VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (prescription_code) DO NOTHING`,
-    [TEST_PRESC_CODE, TEST_PATIENT_CODE, NEXT_EXAM_DATE, BASELINE_DATE],
+    [TEST_PRESC_CODE, TEST_PATIENT_CODE, NEXT_EXAM_DATE, BASELINE_DATE, OLD_SYNC_DATE],
   );
   await query(
     `INSERT INTO vietmis_prescriptions
-       (prescription_code, patient_code, next_exam_date_at, created_at)
-     VALUES ($1, $2, $3, $4)
+       (prescription_code, patient_code, next_exam_date_at, created_at, last_synced_at)
+     VALUES ($1, $2, $3, $4, $5)
      ON CONFLICT (prescription_code) DO NOTHING`,
-    [TEST_PRESC_CODE2, TEST_PATIENT_CODE, new Date("2026-06-22T00:00:00Z"), new Date("2026-06-08T00:00:00Z")],
+    [
+      TEST_PRESC_CODE2,
+      TEST_PATIENT_CODE,
+      new Date("2026-06-22T00:00:00Z"),
+      new Date("2026-06-08T00:00:00Z"),
+      OLD_SYNC_DATE,
+    ],
   );
   await query(
     `INSERT INTO vietmis_prescription_medicines
