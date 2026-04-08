@@ -4,6 +4,7 @@ import { createBrowserRouter } from "react-router-dom";
 import NotFound from "./pages/404";
 import { ErrorBoundary } from "./components/error-boundary";
 import AppointmentPage from "./pages/appointment";
+import { APPOINTMENT_ROUTE_TITLE } from "@/text";
 
 // REMOVED: template page imports
 // import ServicesPage from "./pages/services";
@@ -36,7 +37,7 @@ const router = createBrowserRouter(
           element: <AppointmentPage />,
           handle: {
             back: true,
-            title: "Đặt Lịch Khám",
+            title: APPOINTMENT_ROUTE_TITLE,
           },
         },
         {

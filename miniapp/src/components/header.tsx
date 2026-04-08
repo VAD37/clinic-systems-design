@@ -2,6 +2,7 @@ import { To, useLocation, useNavigate } from "react-router-dom";
 import { useRouteHandle } from "@/hooks";
 import { BackIcon } from "./icons/back";
 import { getConfig } from "@/utils/miscellaneous";
+import { TEXT_HEADER_GREETING } from "@/text";
 
 // REMOVED: template header features
 // import { useAtomValue } from "jotai";
@@ -32,7 +33,7 @@ export default function Header() {
                   {getConfig((c) => c.app.title)}
                 </h1>
                 <span>|</span>
-                <span className="text-base">Chào bạn</span>
+                <span className="text-base">{TEXT_HEADER_GREETING}</span>
               </div>
             </div>
           </>

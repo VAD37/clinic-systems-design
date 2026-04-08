@@ -10,6 +10,7 @@ import { Button } from "@/components/button";
 import { useNavigate } from "react-router-dom";
 import { Calendar } from "lucide-react";
 import { getConfig } from "@/utils/miscellaneous";
+import { TEXT_HOME_SUBTITLE, TEXT_HOME_BOOK_BUTTON } from "@/text";
 
 function HomePage() {
   const navigate = useNavigate();
@@ -22,7 +23,7 @@ function HomePage() {
         <h1 className="text-xl font-bold text-primary">
           {getConfig((c) => c.app.title)}
         </h1>
-        <p className="text-sm text-gray-500">Phòng khám</p>
+        <p className="text-sm text-gray-500">{TEXT_HOME_SUBTITLE}</p>
       </div>
 
       {/* Main booking button */}
@@ -32,7 +33,7 @@ function HomePage() {
           navigate("/appointment", { viewTransition: true })
         }
       >
-        Đặt Lịch Khám
+        {TEXT_HOME_BOOK_BUTTON}
       </Button>
     </div>
   );
