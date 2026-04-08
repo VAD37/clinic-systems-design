@@ -1,5 +1,5 @@
 /**
- * sync-config.ts — Push local clinic-config.prod.json to the clinic_config DB table.
+ * sync-config.ts — Push clinic_config section of seed-data.json to the clinic_config DB table.
  *
  * Usage (from backend/):
  *   npm run db:sync-config             # upsert all keys
@@ -20,10 +20,10 @@ import { logger }      from "../shared/logger";
 import type { ClinicConfigKey } from "../shared/schema";
 
 const SVC         = "sync-config";
-const CONFIG_FILE = path.resolve(__dirname, "../../config/clinic-config.prod.json");
+const SEED_FILE   = path.resolve(__dirname, "../../config/seed-data.json");
 
 type ConfigFileEntry = string | number | boolean | null | Record<string, unknown>;
-type ConfigFile      = Record<string, ConfigFileEntry>;
+type SeedFile        = { clinic_config: Record<string, ConfigFileEntry>; settings: unknown[] };
 
 function serialize(value: ConfigFileEntry): string {
   if (typeof value === "string") return value;
@@ -31,17 +31,17 @@ function serialize(value: ConfigFileEntry): string {
 }
 
 async function syncConfig(dryRun: boolean): Promise<void> {
-  const raw     = await fs.readFile(CONFIG_FILE, "utf-8");
-  const entries = JSON.parse(raw) as ConfigFile;
+  const raw     = await fs.readFile(SEED_FILE, "utf-8");
+  const seed    = JSON.parse(raw) as SeedFile;
+  const entries = seed.clinic_config;
 
   const rows: Array<{ key: string; serialized: string }> = [];
 
   for (const [key, value] of Object.entries(entries)) {
-    if (key.startsWith("_")) continue;   // skip _comment and any other meta keys
     rows.push({ key, serialized: serialize(value) });
   }
 
-  logger.info(SVC, `${dryRun ? "[DRY RUN] " : ""}syncing ${rows.length} config keys`, { file: CONFIG_FILE });
+  logger.info(SVC, `${dryRun ? "[DRY RUN] " : ""}syncing ${rows.length} config keys`, { file: SEED_FILE });
 
   for (const { key, serialized } of rows) {
     if (dryRun) {

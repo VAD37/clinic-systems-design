@@ -41,32 +41,32 @@ import {
   insertSchedulerRun,
   getStaleJobs,
 }                                        from "../../shared/db/scheduler-log";
-import type { ClinicConfigKey, JobName } from "../../shared/schema";
+import type { ClinicSettingKey, JobName } from "../../shared/schema";
 
 const SVC = "cron";
 
 const lockState = createSchedulerLockState();
 
-const CONFIG_FILE = path.resolve(__dirname, "../../../../config/clinic-config.prod.json");
+const SEED_FILE = path.resolve(__dirname, "../../../../config/seed-data.json");
 
 /**
- * Seed any missing cron config keys from clinic-config.prod.json.
+ * Seed any missing cron config keys from seed-data.json (clinic_config section).
  * Uses ON CONFLICT DO NOTHING — existing DB values are never overwritten.
  * This ensures NocoDB always shows every key, ready to edit.
  */
 async function ensureConfigDefaults(): Promise<void> {
   let entries: Record<string, unknown>;
   try {
-    const raw = await fs.readFile(CONFIG_FILE, "utf-8");
-    entries = JSON.parse(raw) as Record<string, unknown>;
+    const raw  = await fs.readFile(SEED_FILE, "utf-8");
+    const seed = JSON.parse(raw) as { clinic_config: Record<string, unknown> };
+    entries = seed.clinic_config;
   } catch (err) {
-    logger.warn(SVC, "could not read clinic-config.prod.json — skipping config seed", { err: String(err) });
+    logger.warn(SVC, "could not read seed-data.json — skipping config seed", { err: String(err) });
     return;
   }
 
   try {
     for (const [key, value] of Object.entries(entries)) {
-      if (key.startsWith("_")) continue;
       const serialized = typeof value === "string" ? value : JSON.stringify(value);
       await query(
         `INSERT INTO clinic_config (key, value) VALUES ($1, $2)
@@ -74,36 +74,29 @@ async function ensureConfigDefaults(): Promise<void> {
         [key, serialized],
       );
     }
-    logger.info(SVC, "config defaults ensured", { file: CONFIG_FILE });
+    logger.info(SVC, "config defaults ensured", { file: SEED_FILE });
   } catch (err) {
     logger.warn(SVC, "could not seed config defaults — continuing with in-memory defaults", { err: String(err) });
   }
 }
 
-/** Read per-job enabled flag from clinic_config. Defaults to true if key is missing.
- *  Supports both JSON struct format {"enabled": bool} and legacy plain "true"/"false" strings. */
-async function isEnabled(key: ClinicConfigKey): Promise<boolean> {
+/** Read per-job enabled flag from settings table. Defaults to true if key is missing. */
+async function isEnabled(key: ClinicSettingKey): Promise<boolean> {
   try {
-    const res = await query<{ value: string }>(
-      "SELECT value FROM clinic_config WHERE key = $1",
+    const res = await query<{ enabled: boolean }>(
+      "SELECT enabled FROM settings WHERE key_name = $1",
       [key],
     );
-    const raw = res.rows[0]?.value;
-    if (!raw) return true;  // missing key → enabled
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (parsed !== null && typeof parsed === "object" && "enabled" in parsed) {
-        return (parsed as { enabled: boolean }).enabled !== false;
-      }
-    } catch { /* not JSON — fall through to legacy check */ }
-    return raw !== "false";  // legacy plain-string format
+    const row = res.rows[0];
+    if (!row) return true;  // missing key → enabled
+    return row.enabled !== false;
   } catch {
     return true;  // DB error → default enabled
   }
 }
 
 /** Guard: skip if job already running OR disabled in DB. Returns true if job should run. */
-async function tryAcquire(jobName: JobName, enabledKey: ClinicConfigKey): Promise<boolean> {
+async function tryAcquire(jobName: JobName, enabledKey: ClinicSettingKey): Promise<boolean> {
   if (!(await isEnabled(enabledKey))) {
     logger.info(SVC, `${jobName} is disabled — skipping`);
     return false;
@@ -111,7 +104,7 @@ async function tryAcquire(jobName: JobName, enabledKey: ClinicConfigKey): Promis
   return tryAcquireJob(lockState, jobName);
 }
 
-async function tryAcquireCrawler(jobName: JobName, enabledKey: ClinicConfigKey): Promise<boolean> {
+async function tryAcquireCrawler(jobName: JobName, enabledKey: ClinicSettingKey): Promise<boolean> {
   if (!(await isEnabled(enabledKey))) {
     logger.info(SVC, `${jobName} is disabled — skipping`);
     return false;
@@ -185,7 +178,7 @@ async function checkAndRecoverOnStartup(): Promise<void> {
       }
 
       case "cron-daily-maintenance": {
-        tryAcquireCrawler(job, "cron_daily_maintenance_config").then((ok) => {
+        tryAcquireCrawler(job, "cron_daily_maintenance").then((ok) => {
           if (!ok) return;
           const startedAt = new Date();
           let capturedSummary: Record<string, unknown> | undefined;
@@ -230,7 +223,7 @@ export async function startCronScheduler(): Promise<void> {
   // Phase 0: mismatch refresh + client sync; Phase 1–4: DB repair, resync, gap scan, orphan cleanup.
   cron.schedule("0 19 * * *", () => {
     const job: JobName = "cron-daily-maintenance";
-    tryAcquireCrawler(job, "cron_daily_maintenance_config").then((ok) => {
+    tryAcquireCrawler(job, "cron_daily_maintenance").then((ok) => {
       if (!ok) return;
       const startedAt = new Date();
       let capturedSummary: Record<string, unknown> | undefined;

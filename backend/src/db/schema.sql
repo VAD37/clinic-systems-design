@@ -1,9 +1,10 @@
 -- ============================================================
 -- Clinic Database Schema
--- Version: 0.9.2
+-- Version: 0.13.0
 --
 -- All statements use IF NOT EXISTS / ON CONFLICT — safe to run multiple times.
 -- Run via: npm run db:init (from backend/) or make db-init (from root)
+-- Default seed data lives in backend/src/db/seed.ts — not in this file.
 -- ============================================================
 
 -- ── 1. Clinic Config (key-value) ──────────────────────────────────────────────
@@ -14,12 +15,16 @@ CREATE TABLE IF NOT EXISTS clinic_config (
   updated_at TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
 
-INSERT INTO clinic_config (key, value) VALUES
-  ('clinic_name',    'Phòng Khám Cơ Xương Khớp'),
-  ('clinic_phone',   '0968945045'),
-  ('db_status',      'ok'),
-  ('schema_version', '0.9.2')
-ON CONFLICT (key) DO NOTHING;
+-- ── 1b. Settings (boolean feature toggles) ───────────────────────────────────
+-- Replaces the per-job `enabled` field that used to live inside clinic_config JSON objects.
+-- Agents and nurses toggle jobs here; scheduler reads enabled on every tick.
+
+CREATE TABLE IF NOT EXISTS settings (
+  key_name    TEXT         PRIMARY KEY,
+  enabled     BOOLEAN      NOT NULL DEFAULT true,
+  description TEXT,
+  updated_at  TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
 
 -- ── 2. Clients ────────────────────────────────────────────────────────────────
 -- PRIMARY patient record. Created first; vietmis_patients FKs back to this table.
@@ -261,19 +266,9 @@ CREATE INDEX IF NOT EXISTS pwe_status_sched_idx   ON patient_workflow_events (st
   WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS pwe_type_status_idx    ON patient_workflow_events (event_type, status);
 
--- ── 9. Cron toggle + activity cursor keys ─────────────────────────────────────
--- Per-job enabled flags (toggle without restart) + refresh cursor.
-
-INSERT INTO clinic_config (key, value) VALUES
-  ('cron_sync_patients',                    '{"enabled":true,"cron":"0 19 * * *","note":"02:00 VN (UTC+7)"}'),
-  ('cron_incremental_prescription_refresh', '{"enabled":true,"minutes":5}'),
-  ('cron_poll_new_patients',                '{"enabled":false,"note":"legacy alias — unused"}'),
-  ('cron_reminder_check',                   '{"enabled":false,"cron":"0 23 * * *","note":"06:00 VN (UTC+7) — appointment reminders, disabled until Zalo integration complete"}'),
-  ('cron_post_exam_check',                  '{"enabled":false,"cron":"0 12 * * *","note":"19:00 VN (UTC+7) — post-checkup messages, disabled until Zalo integration complete"}'),
-  ('workflow_post_exam_enabled',             '"true"'),
-  ('cron_admin_digest',                     '{"enabled":false,"cron":"0 7 * * *","note":"14:00 VN (UTC+7) — Zalo, disabled until integration complete"}'),
-  ('cron_last_seen_activity_code',          '{"code":null}')
-ON CONFLICT (key) DO NOTHING;
+-- ── 9. Activity cursor key ───────────────────────────────────────────────────
+-- Seed data (clinic_config defaults + settings toggles) lives in backend/src/db/seed.ts.
+-- Only the poll cursor is omitted from that file because its value changes at runtime.
 
 -- ── 10. v_clients_clinical — DEPRECATED, removed in v0.10.0 ─────────────────
 -- Dropped above in the migration guard (DROP VIEW IF EXISTS v_clients_clinical).
@@ -342,5 +337,5 @@ CREATE TABLE IF NOT EXISTS vietmis_medicines (
 
 -- ── Version bump \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.12.0')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.13.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

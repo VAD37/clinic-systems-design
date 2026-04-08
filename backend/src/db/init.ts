@@ -7,12 +7,13 @@
  */
 
 import { readFileSync } from "fs";
-import { join } from "path";
-import { Client } from "pg";
-import { config } from "../shared/config.js";
+import { join }        from "path";
+import { Client }      from "pg";
+import { config }      from "../shared/config.js";
 import { getPool, closePool } from "./client.js";
-import { nocoSync } from "./noco-sync.js";
-import { ensureBucket } from "../services/db-sync/minio.js";
+import { nocoSync }           from "./noco-sync.js";
+import { ensureBucket }       from "../services/db-sync/minio.js";
+import type { ClinicSettingKey } from "../shared/schema.js";
 
 // ── 0. Ensure the 'clinic' database exists ────────────────────────────────────
 // Connects to the Postgres default admin DB so we can CREATE DATABASE if needed.
@@ -108,6 +109,46 @@ async function main(): Promise<void> {
     process.exit(1);
   }
   console.log("[db:init] schema applied ✓");
+
+  // ── 1b. Seed clinic_config defaults from seed-data.json ──────────────────
+  // Same source of truth used by db:sync-config and scheduler ensureConfigDefaults.
+  // ON CONFLICT DO NOTHING — operator-edited values are never overwritten.
+  const SEED_FILE = join(__dirname, "../../../config/seed-data.json");
+  let seedData: { clinic_config: Record<string, unknown>; settings: Array<{ key_name: ClinicSettingKey; enabled: boolean; description: string }> };
+  try {
+    const raw = readFileSync(SEED_FILE, "utf-8");
+    seedData  = JSON.parse(raw) as typeof seedData;
+  } catch (err: unknown) {
+    console.error("[db:init] could not read seed-data.json:", String(err));
+    process.exit(1);
+  }
+
+  try {
+    for (const [key, value] of Object.entries(seedData.clinic_config)) {
+      const serialized = typeof value === "string" ? value : JSON.stringify(value);
+      await pool.query(
+        `INSERT INTO clinic_config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING`,
+        [key, serialized],
+      );
+    }
+    console.log("[db:init] clinic_config defaults seeded ✓");
+  } catch (err: unknown) {
+    console.warn("[db:init] could not seed clinic_config defaults:", String(err));
+  }
+
+  // ── 1c. Seed settings defaults (boolean feature toggles) ─────────────────
+  // ON CONFLICT DO NOTHING — nurse/agent-toggled values are never overwritten.
+  try {
+    for (const row of seedData.settings) {
+      await pool.query(
+        `INSERT INTO settings (key_name, enabled, description) VALUES ($1, $2, $3) ON CONFLICT (key_name) DO NOTHING`,
+        [row.key_name, row.enabled, row.description],
+      );
+    }
+    console.log("[db:init] settings defaults seeded ✓");
+  } catch (err: unknown) {
+    console.warn("[db:init] could not seed settings defaults:", String(err));
+  }
 
   // ── 2. Verify — list tables created in public schema ──────────────────────
   try {

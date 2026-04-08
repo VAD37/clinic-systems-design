@@ -61,10 +61,11 @@ const PUBLIC_CLINIC_KEYS = [
   "clinic_name",
   "clinic_address",
   "clinic_phone",
-  "clinic_hours",
+  "working_hours",
+  "clinic_hours_override",
 ] as const;
 
-const CACHE_KEY = "clinic:config:v1";
+const CACHE_KEY = "clinic:config:v2";
 const CACHE_TTL_S = 300; // 5 minutes
 
 type ClinicPublicData = Record<typeof PUBLIC_CLINIC_KEYS[number], string | undefined>;

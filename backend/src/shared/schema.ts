@@ -157,27 +157,49 @@ export type ClinicConfigKey =
   | "clinic_address"
   | "clinic_phone"
   | "clinic_admin"
-  | "working_hours"
-  | "override_closed"
-  | "clinic_holidays"
-  // ── Cron job configs — merged enabled+schedule per job ──────────────────────
-  // Each value is a JSON object: { enabled, cron?, minutes?, note? }
-  | "cron_sync_patients"                    // { enabled, cron, note }
-  | "cron_incremental_prescription_refresh" // { enabled, minutes }
-  | "cron_poll_new_patients"                // { enabled, note } — legacy alias, unused
-  | "cron_reminder_check"                   // { enabled, cron, note }
-  | "cron_post_exam_check"                  // { enabled, cron, note }
-  | "workflow_post_exam_enabled"            // "true" | "false" — skip post_checkup sends when false
-  | "cron_admin_digest"                     // { enabled, cron, note }
+  | "working_hours"          // WorkingHours JSON — regular weekly schedule
+  | "clinic_hours_override"  // ClinicHoursOverride[] JSON — date-range closures or modified hours
+  // ── Cron job schedule configs (enabled toggle is in the settings table, not here) ─────
+  // Each value is a JSON object: { cron?, minutes?, note? }
+  | "cron_sync_patients"                    // { cron, note }
+  | "cron_incremental_prescription_refresh" // { minutes }
+  | "cron_poll_new_patients"                // { note } — legacy alias, unused
+  | "cron_reminder_check"                   // { cron, note }
+  | "cron_post_exam_check"                  // { cron, note }
+  | "cron_admin_digest"                     // { cron, note }
+  | "cron_daily_maintenance_config"         // { cron, note }
+  | "cron_medicines_sync"                   // { cron, note }
+  | "cron_zalo_token_refresh"               // { note }
   // ── Poll cursor ─────────────────────────────────────────────────────────────
-  | "cron_last_seen_activity_code"          // { code: string | null }
-  | "cron_daily_maintenance_config"        // { enabled, cron, note }
-  | "cron_medicines_sync"                  // { enabled, cron, note }
-  // ── Zalo token refresh cron ────────────────────────────────────────────────
-  | "cron_zalo_token_refresh";          // { enabled, note } — proactive token refresh every 20h
+  | "cron_last_seen_activity_code";         // { code: string | null }
 
-export type DayHours = { open: string; close: string } | null;  // null = closed that day
+// ── Settings — boolean feature toggles (settings table) ──────────────────────
+// Enabled flags for cron jobs and workflow switches. Managed in NocoDB; read on each tick.
+// Scheduler defaults to true when a key is missing (safe fallback on fresh install).
 
+export type ClinicSettingKey =
+  | "cron_daily_maintenance"                  // Nightly patient sweep + DB repair
+  | "cron_incremental_prescription_refresh"   // Incremental Vietmis prescription refresh
+  | "cron_medicines_sync"                     // Full medicines catalog scrape
+  | "cron_reminder_check"                     // Zalo appointment reminder messages
+  | "cron_post_exam_check"                    // Post-examination follow-up messages
+  | "cron_admin_digest"                       // Daily admin summary Zalo message
+  | "cron_zalo_token_refresh"                 // Proactive Zalo token rotation
+  | "workflow_post_exam_enabled";             // Master switch for post-exam workflow sends
+
+export type ClinicSetting = {
+  key_name:    ClinicSettingKey;
+  enabled:     boolean;
+  description: string | null;
+};
+
+// ── Working hours types ───────────────────────────────────────────────────────
+
+// null = clinic is closed that day of week
+export type DayHours = { open: string; close: string } | null;
+
+// Regular weekly schedule — stored under `working_hours` key in clinic_config.
+// Times are "HH:MM" 24-hour. UI derives slot intervals, labels, and "open now" state.
 export type WorkingHours = {
   mon: DayHours;
   tue: DayHours;
@@ -188,16 +210,17 @@ export type WorkingHours = {
   sun: DayHours;
 };
 
-// ClinicHoliday supports date ranges so Tet (2+ weeks) is a single entry
-export type ClinicHoliday = {
-  start:  string;   // "YYYY-MM-DD" — first closed day
-  end:    string;   // "YYYY-MM-DD" — last closed day (same as start for single day)
-  reason: string;   // "Tết Nguyên Đán 2026"
-};
-
-export type OverrideClosedEntry = {
-  date:   string;  // "YYYY-MM-DD"
-  reason: string;
+// Date-range override — stored as ClinicHoursOverride[] under `clinic_hours_override`.
+// Covers both full closures (Tet, public holidays) and modified hours for a date range.
+//   no open/close  → clinic is fully closed for the entire range
+//   open + close   → modified hours replace the regular schedule for those dates
+export type ClinicHoursOverride = {
+  from:         string;   // "YYYY-MM-DD" — first affected date
+  to:           string;   // "YYYY-MM-DD" — last affected date (same as from for single day)
+  open?:        string;   // "HH:MM" — omit when fully closed
+  close?:       string;   // "HH:MM" — omit when fully closed
+  reason:       string;   // shown to users, e.g. "Nghỉ lễ 30/4 - 1/5"
+  description?: string;   // agent/nurse-facing note — not shown to patients
 };
 
 // ── Vietmis Patients — vietmis_patients ───────────────────────────────────────
