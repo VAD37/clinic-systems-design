@@ -3,8 +3,8 @@
  *
  * Three per-type runners (called by scheduler):
  *   runPendingPrescriptionDeliveries() — incremental-prescription-refresh fires due events
- *   runPendingAppointmentReminders()  — cron-reminder-check (daily 6AM VN)
- *   runPendingPostCheckups()          — cron-post-exam-check (daily 7PM VN)
+ *   runPendingAppointmentReminders()  — cron-reminder-check (default every 5 min)
+ *   runPendingPostCheckups()          — cron-post-exam-check (default every 5 min)
  *
  * Manual trigger (admin command + tests):
  *   runWorkflowForPrescription(prescriptionCode, opts) — fires all pending events immediately

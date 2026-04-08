@@ -23,6 +23,7 @@ export type ZaloSendFn = (
   phoneNormalized: string | null,
   text:            string,
   templateType?:   TemplateType,
+  templateParams?: Record<string, unknown>,
 ) => Promise<string | null>;
 
 /**
@@ -31,7 +32,7 @@ export type ZaloSendFn = (
  * 2. ZBS template fallback if phone only (paid per message).
  * 3. Returns null if no contact info.
  */
-export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text, templateType) => {
+export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text, templateType, templateParams) => {
   if (zaloContactId) {
     return sendText(zaloContactId, text);
   }
@@ -42,7 +43,7 @@ export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text, te
       logger.warn(SVC, `No ZBS template ID for "${templateType}" — cannot send via phone`);
       return null;
     }
-    return sendTemplate(phone, templateId, { message: text });
+    return sendTemplate(phone, templateId, templateParams ?? { message: text });
   }
   if (phone) {
     logger.warn(SVC, "Phone available but no templateType specified — cannot send ZBS template");
@@ -56,11 +57,11 @@ export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text, te
  * Pass in a shared array — it will receive all sent messages for assertion.
  */
 export function createMockZaloSend(
-  sent: Array<{ to: string | null; text: string; templateType?: TemplateType }>,
+  sent: Array<{ to: string | null; text: string; templateType?: TemplateType; templateParams?: Record<string, unknown> }>,
 ): ZaloSendFn {
-  return async (zaloContactId, phone, text, templateType) => {
+  return async (zaloContactId, phone, text, templateType, templateParams) => {
     const to = zaloContactId ?? phone;
-    sent.push({ to, text, templateType });
+    sent.push({ to, text, templateType, templateParams });
     logger.info(SVC, `[MOCK] would send to ${to ?? "NO_CONTACT"}: ${text.slice(0, 60)}...`);
     return `mock-msg-${Date.now()}`;
   };

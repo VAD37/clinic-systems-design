@@ -113,7 +113,7 @@ async function main(): Promise<void> {
   // ── 1b. Seed clinic_config defaults from seed-data.json ──────────────────
   // Same source of truth used by db:sync-config and scheduler ensureConfigDefaults.
   // ON CONFLICT DO NOTHING — operator-edited values are never overwritten.
-  const SEED_FILE = join(__dirname, "../../../config/seed-data.json");
+  const SEED_FILE = join(__dirname, "../../config/seed-data.json");
   let seedData: { clinic_config: Record<string, unknown>; settings: Array<{ key_name: ClinicSettingKey; enabled: boolean; description: string }> };
   try {
     const raw = readFileSync(SEED_FILE, "utf-8");

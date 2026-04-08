@@ -5,8 +5,8 @@
  *   sync-patients        daily (default 02:00 VN) — capped full patient+prescription crawl → sync clients
  *   prescription-refresh every N min (default 5) — incremental DT refresh from prescription list pages
  *   daily-maintenance    daily (default 03:00 VN) — DB gap repair + full vietmis gap detection
- *   reminder-check       daily (default 15:00 VN) — send scheduled Zalo reminders
- *   post-exam-check      daily (default 16:00 VN) — send post-examination follow-ups
+ *   reminder-check       every 5 minutes — send due appointment reminders
+ *   post-exam-check      every 5 minutes — send due post-examination follow-ups
  *   admin-digest         daily (default 14:00 VN) — send admin summary message
  *
  * Schedules loaded from appCache (merges clinic_config DB overrides) at startup.
@@ -308,7 +308,7 @@ export async function startCronScheduler(): Promise<void> {
     });
   }, pollMs);
 
-  // ── 3. reminder-check: daily Zalo appointment reminders (06:00 VN) ───────────
+  // ── 3. reminder-check: due appointment reminders (default every 5 min) ──────
   cron.schedule(cronConfig.reminderCheckSchedule, () => {
     const job: JobName = "cron-reminder-check";
     tryAcquire(job, "cron_reminder_check").then((ok) => {
@@ -333,7 +333,7 @@ export async function startCronScheduler(): Promise<void> {
     });
   });
 
-  // ── 4. post-exam-check: daily post-examination follow-ups (19:00 VN) ─────────
+  // ── 4. post-exam-check: due post-examination follow-ups (default every 5 min)
   cron.schedule(cronConfig.postExamCheckSchedule, () => {
     const job: JobName = "cron-post-exam-check";
     tryAcquire(job, "cron_post_exam_check").then((ok) => {

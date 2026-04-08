@@ -41,11 +41,14 @@ export async function upsertVietmisPrescription(
        END,
        $9,NOW(),NOW())
      ON CONFLICT (prescription_code) DO UPDATE SET
+       row_id              = COALESCE(EXCLUDED.row_id, vietmis_prescriptions.row_id),
        reason_for_visit   = COALESCE(EXCLUDED.reason_for_visit, vietmis_prescriptions.reason_for_visit),
        diagnosis          = COALESCE(EXCLUDED.diagnosis, vietmis_prescriptions.diagnosis),
        next_exam_date_raw = COALESCE(EXCLUDED.next_exam_date_raw, vietmis_prescriptions.next_exam_date_raw),
        next_exam_date_at  = COALESCE(EXCLUDED.next_exam_date_at, vietmis_prescriptions.next_exam_date_at),
        doctor_name        = COALESCE(EXCLUDED.doctor_name, vietmis_prescriptions.doctor_name),
+       created_date_raw   = COALESCE(NULLIF(EXCLUDED.created_date_raw, ''), vietmis_prescriptions.created_date_raw),
+       created_at         = COALESCE(EXCLUDED.created_at, vietmis_prescriptions.created_at),
        raw_data           = EXCLUDED.raw_data,
        last_synced_at     = NOW()`,
     [
@@ -84,8 +87,13 @@ export async function upsertVietmisPrescriptionRow(p: VietmisPrescriptionInsert)
         created_at, raw_data, first_synced_at, last_synced_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW(),NOW())
      ON CONFLICT (prescription_code) DO UPDATE SET
+       row_id          = COALESCE(EXCLUDED.row_id, vietmis_prescriptions.row_id),
        diagnosis      = COALESCE(EXCLUDED.diagnosis, vietmis_prescriptions.diagnosis),
+       next_exam_date_raw = COALESCE(EXCLUDED.next_exam_date_raw, vietmis_prescriptions.next_exam_date_raw),
+       next_exam_date_at  = COALESCE(EXCLUDED.next_exam_date_at, vietmis_prescriptions.next_exam_date_at),
        doctor_name    = COALESCE(EXCLUDED.doctor_name, vietmis_prescriptions.doctor_name),
+       created_date_raw = COALESCE(NULLIF(EXCLUDED.created_date_raw, ''), vietmis_prescriptions.created_date_raw),
+       created_at       = COALESCE(EXCLUDED.created_at, vietmis_prescriptions.created_at),
        raw_data       = EXCLUDED.raw_data,
        last_synced_at = NOW()`,
     [

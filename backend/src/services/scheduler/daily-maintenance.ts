@@ -1,12 +1,13 @@
 /**
  * daily-maintenance.ts — Full nightly patient sweep + DB gap repair.
  *
- * Runs four phases in order:
+ * Runs phased maintenance in order:
  *   Phase 0 — Patient list freshness scan: compares vietmis list against DB, re-crawls drifted patients; then syncs clients table.
  *   Phase 1 — DB-driven repair: queries for inconsistent rows, re-crawls affected patients/prescriptions.
  *   Phase 2 — Recent resync: force-refresh today + yesterday prescriptions to catch nurse/doctor edits.
  *   Phase 3 — Full gap detection: vietmis.vn vs DB comparison.
- *   Phase 4 — Orphan cleanup: skip pending events whose prescription_code is no longer current.
+ *   Phase 4 — Client date reconciliation: recompute all clients.last/next exam dates from prescriptions.
+ *   Phase 5 — Orphan cleanup: skip pending events whose prescription_code is no longer current.
  *
  * Caller (scheduler) owns browser open/close — this function receives page + ctx.
  * Previously cron-sync-patients (02:00 VN) ran Phase 0 separately. Merged here to
@@ -20,10 +21,15 @@ import { syncOnePatient, syncOnePrescription } from "../crawler/single";
 import { runIntegrityCheck, type IntegrityCheckResult } from "../crawler/integrity-check";
 import { scrapePrescDetailTyped }       from "../vietmis-crawler/prescription-detail";
 import { upsertPrescriptionMedicines }  from "../db-sync/upsert-prescriptions";
-import { refreshClientExamDatesByPatientCode } from "../db-sync/clients";
+import {
+  refreshClientExamDatesByPatientCode,
+  refreshAllClientExamDates,
+  syncClientsFromVietmis,
+  type ClientExamDateReconcileSummary,
+  type SyncSummary,
+} from "../db-sync/clients";
 import { skipOrphanedPendingEvents }    from "../../shared/db/workflows";
 import { runPatientMismatchRefresh, type PatientMismatchRefreshSummary } from "./patient-mismatch-refresh";
-import { syncClientsFromVietmis, type SyncSummary } from "../db-sync/clients";
 import {
   goToPrescriptionListPage,
   extractPrescriptionListRows,
@@ -185,6 +191,7 @@ export type MaintenanceSummary = {
   prescriptionsRepaired: number;
   recentResync:          RecentPrescriptionSummary | null;
   gapCheckResult:        IntegrityCheckResult | null;
+  clientDateReconcile:   ClientExamDateReconcileSummary | null;
   errors:                Array<{ code: string; error: string }>;
 };
 
@@ -303,14 +310,27 @@ export async function runDailyMaintenance(
     logger.error(SVC, "gap detection failed", err instanceof Error ? err : new Error(msg));
   }
 
-  // ── Phase 4: Skip orphaned pending events ────────────────────────────────
+  // ── Phase 4: reconcile all client exam dates from DB prescriptions ───────
+  // IMPORTANT: this phase is workflow-neutral and never creates/supersedes events.
+  let clientDateReconcile: ClientExamDateReconcileSummary | null = null;
+  logger.info(SVC, "Phase 4: client exam-date reconciliation starting");
+  try {
+    clientDateReconcile = await refreshAllClientExamDates();
+    logger.info(SVC, "Phase 4: client exam-date reconciliation complete", clientDateReconcile);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errors.push({ code: "client-date-reconcile", error: msg });
+    logger.error(SVC, "Phase 4: client exam-date reconciliation failed", err instanceof Error ? err : new Error(msg));
+  }
+
+  // ── Phase 5: Skip orphaned pending events ────────────────────────────────
   // Safety net: marks pending events as skipped when their prescription_code
   // is no longer the most recent for their patient (supersession miss catch).
   const orphanCount = await skipOrphanedPendingEvents();
   if (orphanCount > 0) {
-    logger.info(SVC, `Phase 4: skipped ${orphanCount} orphaned pending event(s)`);
+    logger.info(SVC, `Phase 5: skipped ${orphanCount} orphaned pending event(s)`);
   } else {
-    logger.info(SVC, "Phase 4: no orphaned events found");
+    logger.info(SVC, "Phase 5: no orphaned events found");
   }
 
   const summary: MaintenanceSummary = {
@@ -320,6 +340,7 @@ export async function runDailyMaintenance(
     prescriptionsRepaired,
     recentResync,
     gapCheckResult,
+    clientDateReconcile,
     errors,
   };
 
@@ -332,6 +353,8 @@ export async function runDailyMaintenance(
     recentPrescriptionsRefreshed: recentResync?.refreshedPrescriptions ?? null,
     gapPatients:      gapCheckResult?.patients.passed ?? null,
     gapPrescriptions: gapCheckResult?.prescriptions.passed ?? null,
+    clientDatesRecalculated: clientDateReconcile?.recalculated ?? null,
+    clientDatesNulled: clientDateReconcile?.nulled ?? null,
     errorCount:       errors.length,
   });
 

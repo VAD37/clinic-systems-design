@@ -8,10 +8,31 @@ description: AI operating contract for the clinic-backend repository — Vietnam
 ## Purpose
 
 Backend system for Phong Kham Co Xuong Khop (Vietnamese musculoskeletal clinic).
-Patients contact via Zalo. Nurses manage workflows. The system handles crawler-based data collection, cron jobs, Zalo webhook events, and automated patient reminders.
+Patients contact via Zalo. Nurses manage workflows. The system handles crawler-based data collection, cron jobs, Zalo webhook events, automated patient reminders, and a public API for the Zalo mini app.
 
-Current phase: **Phase 2** — Zalo integration + live production validation.
+Current phase: **Phase 2** — Zalo integration + mini app API + live production validation.
 All Zalo work uses `clinic_test` DB until validated end-to-end.
+
+## Production services
+
+Three backend containers run in production:
+
+| Container | Entrypoint | Role |
+|---|---|---|
+| `backend-api` | `index-api.ts` | Public API for Zalo mini app (clinic data + appointments) |
+| `backend-scheduler` | `index-scheduler.ts` | Cron jobs + Playwright crawler |
+| `backend-zalo` | `index-zalo.ts` | Zalo webhook (disabled — not yet in use) |
+
+## API patterns (backend-api)
+
+The public API (`index-api.ts`) uses Express with these patterns:
+- **Zalo token auth** — `requireZaloAuth` middleware validates Bearer tokens against Zalo Graph API with `appsecret_proof` (HMAC-SHA256)
+- **Rate limiting** — `express-rate-limit` on write endpoints (15 req / 15 min per IP)
+- **Redis cache with fallback** — 5-min TTL on clinic config; degrades to Postgres if Redis unavailable
+- **Separate DB pools** — read pool (5 conn) for GET, write pool (3 conn) for POST
+- **Explicit input validation** — regex + length checks on request body, no external validation library
+
+See `docs/services/backend-api.md` for full contract.
 
 ## Core Rules
 

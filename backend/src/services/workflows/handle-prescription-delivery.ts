@@ -46,15 +46,31 @@ export async function handlePrescriptionDelivery(
     const payload = parseEventPayload("prescription_delivery", event.payload);
 
     // ── Age check: fetch both last_synced_at (freshness) and created_at (staleness) ─
-    const ageRes = await query<{ last_synced_at: Date | null; created_at: Date | null }>(
-      "SELECT last_synced_at, created_at FROM vietmis_prescriptions WHERE prescription_code = $1",
+    const ageRes = await query<{
+      last_synced_at: Date | null;
+      effective_created_at: Date | null;
+    }>(
+      `SELECT
+         last_synced_at,
+         COALESCE(
+           created_at,
+           CASE
+             WHEN NULLIF(created_date_raw, '') ~ '^\\d{2}/\\d{2}/\\d{4}\\s+\\d{2}:\\d{2}$'
+             THEN to_timestamp(NULLIF(created_date_raw, ''), 'DD/MM/YYYY HH24:MI')
+             WHEN NULLIF(created_date_raw, '') ~ '^\\d{2}/\\d{2}/\\d{4}$'
+             THEN to_timestamp(NULLIF(created_date_raw, ''), 'DD/MM/YYYY')
+             ELSE NULL
+           END
+         ) AS effective_created_at
+       FROM vietmis_prescriptions
+      WHERE prescription_code = $1`,
       [event.prescription_code],
     );
 
     // ── Stale guard: skip delivery if prescription was created more than 24h ago ───
     // This happens when a server is restarted after a long downtime and processes a
     // backlog of old imports. Sending stale medicine lists would confuse patients.
-    const prescCreatedAt = ageRes.rows[0]?.created_at ?? null;
+    const prescCreatedAt = ageRes.rows[0]?.effective_created_at ?? null;
     if (prescCreatedAt !== null && Date.now() - prescCreatedAt.getTime() > STALE_THRESHOLD_MS) {
       const ageHours = Math.floor((Date.now() - prescCreatedAt.getTime()) / 3_600_000);
       logger.info(
@@ -118,9 +134,17 @@ export async function handlePrescriptionDelivery(
       return;
     }
 
-    // Schedule appointment_reminder: next_exam_date - 1 day, at midnight UTC
+    // Schedule appointment_reminder: next_exam_date - 24h.
+    // Keep each prescription's original created_at time to avoid burst sends.
     const reminderDate = new Date(nextExamDate.getTime() - 86400_000);
-    reminderDate.setUTCHours(0, 0, 0, 0);
+    if (prescCreatedAt !== null) {
+      reminderDate.setUTCHours(
+        prescCreatedAt.getUTCHours(),
+        prescCreatedAt.getUTCMinutes(),
+        prescCreatedAt.getUTCSeconds(),
+        prescCreatedAt.getUTCMilliseconds(),
+      );
+    }
 
     await createWorkflowEvent({
       workflowId:       event.workflow_id,

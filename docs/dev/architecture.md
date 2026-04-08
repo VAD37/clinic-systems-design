@@ -19,10 +19,10 @@ description: Repository map, service boundaries, cron jobs, workflow state machi
 | `.env.example` | Dev env var definitions |
 | `.env.example.prod` | Production env var definitions |
 | `infra/db/init-prod-dbs.sql` | Creates `noco` + `authentik` DBs on first Postgres boot |
-| `infra/authentik/blueprints/clinic.yaml` | Authentik OIDC setup — admins group, OAuth2 provider (kept for future use) |
 | `.github/copilot-instructions.md` | Workspace-level AI instructions |
 | `.github/skills/ts-backend-dev/SKILL.md` | TypeScript coding skill for this repo |
 | `backend/package.json` | npm scripts — source of truth for backend commands |
+| `backend/src/index-api.ts` | Public API entrypoint (prod: `backend-api` container) — see [docs/services/backend-api.md](../services/backend-api.md) |
 | `backend/src/index-zalo.ts` | Zalo webhook server entrypoint (prod: `backend-zalo` container) |
 | `backend/src/index-scheduler.ts` | Scheduler + crawler entrypoint (prod: `backend-scheduler` container) |
 | `backend/src/db/` | DB client, schema SQL, init script |
@@ -54,9 +54,12 @@ crawler/            Only bridge: wires scraper → db-sync; owns Page + BrowserC
 db-sync/            Pure DB writes → Postgres + MinIO (no Playwright)
 
 shared/zalo/        Zalo OA API client (send, contacts) — no domain logic
-services/zalo/      Inbound webhook → admin commands
+services/zalo/      Inbound webhook → admin commands; token verification for mini app
 services/scheduler/ Cron timers → delegates to workflows/ and crawler/
 services/workflows/ Patient state machine → uses shared/zalo/ + shared/db/
+
+index-api.ts        Public API for Zalo mini app (GET clinic data, POST appointments)
+                    Redis cache → Postgres fallback; Zalo token auth; rate limiting
 ```
 
 **Hard rules:**
@@ -64,6 +67,7 @@ services/workflows/ Patient state machine → uses shared/zalo/ + shared/db/
 - `db-sync/` never imports Playwright
 - `shared/zalo/` never imports from `services/`
 - `workflows/` never imports from `scheduler/` or `services/zalo/`
+- `index-api.ts` never imports from `services/scheduler/` or `services/workflows/`
 
 ---
 

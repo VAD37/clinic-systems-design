@@ -19,7 +19,7 @@ if (existsSync(_envPath)) {
 } else if (!_isProd) {
   throw new Error(
     `[config] Missing required dev env file: ${_envPath}\n` +
-      `Create it by copying .env.example and filling in your local values.`
+      `Create it by copying .env.example and filling in .env.dev .Or you are not running NODE_ENV=production`
   );
 }
 

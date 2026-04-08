@@ -22,6 +22,20 @@ import { getPatientFreshnessSnapshot } from "./upsert-patients";
 
 const SVC = "sync-clients";
 
+const PRESCRIPTION_EXAM_AT_SQL = `
+  COALESCE(
+    p.created_at,
+    CASE
+      WHEN NULLIF(p.created_date_raw, '') IS NULL THEN NULL
+      WHEN NULLIF(p.created_date_raw, '') ~ '^\\d{2}/\\d{2}/\\d{4}\\s+\\d{2}:\\d{2}$'
+      THEN to_timestamp(NULLIF(p.created_date_raw, ''), 'DD/MM/YYYY HH24:MI')
+      WHEN NULLIF(p.created_date_raw, '') ~ '^\\d{2}/\\d{2}/\\d{4}$'
+      THEN to_timestamp(NULLIF(p.created_date_raw, ''), 'DD/MM/YYYY')
+      ELSE NULL
+    END
+  )
+`;
+
 // ── DB queries ────────────────────────────────────────────────────────────────
 
 async function syncOnePatient(p: VietmisPatient): Promise<void> {
@@ -35,10 +49,13 @@ async function syncOnePatient(p: VietmisPatient): Promise<void> {
         tags, agent_notes)
      VALUES (
        $1,$2,$3,$4,
-       (SELECT created_at
-          FROM vietmis_prescriptions
-         WHERE patient_code = $2
-         ORDER BY created_at DESC NULLS LAST, id DESC
+       (SELECT ranked.exam_at
+          FROM (
+            SELECT ${PRESCRIPTION_EXAM_AT_SQL} AS exam_at, p.id
+              FROM vietmis_prescriptions p
+             WHERE p.patient_code = $2
+          ) ranked
+         ORDER BY ranked.exam_at DESC NULLS LAST, ranked.id DESC
          LIMIT 1),
        (SELECT MAX(next_exam_date_at)
           FROM vietmis_prescriptions
@@ -76,6 +93,11 @@ export interface SyncSummary {
   failed: number;
 }
 
+export interface ClientExamDateReconcileSummary {
+  recalculated: number;
+  nulled: number;
+}
+
 /**
  * Refresh sortable exam timestamps on clients from vietmis_prescriptions.
  * last_examination_date: latest created_at_unix converted to YYYY-MM-DD.
@@ -95,10 +117,13 @@ export async function refreshClientExamDatesByPatientCode(patientCode: string): 
          SELECT
            $1::text AS patient_code,
            (
-             SELECT created_at
-               FROM vietmis_prescriptions
-              WHERE patient_code = $1
-              ORDER BY created_at DESC NULLS LAST, id DESC
+             SELECT ranked.exam_at
+               FROM (
+                 SELECT ${PRESCRIPTION_EXAM_AT_SQL} AS exam_at, p.id
+                   FROM vietmis_prescriptions p
+                  WHERE p.patient_code = $1
+               ) ranked
+              ORDER BY ranked.exam_at DESC NULLS LAST, ranked.id DESC
               LIMIT 1
            ) AS last_examination_date,
            (
@@ -110,6 +135,73 @@ export async function refreshClientExamDatesByPatientCode(patientCode: string): 
       WHERE c.patient_code = src.patient_code`,
     [patientCode, lastDiagnosis],
   );
+}
+
+/**
+ * Recompute exam dates for ALL clients from vietmis_prescriptions only.
+ *
+ * This is a pure data-consistency pass: no crawler calls and no workflow/event writes.
+ * It only updates clients.last_examination_date + clients.next_examination_date.
+ */
+export async function refreshAllClientExamDates(): Promise<ClientExamDateReconcileSummary> {
+  const recalcRes = await query(
+    `WITH ranked AS (
+       SELECT
+         p.patient_code,
+         ${PRESCRIPTION_EXAM_AT_SQL} AS exam_at,
+         p.id,
+         MAX(p.next_exam_date_at) OVER (PARTITION BY p.patient_code) AS next_exam_date,
+         ROW_NUMBER() OVER (
+           PARTITION BY p.patient_code
+           ORDER BY ${PRESCRIPTION_EXAM_AT_SQL} DESC NULLS LAST, p.id DESC
+         ) AS rn
+       FROM vietmis_prescriptions p
+     ),
+     latest AS (
+       SELECT
+         patient_code,
+         exam_at AS last_examination_date,
+         next_exam_date AS next_examination_date
+       FROM ranked
+       WHERE rn = 1
+     )
+     UPDATE clients c
+        SET last_examination_date = latest.last_examination_date,
+            next_examination_date = latest.next_examination_date,
+            updated_at = NOW()
+       FROM latest
+      WHERE c.patient_code = latest.patient_code
+        AND (
+          c.last_examination_date IS DISTINCT FROM latest.last_examination_date
+          OR c.next_examination_date IS DISTINCT FROM latest.next_examination_date
+        )`,
+    [],
+  );
+
+  const nullRes = await query(
+    `UPDATE clients c
+        SET last_examination_date = NULL,
+            next_examination_date = NULL,
+            updated_at = NOW()
+      WHERE c.patient_code IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1
+          FROM vietmis_prescriptions p
+          WHERE p.patient_code = c.patient_code
+        )
+        AND (
+          c.last_examination_date IS NOT NULL
+          OR c.next_examination_date IS NOT NULL
+        )`,
+    [],
+  );
+
+  const summary: ClientExamDateReconcileSummary = {
+    recalculated: recalcRes.rowCount ?? 0,
+    nulled: nullRes.rowCount ?? 0,
+  };
+  logger.info(SVC, "Client exam-date reconciliation complete", summary);
+  return summary;
 }
 
 /** Full sync: all vietmis_patients → clients. Called after heavy crawl. */

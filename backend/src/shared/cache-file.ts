@@ -29,8 +29,8 @@ const FILE = path.join(config.cache.dir, "app-cache.json");
 const CRON_DEFAULTS = {
   syncPatientsSchedule:  "0 19 * * *",   // 02:00 Vietnam time (UTC+7)
   incrementalPrescriptionRefreshIntervalMinutes: 5,
-  reminderCheckSchedule: "0 8 * * *",    // 15:00 Vietnam time
-  postExamCheckSchedule: "0 9 * * *",    // 16:00 Vietnam time
+  reminderCheckSchedule: "*/5 * * * *",  // every 5 minutes
+  postExamCheckSchedule: "*/5 * * * *",  // every 5 minutes
   adminDigestSchedule:   "0 7 * * *",    // 14:00 Vietnam time
 };
 

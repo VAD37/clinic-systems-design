@@ -386,6 +386,56 @@ describe("prescription upserts", () => {
     expect(row.rows[0]?.diagnosis).toBe("Different diagnosis from activity feed");
     expect(row.rows[0]?.doctor_name).toBe("BS. Different");
   });
+
+  test("upsertVietmisPrescription conflict — refreshes created_at and client last_examination_date", async () => {
+    await query(
+      `UPDATE vietmis_prescriptions
+          SET created_date_raw = NULL,
+              created_at = NULL
+        WHERE prescription_code = $1`,
+      [PRESC_CODE_1],
+    );
+
+    await query(
+      `UPDATE clients
+          SET last_examination_date = NULL
+        WHERE patient_code = $1`,
+      [PATIENT_CODE],
+    );
+
+    const newerListRow: CrawlerPrescriptionListRow = {
+      ...LIST_ROW,
+      createdDateRaw: "22/03/2026 11:45",
+    };
+
+    await upsertVietmisPrescription(newerListRow, DETAIL);
+
+    const presc = await query<{
+      created_date_raw: string | null;
+      created_at: Date | null;
+    }>(
+      `SELECT created_date_raw, created_at
+         FROM vietmis_prescriptions
+        WHERE prescription_code = $1`,
+      [PRESC_CODE_1],
+    );
+
+    expect(presc.rows[0]?.created_date_raw).toBe("22/03/2026 11:45");
+    expect(presc.rows[0]?.created_at).toBeInstanceOf(Date);
+    expect((presc.rows[0]?.created_at as Date).toISOString()).toMatch(/^2026-03-22/);
+
+    const client = await query<{
+      last_examination_date: Date | null;
+    }>(
+      `SELECT last_examination_date
+         FROM clients
+        WHERE patient_code = $1`,
+      [PATIENT_CODE],
+    );
+
+    expect(client.rows[0]?.last_examination_date).toBeInstanceOf(Date);
+    expect((client.rows[0]?.last_examination_date as Date).toISOString()).toMatch(/^2026-03-22/);
+  });
 });
 
 // ── 11–13: Medicine upserts ────────────────────────────────────────────────

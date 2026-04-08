@@ -116,7 +116,7 @@ export async function getPendingEvents(
 ): Promise<WorkflowEventWithPatient[]> {
   const dateClause = opts.ignoreSchedule
     ? ""
-    : "AND (pwe.scheduled_at IS NULL OR pwe.scheduled_at::date <= $2::date)";
+    : "AND (pwe.scheduled_at IS NULL OR pwe.scheduled_at <= $2::timestamptz)";
   const params: unknown[] = [eventType];
   if (!opts.ignoreSchedule) params.push(opts.byDate ?? new Date());
 

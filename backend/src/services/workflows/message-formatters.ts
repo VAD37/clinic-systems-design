@@ -11,13 +11,32 @@ export interface MedicineRow {
 }
 
 /** Format a Date as DD/MM/YYYY in Vietnam timezone (UTC+7). */
-function formatVnDate(d: Date): string {
+export function formatVnDate(d: Date): string {
   // Shift to VN local time for display
   const vn = new Date(d.getTime() + 7 * 3600_000);
   const dd = String(vn.getUTCDate()).padStart(2, "0");
   const mm = String(vn.getUTCMonth() + 1).padStart(2, "0");
   const yy = vn.getUTCFullYear();
   return `${dd}/${mm}/${yy}`;
+}
+
+export function buildFollowupTemplateParams(
+  clientName: string | null,
+  prescCode: string,
+  doctorName: string | null,
+  nextExamDate: Date | null,
+  prescriptionCreatedAt: Date | null,
+): Record<"customer_name" | "id" | "doctor_name" | "next_date" | "date", string> {
+  const name = (clientName ?? "bạn").trim() || "bạn";
+  const doctor = (doctorName ?? "").trim();
+
+  return {
+    customer_name: name,
+    id:            prescCode,
+    doctor_name:   doctor,
+    next_date:     nextExamDate ? formatVnDate(nextExamDate) : "",
+    date:          prescriptionCreatedAt ? formatVnDate(prescriptionCreatedAt) : "",
+  };
 }
 
 export function formatMedicineList(

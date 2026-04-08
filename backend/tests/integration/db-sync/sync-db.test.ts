@@ -5,17 +5,21 @@
 
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
 import { query, closePool } from "../../setup/helpers";
-import { syncClientsFromVietmis } from "../../../src/services/db-sync/clients";
+import {
+  syncClientsFromVietmis,
+  refreshAllClientExamDates,
+} from "../../../src/services/db-sync/clients";
 
 // Seed constants
 const PATIENT_CODE = "BN990101001";
 const PRESC_CODE = "DT990101001";
+const PRESC_CODE_LATEST = "DT990101002";
 const PHONE_RAW = "0900000000";
 const PHONE_EXPECTED = "+84900000000";
 const FULL_NAME = "TEST";
 
-const prescCreatedAt = new Date(Date.now() - 3 * 24 * 3600 * 1000); // 3 days ago
-const nextExamDate   = new Date(Date.now() + 5 * 24 * 3600 * 1000); // 5 days from now
+const prescCreatedAt = new Date("2026-03-12T09:30:00.000Z");
+const nextExamDate   = new Date("2026-03-18T09:30:00.000Z");
 
 async function seedData(): Promise<void> {
   await query(
@@ -39,7 +43,7 @@ async function seedData(): Promise<void> {
 }
 
 async function cleanup(): Promise<void> {
-  await query("DELETE FROM vietmis_prescriptions WHERE prescription_code = $1", [PRESC_CODE]);
+  await query("DELETE FROM vietmis_prescriptions WHERE prescription_code IN ($1,$2)", [PRESC_CODE, PRESC_CODE_LATEST]);
   const res = await query<{ client_id: string | null }>(
     "SELECT client_id FROM vietmis_patients WHERE patient_code = $1",
     [PATIENT_CODE],
@@ -108,4 +112,47 @@ describe("syncClientsFromVietmis", () => {
 
     expect(res.rows[0].cnt).toBe("1");
   }, 60_000);
+
+  test("refreshAllClientExamDates recalculates last/next exam dates from latest prescription", async () => {
+    await query(
+      `INSERT INTO vietmis_prescriptions
+         (prescription_code, patient_code, created_date_raw, created_at, next_exam_date_at)
+       VALUES ($1, $2, $3, NULL, $4)
+       ON CONFLICT (prescription_code) DO UPDATE
+         SET created_date_raw = EXCLUDED.created_date_raw,
+             created_at = EXCLUDED.created_at,
+             next_exam_date_at = EXCLUDED.next_exam_date_at`,
+      [
+        PRESC_CODE_LATEST,
+        PATIENT_CODE,
+        "28/03/2026 16:45",
+        new Date(Date.now() + 9 * 24 * 3600 * 1000),
+      ],
+    );
+
+    await query(
+      `UPDATE clients
+          SET last_examination_date = NULL,
+              next_examination_date = NULL
+        WHERE patient_code = $1`,
+      [PATIENT_CODE],
+    );
+
+    const summary = await refreshAllClientExamDates();
+    expect(summary.recalculated).toBeGreaterThanOrEqual(1);
+
+    const res = await query<{
+      last_examination_date: Date | null;
+      next_examination_date: Date | null;
+    }>(
+      `SELECT last_examination_date, next_examination_date
+         FROM clients
+        WHERE patient_code = $1`,
+      [PATIENT_CODE],
+    );
+
+    expect(res.rows[0]?.last_examination_date).toBeInstanceOf(Date);
+    expect((res.rows[0]?.last_examination_date as Date).toISOString()).toMatch(/^2026-03-28/);
+    expect(res.rows[0]?.next_examination_date).toBeInstanceOf(Date);
+  });
 });

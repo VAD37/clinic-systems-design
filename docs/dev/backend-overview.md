@@ -84,14 +84,17 @@ Set `CRAWLER_HEADLESS=false` in `.env` to see the browser window during debuggin
 
 ## Docker Build Targets
 
-| Target | Entrypoint | Use case | Has Chromium |
-|---|---|---|---|
-| `dev` | `src/index.ts` | Local backend dev (hot reload) | No |
-| `dev-crawler` | `src/services/crawler` | Local crawler dev | Yes |
-| `production` | `dist/index.js` | Full server (webhook + cron) | No |
-| `production-zalo` | `dist/index-zalo.js` | Zalo webhook only | No |
-| `production-scheduler` | `dist/index-scheduler.js` | Cron scheduler only | No |
-| `production-crawler` | `dist/services/crawler` | Crawler migration jobs | Yes |
+| Target | Entrypoint | Base image | Use case | Has Chromium |
+|---|---|---|---|---|
+| `dev` | `src/index.ts` | node:22-alpine | Local backend dev (hot reload) | No |
+| `dev-crawler` | `src/services/crawler` | node:22-alpine | Local crawler dev | Yes |
+| `production` | `dist/index.js` | node:22-alpine | Full server — webhook + cron (unused) | No |
+| `production-api` | `dist/index-api.js` | node:22-alpine | Public API for Zalo mini app | No |
+| `production-zalo` | `dist/index-zalo.js` | node:22-alpine | Zalo webhook only | No |
+| `production-scheduler` | `dist/index-scheduler.js` | node:22-bookworm-slim | Cron + crawler jobs | Yes |
+| `production-crawler` | `dist/services/crawler` | node:22-bookworm-slim | Crawler migration jobs | Yes |
+
+> **Note:** Playwright's prebuilt Chromium requires glibc, so `production-scheduler` and `production-crawler` use Debian (bookworm-slim) instead of Alpine (musl).
 
 Build a specific target:
 ```bash
