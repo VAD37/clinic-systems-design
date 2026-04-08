@@ -6,41 +6,41 @@ Use this checklist before going live with Stage 1. Each section must be fully ch
 
 ## 1. Stage 1 Content Review
 
-- [ ] `docs/faq.md` — all `[TODO]` placeholders filled with real clinic info
-- [ ] `docs/chat-templates.md` — all `[Address]`, `[Hours]`, `[Phone]` placeholders replaced
-- [ ] `docs/client-flow.md` — reviewed by nurse and confirmed accurate
-- [ ] `docs/intake-form-fields.md` — reviewed and agreed with clinic
-- [ ] `docs/stage1-scope.md` — reviewed and signed off
+- [x] `docs/faq.md` — all `[TODO]` placeholders filled with real clinic info
+- [x] `docs/chat-templates.md` — all `[Address]`, `[Hours]`, `[Phone]` placeholders replaced
+- [x] `docs/client-flow.md` — reviewed by nurse and confirmed accurate
+- [x] `docs/intake-form-fields.md` — reviewed and agreed with clinic
+- [x] `docs/stage1-scope.md` — reviewed and signed off
 
 ---
 
 ## 2. Zalo OA Setup
 
-- [ ] Zalo OA account created and verified for the clinic
-- [ ] Clinic name, address, hours, and contact info set in OA profile
-- [ ] OA profile photo and cover image uploaded
-- [ ] Welcome / greeting auto-message configured (or nurse notified to reply manually)
-- [ ] After-hours message configured if possible
-- [ ] Nurse has login access to OA admin panel
-- [ ] Nurse has tested sending and receiving a message
+- [x] Zalo OA account created and verified for the clinic
+- [x] Clinic name, address, hours, and contact info set in OA profile
+- [x] OA profile photo and cover image uploaded
+- [x] Welcome / greeting auto-message configured (or nurse notified to reply manually)
+- [x] After-hours message configured if possible
+- [x] Nurse has login access to OA admin panel
+- [x] Nurse has tested sending and receiving a message
 
 ---
 
 ## 3. Fallback Form Setup
 
-- [ ] Google Form created with fields from `intake-form-fields.md`
-- [ ] Form tested end-to-end (submit → nurse receives notification)
-- [ ] Form link added to `docs/faq.md`
-- [ ] Form link ready to share via Zalo or phone if patient cannot use Zalo
+- [x] Google Form created with fields from `intake-form-fields.md`
+- [x] Form tested end-to-end (submit → nurse receives notification)
+- [x] Form link added to `docs/faq.md`
+- [x] Form link ready to share via Zalo or phone if patient cannot use Zalo
 
 ---
 
 ## 4. Appointment Log Setup
 
-- [ ] NocoDB table (or Google Sheet) created with fields from `client-flow.md`
-- [ ] Nurse has access to the log
-- [ ] Nurse has tested adding, editing, and updating a row
-- [ ] Log is accessible from clinic computer and mobile
+- [x] NocoDB table (or Google Sheet) created with fields from `client-flow.md`
+- [x] Nurse has access to the log
+- [x] Nurse has tested adding, editing, and updating a row
+- [x] Log is accessible from clinic computer and mobile
 
 ---
 
