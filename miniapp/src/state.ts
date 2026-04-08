@@ -2,6 +2,7 @@ import { atom } from "jotai";
 import { atomWithRefresh } from "jotai/utils";
 import { getUserInfo } from "zmp-sdk";
 import { NotifiableError } from "./utils/errors";
+import { fetchClinicConfig } from "./utils/api";
 
 // REMOVED: template imports
 // import { atomFamily, atomWithDefault, atomWithLazy, atomWithReset, loadable } from "jotai/utils";
@@ -54,3 +55,9 @@ export const userState = atomWithRefresh(() => {
  * Miscellaneous
  */
 export const customTitleState = atom("");
+
+/**
+ * Clinic config — working hours and holiday overrides.
+ * Loaded once on app start; falls back to defaults if the server is unreachable.
+ */
+export const clinicConfigState = atom(() => fetchClinicConfig());

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useAtomValue } from 'jotai';
 import { Calendar, Clock, User, Phone, MapPin, FileText, MessageSquareText, ClipboardList } from 'lucide-react';
 import { DayPicker } from 'react-day-picker';
 import 'react-day-picker/dist/style.css';
@@ -6,13 +7,12 @@ import { closeApp } from 'zmp-sdk';
 import { TRANSLATIONS, type Language } from '@/text';
 import { submitAppointment } from '@/utils/api';
 import { ConfirmationDialog, type DialogState } from '@/components/confirmation-dialog';
+import { clinicConfigState } from '@/state';
+import { getSlotsForDate, getHoursForDate, getOverrideNote, buildClosedMatcher } from '@/utils/schedule';
 
-const timeSlots = {
-  morning: ['09:00', '09:30', '10:00', '10:30', '11:00', '11:30'],
-  afternoon: ['16:30', '17:00', '17:30', '18:00', '18:30', '19:00',],
-};
 
 function AppointmentPage() {
+  const config = useAtomValue(clinicConfigState);
   const [language, setLanguage] = useState<Language>('vi');
   const [selectedDate, setSelectedDate] = useState<Date>();
   const [selectedTime, setSelectedTime] = useState<string>('');
@@ -56,20 +56,18 @@ function AppointmentPage() {
     }
   };
 
-  // Check if selected date is Saturday
-  const isSaturday = selectedDate?.getDay() === 6;
+  // Time slots and hours derived from server config (or defaults)
+  const availableTimeSlots = selectedDate ? getSlotsForDate(selectedDate, config) : [];
+  const todayHours = selectedDate ? getHoursForDate(selectedDate, config) : null;
+  const overrideNote = selectedDate ? getOverrideNote(selectedDate, config) : undefined;
 
-  // Get available time slots based on the day
-  const availableTimeSlots = isSaturday ? timeSlots.morning : timeSlots.afternoon;
-  const timeSlotLabel = isSaturday ? t('morning') : t('afternoon');
-
-  // Disable Sundays and anything outside today → +2 months
+  // Selectable date range: today → +2 months, minus fully-closed dates
   const maxDate = new Date();
   maxDate.setMonth(maxDate.getMonth() + 2);
   const disabledDays = [
     { before: new Date() },
     { after: maxDate },
-    { dayOfWeek: [0] }, // Sunday
+    buildClosedMatcher(config),
   ];
 
   return (
@@ -123,24 +121,25 @@ function AppointmentPage() {
         </div>
 
         {/* Time Slot Selection */}
-        {selectedDate && (
+        {selectedDate && availableTimeSlots.length > 0 && (
           <div>
             <div className="flex items-center gap-2 mb-3">
-              {/* Original: text-blue-600 */}
               <Clock className="w-5 h-5 text-primary" />
               <h2 className="font-medium">{t('selectTime')}</h2>
             </div>
 
-            {/* Saturday Special Note */}
-            {isSaturday && (
+            {/* Override note — e.g. "Nghỉ lễ 30/4" or "Thay đổi giờ" from server */}
+            {overrideNote && (
               <div className="mb-3 p-3 bg-amber-50 border border-amber-200 rounded-lg">
-                <p className="text-sm text-amber-800">{t('saturdayNote')}</p>
+                <p className="text-sm text-amber-800">{overrideNote}</p>
               </div>
             )}
 
             {/* Time Slots */}
             <div>
-              <div className="text-sm text-gray-600 mb-2">{timeSlotLabel}</div>
+              {todayHours && (
+                <div className="text-sm text-gray-600 mb-2">{todayHours.open} – {todayHours.close}</div>
+              )}
               <div className="grid grid-cols-3 gap-2">
                 {availableTimeSlots.map((time) => (
                   <button

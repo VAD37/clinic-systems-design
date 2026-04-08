@@ -5,6 +5,9 @@
 //   VITE_BACKEND_URL       — Internal backend base URL
 // ============================================================================
 
+import type { ClinicConfig } from './schedule';
+import { DEFAULT_CLINIC_CONFIG } from './schedule';
+
 const GOOGLE_SHEET_URL = import.meta.env.VITE_GOOGLE_SHEET_URL as string;
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL as string;
 
@@ -73,5 +76,28 @@ export async function submitAppointment(payload: AppointmentPayload): Promise<vo
     // One or both API calls errored — resolve optimistically after min delay.
     // Google Sheets already received the data; backend can reconcile later.
     await minDelay;
+  }
+}
+
+// ── Clinic config ─────────────────────────────────────────────────────────────
+
+/** Max ms to wait for the clinic-config endpoint before falling back to defaults. */
+const CONFIG_TIMEOUT_MS = 5_000;
+
+/**
+ * Fetch clinic config (working hours + override schedule) from the backend.
+ * Falls back to DEFAULT_CLINIC_CONFIG silently on any network error or timeout,
+ * so the booking form always works even when the server is unreachable.
+ */
+export async function fetchClinicConfig(): Promise<ClinicConfig> {
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), CONFIG_TIMEOUT_MS);
+    const res = await fetch(`${BACKEND_URL}/clinic-config`, { signal: controller.signal });
+    clearTimeout(timeout);
+    if (!res.ok) throw new Error(`clinic-config: ${res.status}`);
+    return (await res.json()) as ClinicConfig;
+  } catch {
+    return DEFAULT_CLINIC_CONFIG;
   }
 }
