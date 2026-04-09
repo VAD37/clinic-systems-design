@@ -18,8 +18,9 @@ const FIELDS = "id,name,picture";
 /**
  * Compute the appsecret_proof required by Zalo Open API.
  * HMAC-SHA256(access_token, zalo_app_secret)
+ * Shared by all Zalo Graph API calls in this service layer.
  */
-function computeAppSecretProof(accessToken: string): string {
+export function computeAppSecretProof(accessToken: string): string {
   return createHmac("sha256", config.zalo.secretKey())
     .update(accessToken)
     .digest("hex");

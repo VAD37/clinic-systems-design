@@ -559,10 +559,11 @@ export type ZaloGraphPhoneResponse = {
 /** Request body for POST /api/v1/zalo/phone */
 export type MiniAppPhoneResolveRequest = {
   // One-time token from getPhoneNumber() — omit when relying on cache.
-  // zaloUserId is NOT sent: the backend derives the OA-scoped user ID from the
-  // verified access token (graph.zalo.me/v2.0/me → profile.id), which is the same
-  // ID as getUserID() / getUserInfo().id and is the canonical key for ZNS/ZBS sends.
   token?: string;
+  // User ID from the mini app's getUserInfo().id — sent as a cross-check alongside
+  // the access token. The backend uses the token-verified ID as canonical; this is a
+  // fallback for edge cases where the Graph API profile response is incomplete.
+  userId?: string;
 };
 
 /** Response body for POST /api/v1/zalo/phone */

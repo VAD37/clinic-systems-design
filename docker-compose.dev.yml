@@ -113,7 +113,7 @@ services:
       PORT: 3002
       DB_HOST: db
       DB_NAME: ${DB_NAME}
-      DB_USER: clinic_reader
+      DB_USER: clinic_api
       DB_PASSWORD: ${DB_API_PASSWORD:?DB_API_PASSWORD is required}
       REDIS_URL: redis://redis:6379
     ports:

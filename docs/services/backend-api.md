@@ -29,6 +29,8 @@ Serve clinic data and accept appointment submissions from the Zalo mini app. Thi
 | `GET` | `/health` | None | `{ ok: true, mode: "api" }` |
 | `GET` | `/api/v1/clinic` | None | Public clinic config (name, address, phone, hours) |
 | `GET` | `/api/v1/clinic/hours` | None | Parsed weekly schedule + date-range overrides ([contract](#clinic-hours-contract)) |
+| `POST` | `/api/v1/zalo/user` | Zalo Bearer token | Mini app calls on open — registers / refreshes user in `zalo_contacts` |
+| `POST` | `/api/v1/zalo/phone` | Zalo Bearer token | Resolve phone via one-time `getPhoneNumber()` token; caches in `zalo_contacts` |
 | `POST` | `/api/v1/appointments` | Zalo Bearer token | Submit appointment from mini app |
 
 ---
@@ -87,8 +89,7 @@ Two separate Postgres connection pools:
 | `db` (read) | 5 | `GET /api/v1/clinic` — SELECT from `clinic_config` |
 | `dbWrite` (write) | 3 | `POST /api/v1/appointments` — INSERT into `miniapp_appointments` |
 
-Production DB user: `clinic_reader` (overridden in `docker-compose.prod.yml` environment).
-Write pool uses the same user in current config — future: separate write user.
+Production DB user: `clinic_api` — SELECT on all tables; INSERT + UPDATE on `zalo_contacts` and `miniapp_appointments`.
 
 ---
 
@@ -120,7 +121,7 @@ Read from `shared/config.ts` (standard DB + Redis vars). Key additions:
 | Var | Used by |
 |---|---|
 | `REDIS_URL` | Redis connection string (`redis://redis:6379`) |
-| `DB_API_PASSWORD` | Password for `clinic_reader` DB user |
+| `DB_API_PASSWORD` | Password for `clinic_api` DB user |
 | `ZALO_SECRET_KEY` | HMAC key for Zalo `appsecret_proof` |
 
 ---

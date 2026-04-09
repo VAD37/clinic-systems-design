@@ -8,7 +8,7 @@
  *      via Zalo Graph API and stores the result for later reuse.
  */
 
-import { config } from "../../shared/config.js";
+import { computeAppSecretProof } from "./verify-token.js";
 import type {
   MiniAppPhoneResolveRequest,
   ZaloGraphPhoneResponse,
@@ -25,9 +25,16 @@ export function parseMiniAppPhoneResolveBody(body: unknown): MiniAppPhoneResolve
 
   const tokenRaw = body["token"];
   if (tokenRaw !== undefined && typeof tokenRaw !== "string") return {};
-
   const token = typeof tokenRaw === "string" ? tokenRaw.trim() : undefined;
-  return { token: token ? token : undefined };
+
+  const userIdRaw = body["userId"];
+  if (userIdRaw !== undefined && typeof userIdRaw !== "string") return {};
+  const userId = typeof userIdRaw === "string" ? userIdRaw.trim() : undefined;
+
+  return {
+    token:  token  ? token  : undefined,
+    userId: userId ? userId : undefined,
+  };
 }
 
 export function extractPhoneNumberFromZaloResponse(value: unknown): string | null {
@@ -55,7 +62,7 @@ export async function fetchPhoneNumberFromZalo(
     headers: {
       access_token: accessToken,
       code: token,
-      secret_key: config.zalo.secretKey(),
+      appsecret_proof: computeAppSecretProof(accessToken),
     },
   });
 

@@ -281,7 +281,7 @@ services:
       NODE_ENV: production
       PORT: ${PORT_API:-3002}
       DB_HOST: db
-      DB_USER: clinic_reader
+      DB_USER: clinic_api
       DB_PASSWORD: ${DB_API_PASSWORD}
       REDIS_URL: redis://redis:6379
     networks:

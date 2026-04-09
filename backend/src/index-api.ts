@@ -2,14 +2,15 @@
  * index-api.ts — Public API server for the Zalo mini app.
  *
  * Runs as `backend-api` Docker container (production-api Dockerfile target).
- * DB user: clinic_reader (SELECT-only) for GET routes.
- *         clinic_user (write) for POST /api/v1/appointments.
+ * DB user: clinic_api — SELECT on all tables, INSERT/UPDATE on zalo_contacts + miniapp_appointments.
  * Cache:   Redis, TTL 300 s. Falls back to Postgres on Redis miss/error.
  *
  * Routes:
  *   GET  /health                  → { ok: true, mode: "api" }
  *   GET  /api/v1/clinic           → { ok: true, data: ClinicPublicData }
  *   GET  /api/v1/clinic/hours     → { ok: true, data: { working_hours, clinic_hours_override } }
+ *   POST /api/v1/zalo/user        → Zalo-verified user tracking (mini app calls on open)
+ *   POST /api/v1/zalo/phone       → Zalo-verified phone number resolution + caching
  *   POST /api/v1/appointments     → Zalo-verified appointment submission
  */
 
@@ -148,6 +149,7 @@ async function getClinicData(): Promise<ClinicPublicData> {
 // ── Express app ───────────────────────────────────────────────────────────────
 
 const app = express();
+app.set("trust proxy", 1); // Traefik sits directly in front — trust one hop
 
 // ── Rate limiter — appointment submissions only ──────────────────────────────
 // Lightweight in-process guard against DOS / credential stuffing.
@@ -165,6 +167,15 @@ const appointmentLimiter = rateLimit({
 const phoneResolveLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 30,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { ok: false, error: "Too many requests — please try again later" },
+  skipSuccessfulRequests: false,
+});
+
+const userTrackLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 60,                  // generous — mini app auto-calls on open
   standardHeaders: "draft-7",
   legacyHeaders: false,
   message: { ok: false, error: "Too many requests — please try again later" },
@@ -209,6 +220,13 @@ async function requireZaloAuth(
     res.locals["zaloProfile"] = profile;
     res.locals["zaloUserId"] = profile.id;
     res.locals["zaloName"]   = profile.name ?? null;
+    // Background: track every authenticated user — fire and forget, never blocks response
+    void upsertZaloContactCache(profile, null).catch((err: Error) => {
+      logger.warn("api", "Failed to track Zalo contact on auth", {
+        zalo_user_id: profile.id,
+        message: err.message,
+      });
+    });
     next();
   } catch (err) {
     logger.warn("api", "Zalo token verification failed", { message: String(err) });
@@ -355,89 +373,51 @@ app.get("/api/v1/clinic/hours", async (_req: Request, res: Response) => {
   }
 });
 
+// POST /api/v1/zalo/user — mini app auto-calls on open to register / refresh user info.
+// requireZaloAuth already upserts the profile in background — this just confirms ok.
+app.post(
+  "/api/v1/zalo/user",
+  userTrackLimiter,
+  requireZaloAuth,
+  (_req: Request, res: Response): void => {
+    res.json({ ok: true });
+  },
+);
+
 app.post(
   "/api/v1/zalo/phone",
   phoneResolveLimiter,
   requireZaloAuth,
   async (req: Request, res: Response): Promise<void> => {
     const body = parseMiniAppPhoneResolveBody(req.body);
-
-    const profile = res.locals["zaloProfile"] as ZaloGraphProfile | undefined;
-    const accessToken = res.locals["zaloAccessToken"] as string | undefined;
-    const verifiedZaloUserId = res.locals["zaloUserId"] as string | undefined;
-
-    if (!profile || !accessToken || !verifiedZaloUserId) {
-      res.status(401).json({ ok: false, error: "Invalid or expired token" });
-      return;
-    }
+    const profile = res.locals["zaloProfile"] as ZaloGraphProfile;
+    const accessToken = res.locals["zaloAccessToken"] as string;
+    const verifiedZaloUserId = res.locals["zaloUserId"] as string;
 
     try {
       const cachedPhone = await readCachedPhoneNumber(verifiedZaloUserId);
       if (cachedPhone) {
-        const response: MiniAppPhoneResolveResponse = {
-          ok: true,
-          data: {
-            phone: cachedPhone,
-            source: "cache",
-          },
-        };
-
-        res.json(response);
-        void upsertZaloContactCache(profile, cachedPhone).catch((err) => {
-          logger.warn("api", "Failed to refresh cached Zalo contact after response", {
-            zalo_user_id: verifiedZaloUserId,
-            message: String(err),
-          });
-        });
+        res.json({ ok: true, data: { phone: cachedPhone, source: "cache" } } as MiniAppPhoneResolveResponse);
         return;
       }
 
-      const seedCache = upsertZaloContactCache(profile, null).catch((err) => {
-        logger.warn("api", "Failed to seed Zalo contact cache", {
-          zalo_user_id: verifiedZaloUserId,
-          message: String(err),
-        });
-      });
-
       if (!body.token) {
-        const response: MiniAppPhoneResolveResponse = {
-          ok: true,
-          data: {
-            phone: null,
-            source: "unavailable",
-          },
-        };
-
-        res.json(response);
-        void seedCache;
+        res.json({ ok: true, data: { phone: null, source: "unavailable" } } as MiniAppPhoneResolveResponse);
         return;
       }
 
       const phone = await fetchPhoneNumberFromZalo(accessToken, body.token);
 
-      logger.info("api", "Mini app phone resolved", {
-        zalo_user_id: verifiedZaloUserId,
-        cached: false,
-      });
+      logger.info("api", "Mini app phone resolved", { zalo_user_id: verifiedZaloUserId, cached: false });
 
-      const response: MiniAppPhoneResolveResponse = {
-        ok: true,
-        data: {
-          phone,
-          source: "zalo",
-        },
-      };
+      res.json({ ok: true, data: { phone, source: "zalo" } } as MiniAppPhoneResolveResponse);
 
-      res.json(response);
-
-      void Promise.allSettled([seedCache, upsertZaloContactCache(profile, phone)]).then((results) => {
-        const persistResult = results[1];
-        if (persistResult.status === "rejected") {
-          logger.error("api", "Failed to persist resolved phone number", {
-            zalo_user_id: verifiedZaloUserId,
-            message: String(persistResult.reason),
-          });
-        }
+      // Persist resolved phone — upsert merges with profile already written by requireZaloAuth
+      void upsertZaloContactCache(profile, phone).catch((err: Error) => {
+        logger.error("api", "Failed to persist resolved phone number", {
+          zalo_user_id: verifiedZaloUserId,
+          message: err.message,
+        });
       });
     } catch (err) {
       logger.error("api", "Failed to resolve mini app phone number", {
