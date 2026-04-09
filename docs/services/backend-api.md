@@ -69,8 +69,7 @@ Explicit regex + length validation on request body:
 |---|---|---|---|
 | `name` | string | Yes | Non-empty, max 200 chars |
 | `symptoms` | string | Yes | Non-empty, max 2000 chars |
-| `date` | string | Yes | `YYYY-MM-DD` format |
-| `time` | string | Yes | `HH:MM` (24h) format |
+| `scheduledAt` | string | Yes | ISO 8601 timestamptz (`YYYY-MM-DDTHH:mm:ss+07:00`) |
 | `phone` | string | No | — |
 | `address` | string | No | — |
 | `additionalHelp` | string | No | — |
@@ -131,7 +130,7 @@ Read from `shared/config.ts` (standard DB + Redis vars). Key additions:
 | Column | Type | Notes |
 |---|---|---|
 | `id` | uuid (v7) | Primary key, generated server-side |
-| `zalo_user_id` | text | From Zalo token verification |
+| `zalo_user_id` | text | OA-scoped user ID — `getUserInfo().id` from the Mini App SDK, verified via access token. Used for ZNS / ZBS sends. Not the same as `getUserID()` which is mini-app-only. |
 | `zalo_name` | text | Nullable — from Zalo profile |
 | `name` | text | Patient-provided name |
 | `phone` | text | Nullable |
@@ -141,6 +140,8 @@ Read from `shared/config.ts` (standard DB + Redis vars). Key additions:
 | `appointment_time` | time | `HH:MM` |
 | `additional_help` | text | Nullable |
 | `created_at` | timestamptz | Default `now()` |
+
+`appointment_date` and `appointment_time` are derived server-side from `scheduledAt`.
 
 ---
 

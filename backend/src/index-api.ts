@@ -20,7 +20,15 @@ import { Pool } from "pg";
 import { v7 as uuidv7 } from "uuid";
 import { config } from "./shared/config";
 import { logger } from "./shared/logger";
-import type { MiniAppAppointmentInsert, WorkingHours, ClinicHoursOverride } from "./shared/schema";
+import type {
+  MiniAppAppointmentInsert,
+  MiniAppAppointmentRequest,
+  MiniAppPhoneResolveResponse,
+  WorkingHours,
+  ClinicHoursOverride,
+  ZaloGraphProfile,
+} from "./shared/schema";
+import { fetchPhoneNumberFromZalo, parseMiniAppPhoneResolveBody } from "./services/zalo/resolve-phone";
 import { verifyZaloToken } from "./services/zalo/verify-token";
 
 // ── Postgres (read-only) ──────────────────────────────────────────────────────
@@ -147,7 +155,16 @@ const app = express();
 
 const appointmentLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,   // 15-minute window
-  limit: 15,                   // max 15 submissions per IP per window
+  limit: 15,                  // max 15 submissions per IP per window
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { ok: false, error: "Too many requests — please try again later" },
+  skipSuccessfulRequests: false,
+});
+
+const phoneResolveLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
   standardHeaders: "draft-7",
   legacyHeaders: false,
   message: { ok: false, error: "Too many requests — please try again later" },
@@ -188,6 +205,8 @@ async function requireZaloAuth(
   const accessToken = auth.slice(7);
   try {
     const profile = await verifyZaloToken(accessToken);
+    res.locals["zaloAccessToken"] = accessToken;
+    res.locals["zaloProfile"] = profile;
     res.locals["zaloUserId"] = profile.id;
     res.locals["zaloName"]   = profile.name ?? null;
     next();
@@ -201,7 +220,16 @@ async function requireZaloAuth(
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const TIMESTAMPTZ_RE =
+  /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+
+function splitScheduledAt(scheduledAt: string): { date: string; time: string } {
+  return {
+    date: scheduledAt.slice(0, 10),
+    time: scheduledAt.slice(11, 16),
+  };
+}
 
 function isDayHours(v: unknown): boolean {
   if (v === null) return true;
@@ -233,14 +261,48 @@ function validateAppointmentBody(body: unknown): string | null {
   const b = body as Record<string, unknown>;
   if (typeof b["name"] !== "string" || b["name"].trim().length === 0) return "name is required";
   if (typeof b["symptoms"] !== "string" || b["symptoms"].trim().length === 0) return "symptoms is required";
-  if (typeof b["date"] !== "string" || !DATE_RE.test(b["date"])) return "date must be YYYY-MM-DD";
-  if (typeof b["time"] !== "string" || !TIME_RE.test(b["time"])) return "time must be HH:MM";
+  if (typeof b["scheduledAt"] !== "string" || !TIMESTAMPTZ_RE.test(b["scheduledAt"])) {
+    return "scheduledAt must be ISO 8601 timestamptz";
+  }
+  if (Number.isNaN(Date.parse(b["scheduledAt"]))) return "scheduledAt must be a valid timestamp";
   if ((b["name"] as string).length > 200) return "name too long";
   if ((b["symptoms"] as string).length > 2000) return "symptoms too long";
   if (b["phone"] !== undefined && typeof b["phone"] !== "string") return "phone must be a string";
   if (b["address"] !== undefined && typeof b["address"] !== "string") return "address must be a string";
   if (b["additionalHelp"] !== undefined && typeof b["additionalHelp"] !== "string") return "additionalHelp must be a string";
   return null;
+}
+
+async function readCachedPhoneNumber(zaloUserId: string): Promise<string | null> {
+  const result = await dbWrite.query<{ phone: string | null }>(
+    "SELECT phone FROM zalo_contacts WHERE zalo_id = $1 LIMIT 1",
+    [zaloUserId],
+  );
+
+  const phone = result.rows[0]?.phone?.trim();
+  return phone ? phone : null;
+}
+
+async function upsertZaloContactCache(profile: ZaloGraphProfile, phone: string | null): Promise<void> {
+  const avatarUrl = profile.picture?.data?.url ?? null;
+
+  await dbWrite.query(
+    `INSERT INTO zalo_contacts (zalo_id, phone, display_name, avatar_url, raw_data, synced_at)
+     VALUES ($1, $2, $3, $4, $5, NOW())
+     ON CONFLICT (zalo_id) DO UPDATE SET
+       phone        = COALESCE(EXCLUDED.phone, zalo_contacts.phone),
+       display_name = EXCLUDED.display_name,
+       avatar_url   = EXCLUDED.avatar_url,
+       raw_data     = EXCLUDED.raw_data,
+       synced_at    = NOW()`,
+    [
+      profile.id,
+      phone,
+      profile.name ?? null,
+      avatarUrl,
+      JSON.stringify(profile),
+    ],
+  );
 }
 
 app.get("/health", (_req: Request, res: Response) => {
@@ -293,6 +355,100 @@ app.get("/api/v1/clinic/hours", async (_req: Request, res: Response) => {
   }
 });
 
+app.post(
+  "/api/v1/zalo/phone",
+  phoneResolveLimiter,
+  requireZaloAuth,
+  async (req: Request, res: Response): Promise<void> => {
+    const body = parseMiniAppPhoneResolveBody(req.body);
+
+    const profile = res.locals["zaloProfile"] as ZaloGraphProfile | undefined;
+    const accessToken = res.locals["zaloAccessToken"] as string | undefined;
+    const verifiedZaloUserId = res.locals["zaloUserId"] as string | undefined;
+
+    if (!profile || !accessToken || !verifiedZaloUserId) {
+      res.status(401).json({ ok: false, error: "Invalid or expired token" });
+      return;
+    }
+
+    try {
+      const cachedPhone = await readCachedPhoneNumber(verifiedZaloUserId);
+      if (cachedPhone) {
+        const response: MiniAppPhoneResolveResponse = {
+          ok: true,
+          data: {
+            phone: cachedPhone,
+            source: "cache",
+          },
+        };
+
+        res.json(response);
+        void upsertZaloContactCache(profile, cachedPhone).catch((err) => {
+          logger.warn("api", "Failed to refresh cached Zalo contact after response", {
+            zalo_user_id: verifiedZaloUserId,
+            message: String(err),
+          });
+        });
+        return;
+      }
+
+      const seedCache = upsertZaloContactCache(profile, null).catch((err) => {
+        logger.warn("api", "Failed to seed Zalo contact cache", {
+          zalo_user_id: verifiedZaloUserId,
+          message: String(err),
+        });
+      });
+
+      if (!body.token) {
+        const response: MiniAppPhoneResolveResponse = {
+          ok: true,
+          data: {
+            phone: null,
+            source: "unavailable",
+          },
+        };
+
+        res.json(response);
+        void seedCache;
+        return;
+      }
+
+      const phone = await fetchPhoneNumberFromZalo(accessToken, body.token);
+
+      logger.info("api", "Mini app phone resolved", {
+        zalo_user_id: verifiedZaloUserId,
+        cached: false,
+      });
+
+      const response: MiniAppPhoneResolveResponse = {
+        ok: true,
+        data: {
+          phone,
+          source: "zalo",
+        },
+      };
+
+      res.json(response);
+
+      void Promise.allSettled([seedCache, upsertZaloContactCache(profile, phone)]).then((results) => {
+        const persistResult = results[1];
+        if (persistResult.status === "rejected") {
+          logger.error("api", "Failed to persist resolved phone number", {
+            zalo_user_id: verifiedZaloUserId,
+            message: String(persistResult.reason),
+          });
+        }
+      });
+    } catch (err) {
+      logger.error("api", "Failed to resolve mini app phone number", {
+        zalo_user_id: verifiedZaloUserId,
+        message: String(err),
+      });
+      res.status(502).json({ ok: false, error: "Failed to resolve phone number" });
+    }
+  },
+);
+
 // POST /api/v1/appointments — Zalo-authenticated appointment submission
 // Flow: rate-limit → Zalo token verification → input validation → DB insert
 app.post(
@@ -306,15 +462,8 @@ app.post(
       return;
     }
 
-    const body = req.body as {
-      name: string;
-      symptoms: string;
-      date: string;
-      time: string;
-      phone?: string;
-      address?: string;
-      additionalHelp?: string;
-    };
+    const body = req.body as MiniAppAppointmentRequest;
+    const scheduled = splitScheduledAt(body.scheduledAt);
 
     const row: MiniAppAppointmentInsert = {
       id:               uuidv7(),
@@ -324,8 +473,8 @@ app.post(
       phone:            body.phone?.trim() ?? null,
       address:          body.address?.trim() ?? null,
       symptoms:         body.symptoms.trim(),
-      appointment_date: body.date,
-      appointment_time: body.time,
+      appointment_date: scheduled.date,
+      appointment_time: scheduled.time,
       additional_help:  body.additionalHelp?.trim() ?? null,
     };
 

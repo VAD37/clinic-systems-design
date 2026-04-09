@@ -1,22 +1,74 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAtomValue } from 'jotai';
-import { Calendar, Clock, User, Phone, MapPin, FileText, MessageSquareText, ClipboardList } from 'lucide-react';
+import { Calendar, Clock, User, Phone, MapPin, FileText, MessageSquareText, ClipboardList, LoaderCircle } from 'lucide-react';
 import { DayPicker } from 'react-day-picker';
 import 'react-day-picker/dist/style.css';
-import { closeApp } from 'zmp-sdk';
+import { useNavigate } from 'react-router-dom';
+import { authorize, getPhoneNumber, getSetting, getUserInfo } from 'zmp-sdk/apis';
 import { TRANSLATIONS, type Language } from '@/text';
-import { submitAppointment } from '@/utils/api';
+import { resolvePhoneNumber, submitAppointment } from '@/utils/api';
+import { formatScheduledAtForApi } from '@/utils/api-contract';
 import { ConfirmationDialog, type DialogState } from '@/components/confirmation-dialog';
 import { clinicConfigState } from '@/state';
 import { getSlotsForDate, getHoursForDate, getOverrideNote, buildClosedMatcher } from '@/utils/schedule';
 
+const PHONE_ALLOWED_CHARS_RE = /^[+\d\s().-]+$/;
+type AuthorizeScopes = NonNullable<Parameters<typeof authorize>[0]>['scopes'];
+type ZaloScope = NonNullable<AuthorizeScopes>[number];
+const SCOPE_USER_INFO: ZaloScope = 'scope.userInfo';
+const SCOPE_USER_PHONE: ZaloScope = 'scope.userPhonenumber';
+
+function isScopeGranted(value: unknown, scope: string): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const root = value as Record<string, unknown>;
+
+  if (typeof root[scope] === 'boolean') {
+    return root[scope] === true;
+  }
+
+  const authSetting = root.authSetting;
+  if (authSetting && typeof authSetting === 'object') {
+    const authObj = authSetting as Record<string, unknown>;
+    if (typeof authObj[scope] === 'boolean') return authObj[scope] === true;
+  }
+
+  return false;
+}
+
+// Soft check only: warns on unusual formats but does not block submit.
+function isLikelyPhoneNumber(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  if (!PHONE_ALLOWED_CHARS_RE.test(trimmed)) return false;
+
+  const firstPlusIndex = trimmed.indexOf('+');
+  if (firstPlusIndex > 0) return false;
+  if (firstPlusIndex === 0 && trimmed.slice(1).includes('+')) return false;
+
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 16) return false;
+
+  // Keep VN-friendly without strict parsing.
+  if (trimmed.startsWith('+84') || digits.startsWith('84')) {
+    return digits.length >= 9 && digits.length <= 12;
+  }
+  if (trimmed.startsWith('0')) {
+    return digits.length >= 9 && digits.length <= 11;
+  }
+
+  return true;
+}
+
 
 function AppointmentPage() {
+  const navigate = useNavigate();
   const config = useAtomValue(clinicConfigState);
   const [language, setLanguage] = useState<Language>('vi');
   const [selectedDate, setSelectedDate] = useState<Date>();
   const [selectedTime, setSelectedTime] = useState<string>('');
   const [dialogState, setDialogState] = useState<DialogState>('hidden');
+  const [hasPromptedQuickImport, setHasPromptedQuickImport] = useState(false);
+  const [isInitPhoneSyncLoading, setIsInitPhoneSyncLoading] = useState(false);
   const [formData, setFormData] = useState({
     name: '',
     phone: '',        // optional
@@ -26,6 +78,102 @@ function AppointmentPage() {
   });
 
   const t = (key: keyof typeof TRANSLATIONS) => TRANSLATIONS[key][language];
+  const showPhoneWarning = !!formData.phone.trim() && !isLikelyPhoneNumber(formData.phone);
+
+  const hydrateFromGrantedPermissions = async (
+    grantedInfo: boolean,
+    grantedPhone: boolean,
+  ): Promise<void> => {
+    let importedName = '';
+    let importedPhone = '';
+
+    if (grantedInfo) {
+      try {
+        const { userInfo } = await getUserInfo({ autoRequestPermission: false, avatarType: 'normal' });
+        importedName = userInfo?.name?.trim() ?? '';
+      } catch {
+        // continue without name
+      }
+    }
+
+    if (grantedPhone) {
+      try {
+        const { token } = await getPhoneNumber();
+        importedPhone = (await resolvePhoneNumber(token || undefined)) ?? '';
+      } catch {
+        importedPhone = '';
+      }
+    }
+
+    if (!importedName && !importedPhone) return;
+
+    setFormData((prev) => ({
+      ...prev,
+      name: prev.name.trim() ? prev.name : importedName,
+      phone: prev.phone.trim() ? prev.phone : importedPhone,
+    }));
+  };
+  // 2 seconds waiting effect from first time load if user provided access permission, to request phone number from server directly.
+  useEffect(() => {
+    let isMounted = true;
+
+    const initFromPermissions = async () => {
+      try {
+        const setting = await getSetting({});
+        const grantedInfo = isScopeGranted(setting, SCOPE_USER_INFO);
+        const grantedPhone = isScopeGranted(setting, SCOPE_USER_PHONE);
+        if (!grantedInfo && !grantedPhone) return;
+
+        let stopLoadingEarly: ReturnType<typeof setTimeout> | undefined;
+        if (grantedPhone) {
+          setIsInitPhoneSyncLoading(true);
+          stopLoadingEarly = setTimeout(() => {
+            if (isMounted) setIsInitPhoneSyncLoading(false);
+          }, 2_000);
+        }
+
+        await hydrateFromGrantedPermissions(grantedInfo, grantedPhone);
+
+        if (stopLoadingEarly) clearTimeout(stopLoadingEarly);
+        if (isMounted) setIsInitPhoneSyncLoading(false);
+      } catch {
+        if (isMounted) setIsInitPhoneSyncLoading(false);
+      }
+    };
+
+    void initFromPermissions();
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const requestZaloInfoOnce = () => {
+    if (hasPromptedQuickImport) return;
+    setHasPromptedQuickImport(true);
+
+    void (async () => {
+      try {
+        const setting = await getSetting({});
+        const grantedInfo = isScopeGranted(setting, SCOPE_USER_INFO);
+        const grantedPhone = isScopeGranted(setting, SCOPE_USER_PHONE);
+
+        if (grantedInfo || grantedPhone) {
+          await hydrateFromGrantedPermissions(grantedInfo, grantedPhone);
+          return;
+        }
+
+        const scopeResult = await authorize({ scopes: [SCOPE_USER_INFO, SCOPE_USER_PHONE] });
+        const approvedInfo = scopeResult[SCOPE_USER_INFO] === true;
+        const approvedPhone = scopeResult[SCOPE_USER_PHONE] === true;
+        if (approvedInfo || approvedPhone) {
+          await hydrateFromGrantedPermissions(approvedInfo, approvedPhone);
+        }
+      } catch {
+        // User can decline and continue manual input.
+      }
+    })();
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,28 +181,26 @@ function AppointmentPage() {
 
     setDialogState('pending');
 
-    await submitAppointment({
-      name: formData.name,
-      symptoms: formData.symptoms,
-      date: selectedDate.toISOString().split('T')[0],
-      time: selectedTime,
-      phone: formData.phone || undefined,
-      address: formData.address || undefined,
-      additionalHelp: formData.additionalHelp || undefined,
-    });
+    try {
+      await submitAppointment({
+        name: formData.name,
+        symptoms: formData.symptoms,
+        scheduledAt: formatScheduledAtForApi(selectedDate, selectedTime),
+        phone: formData.phone || undefined,
+        address: formData.address || undefined,
+        additionalHelp: formData.additionalHelp || undefined,
+      });
 
-    setDialogState('success');
-  };
-
-  const handleDialogClose = (succeeded: boolean) => {
-    if (succeeded) {
-      // Appointment confirmed — exit the miniapp
-      closeApp({});
-    } else {
-      // Something went wrong — just close the dialog so user can retry
-      setDialogState('hidden');
+      setDialogState('success');
+    } catch {
+      setDialogState('failure');
     }
   };
+
+  const handleSuccessClose = () => navigate('/');
+
+  // Failure: hide dialog so user can retry with their data still intact
+  const handleSupportClick = () => setDialogState('hidden');
 
   // Time slots and hours derived from server config (or defaults)
   const availableTimeSlots = selectedDate ? getSlotsForDate(selectedDate, config) : [];
@@ -72,7 +218,20 @@ function AppointmentPage() {
 
   return (
     <div className="bg-white">
-      <ConfirmationDialog state={dialogState} onClose={handleDialogClose} />
+      {isInitPhoneSyncLoading && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/35 px-6">
+          <div className="w-full max-w-xs rounded-2xl bg-white px-6 py-7 text-center shadow-2xl">
+            <LoaderCircle className="mx-auto h-10 w-10 animate-spin text-primary" strokeWidth={1.5} />
+            <p className="mt-3 text-sm text-gray-700">{language === 'vi' ? 'Dang lay thong tin...' : 'Fetching info...'}</p>
+          </div>
+        </div>
+      )}
+
+      <ConfirmationDialog
+        state={dialogState}
+        onSuccessClose={handleSuccessClose}
+        onSupportClick={handleSupportClick}
+      />
       <form onSubmit={handleSubmit} className="p-6 space-y-6">
         {/* Date Selection — language toggle lives here, right side */}
         <div>
@@ -184,6 +343,7 @@ function AppointmentPage() {
                 required
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                onFocus={requestZaloInfoOnce}
                 onInvalid={(e) => (e.target as HTMLInputElement).setCustomValidity(t('validationRequired'))}
                 onInput={(e) => (e.target as HTMLInputElement).setCustomValidity('')}
                 className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-focus"
@@ -203,9 +363,16 @@ function AppointmentPage() {
                 type="tel"
                 value={formData.phone}
                 onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
+                onFocus={requestZaloInfoOnce}
+                inputMode="tel"
+                autoComplete="tel"
+                aria-invalid={showPhoneWarning}
                 className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-focus"
-                placeholder={t('phone')}
+                placeholder={t('phoneHint')}
               />
+              {showPhoneWarning && (
+                <p className="mt-1 text-xs text-amber-700">{t('validationPhoneSoft')}</p>
+              )}
             </div>
 
             {/* Address — optional */}

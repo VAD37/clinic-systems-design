@@ -533,7 +533,11 @@ export type LogSource = "crawler" | "zalo-webhook" | "cron" | "sync" | "api";
 
 /** Response shape from GET https://graph.zalo.me/v2.0/me */
 export type ZaloGraphProfile = {
-  id:           string;   // unique user ID scoped to your Zalo App ID
+  // OA-scoped user ID — equals getUserInfo().id from the Mini App SDK.
+  // Unique per Zalo App; shared across all Mini Apps under the same App ID.
+  // This is the correct ID to store for ZNS / ZBS OA message sends.
+  // Do NOT confuse with getUserID() which returns a mini-app-only ID unusable for OA messaging.
+  id:           string;
   name:         string;
   error:        number;   // 0 = success
   message:      string;
@@ -543,10 +547,37 @@ export type ZaloGraphProfile = {
   };
 };
 
+/** Response shape from GET https://graph.zalo.me/v2.0/me/info */
+export type ZaloGraphPhoneResponse = {
+  error: number;
+  message: string;
+  data?: {
+    number?: string;
+  };
+};
+
+/** Request body for POST /api/v1/zalo/phone */
+export type MiniAppPhoneResolveRequest = {
+  // One-time token from getPhoneNumber() — omit when relying on cache.
+  // zaloUserId is NOT sent: the backend derives the OA-scoped user ID from the
+  // verified access token (graph.zalo.me/v2.0/me → profile.id), which is the same
+  // ID as getUserID() / getUserInfo().id and is the canonical key for ZNS/ZBS sends.
+  token?: string;
+};
+
+/** Response body for POST /api/v1/zalo/phone */
+export type MiniAppPhoneResolveResponse = {
+  ok: true;
+  data: {
+    phone: string | null;
+    source: "cache" | "zalo" | "unavailable";
+  };
+};
+
 /** Row type for miniapp_appointments table */
 export type MiniAppAppointment = {
   id:               string;       // UUIDv7
-  zalo_user_id:     string;
+  zalo_user_id:     string;       // OA-scoped user ID from getUserInfo().id — used for ZNS/ZBS sends
   zalo_name:        string | null;
   name:             string;
   phone:            string | null;
@@ -559,3 +590,13 @@ export type MiniAppAppointment = {
 };
 
 export type MiniAppAppointmentInsert = Omit<MiniAppAppointment, "created_at">;
+
+/** Request body for POST /api/v1/appointments */
+export type MiniAppAppointmentRequest = {
+  name: string;
+  symptoms: string;
+  scheduledAt: string;  // ISO 8601 timestamptz (e.g. 2026-04-09T16:30:00+07:00)
+  phone?: string;
+  address?: string;
+  additionalHelp?: string;
+};

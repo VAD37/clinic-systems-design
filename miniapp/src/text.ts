@@ -29,6 +29,11 @@ export const TEXT_DIALOG_SUCCESS_TITLE = 'Đặt lịch thành công!';
 export const TEXT_DIALOG_SUCCESS_SUBTITLE = 'Phòng khám sẽ nhắn tin xác nhận sớm nhất có thể.';
 export const TEXT_DIALOG_SUCCESS_CLOSE = 'Đóng';
 
+/** Dialog overlay — shown only when BOTH submit destinations fail */
+export const TEXT_DIALOG_FAILURE_TITLE = 'Yêu cầu chưa được ghi nhận.';
+export const TEXT_DIALOG_FAILURE_SUBTITLE = 'Vui lòng chat Zalo để được hỗ trợ thêm.';
+export const TEXT_DIALOG_FAILURE_SUPPORT = 'Chat Zalo hỗ trợ';
+
 // ── Route titles (rendered in Zalo's native top bar via router handle.title) ──
 
 /** router.tsx — Zalo native header title for the appointment booking page (/appointment) */
@@ -59,14 +64,21 @@ export const TRANSLATIONS = {
 
   /** Label + placeholder for the patient name input */
   name: {
-    vi: 'Người khám',
+    vi: 'Tên người khám',
     en: 'Patient name',
   },
+
 
   /** Label + placeholder for the phone number input */
   phone: {
     vi: 'Số liên lạc',
     en: 'Contact number',
+  },
+
+  /** Helper text shown under phone input with accepted examples */
+  phoneHint: {
+    vi: '0912345678, +84912345678',
+    en: '0912345678, +84912345678',
   },
 
   /** Label + placeholder for the address input */
@@ -109,6 +121,12 @@ export const TRANSLATIONS = {
   validationRequiredTextarea: {
     vi: 'Vui lòng mô tả lý do khám',
     en: 'Please describe your reason for visit',
+  },
+
+  /** Soft warning shown when phone format looks unusual (does not block submit) */
+  validationPhoneSoft: {
+    vi: 'Bạn kiểm tra số điện thoại lại nhé',
+    en: 'This contact number looks unusual, but you can still submit your booking.',
   },
 
   /** Time-slot group label shown on weekdays (afternoon sessions only) */
