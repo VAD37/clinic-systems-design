@@ -6,8 +6,13 @@
  *   2. Backend checks the cached phone in `zalo_contacts`.
  *   3. On cache miss, the backend exchanges the one-time `getPhoneNumber()` token
  *      via Zalo Graph API and stores the result for later reuse.
+ *
+ * Auth note — Zalo uses different schemes per endpoint:
+ *   /v2.0/me       → appsecret_proof: HMAC-SHA256(access_token, app_secret)
+ *   /v2.0/me/info  → secret_key: <raw app secret>
  */
 
+import { config } from "../../shared/config.js";
 import { computeAppSecretProof } from "./verify-token.js";
 import type {
   MiniAppPhoneResolveRequest,
@@ -62,6 +67,7 @@ export async function fetchPhoneNumberFromZalo(
     headers: {
       access_token: accessToken,
       code: token,
+      secret_key: config.zalo.secretKey(),
       appsecret_proof: computeAppSecretProof(accessToken),
     },
   });

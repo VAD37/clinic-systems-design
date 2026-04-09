@@ -8,6 +8,7 @@ import type {
 export const BACKEND_ENDPOINTS = {
   clinicHours: "/api/v1/clinic/hours",
   appointments: "/api/v1/appointments",
+  zaloUser:  "/api/v1/zalo/user",
   zaloPhone: "/api/v1/zalo/phone",
 } as const;
 

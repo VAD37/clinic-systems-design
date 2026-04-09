@@ -3,8 +3,7 @@ import { useAtomValue } from 'jotai';
 import { Calendar, Clock, User, Phone, MapPin, FileText, MessageSquareText, ClipboardList, LoaderCircle } from 'lucide-react';
 import { DayPicker } from 'react-day-picker';
 import 'react-day-picker/dist/style.css';
-import { useNavigate } from 'react-router-dom';
-import { authorize, getPhoneNumber, getSetting, getUserInfo } from 'zmp-sdk/apis';
+import { authorize, closeApp, getPhoneNumber, getSetting, getUserInfo } from 'zmp-sdk/apis';
 import { TRANSLATIONS, type Language } from '@/text';
 import { resolvePhoneNumber, submitAppointment } from '@/utils/api';
 import { formatScheduledAtForApi } from '@/utils/api-contract';
@@ -61,7 +60,6 @@ function isLikelyPhoneNumber(value: string): boolean {
 
 
 function AppointmentPage() {
-  const navigate = useNavigate();
   const config = useAtomValue(clinicConfigState);
   const [language, setLanguage] = useState<Language>('vi');
   const [selectedDate, setSelectedDate] = useState<Date>();
@@ -98,8 +96,8 @@ function AppointmentPage() {
 
     if (grantedPhone) {
       try {
-        const { token } = await getPhoneNumber();
-        importedPhone = (await resolvePhoneNumber(token || undefined)) ?? '';
+        const { token: phoneToken } = await getPhoneNumber();
+        importedPhone = (await resolvePhoneNumber(phoneToken || undefined)) ?? '';
       } catch {
         importedPhone = '';
       }
@@ -197,7 +195,7 @@ function AppointmentPage() {
     }
   };
 
-  const handleSuccessClose = () => navigate('/');
+  const handleSuccessClose = () => { void closeApp(); };
 
   // Failure: hide dialog so user can retry with their data still intact
   const handleSupportClick = () => setDialogState('hidden');

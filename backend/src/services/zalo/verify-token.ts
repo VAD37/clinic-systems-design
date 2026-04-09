@@ -11,6 +11,7 @@
 import { createHmac } from "node:crypto";
 import { config } from "../../shared/config.js";
 import type { ZaloGraphProfile } from "../../shared/schema.js";
+import { logger } from "../../shared/logger.js";
 
 const ZALO_GRAPH_URL = "https://graph.zalo.me/v2.0/me";
 const FIELDS = "id,name,picture";
@@ -48,8 +49,9 @@ export async function verifyZaloToken(accessToken: string): Promise<ZaloGraphPro
   if (!res.ok) {
     throw new Error(`Zalo Graph API returned HTTP ${res.status}`);
   }
-
-  const body = await res.json() as ZaloGraphProfile;
+  const rawText = await res.text();
+  logger.info("zalo", "Zalo Graph API response body", { body: rawText });
+  const body = JSON.parse(rawText) as ZaloGraphProfile;
 
   if (body.error !== 0) {
     throw new Error(`Zalo token validation failed: ${body.message} (error=${body.error})`);

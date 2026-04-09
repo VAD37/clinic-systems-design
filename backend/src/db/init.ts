@@ -86,6 +86,11 @@ async function ensureReaderUser(pool: import("pg").Pool): Promise<void> {
   // Write access for API-owned tables only
   await pool.query(`GRANT INSERT, UPDATE ON miniapp_appointments TO clinic_api`);
   await pool.query(`GRANT INSERT, UPDATE ON zalo_contacts TO clinic_api`);
+  // Sequence access — required for INSERT on tables with serial/auto-increment columns
+  await pool.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO clinic_api`);
+  await pool.query(
+    `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO clinic_api`,
+  );
   console.log("[db:init] clinic_api grants applied ✓");
 }
 

@@ -535,8 +535,7 @@ export type LogSource = "crawler" | "zalo-webhook" | "cron" | "sync" | "api";
 export type ZaloGraphProfile = {
   // OA-scoped user ID — equals getUserInfo().id from the Mini App SDK.
   // Unique per Zalo App; shared across all Mini Apps under the same App ID.
-  // This is the correct ID to store for ZNS / ZBS OA message sends.
-  // Do NOT confuse with getUserID() which returns a mini-app-only ID unusable for OA messaging.
+  // This is the correct ID to store for ZNS / ZBS OA message sends.  
   id:           string;
   name:         string;
   error:        number;   // 0 = success

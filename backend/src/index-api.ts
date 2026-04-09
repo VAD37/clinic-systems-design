@@ -214,9 +214,10 @@ async function requireZaloAuth(
     return;
   }
   const accessToken = auth.slice(7);
+  //log token for debugging.
+  logger.info("api", "Verifying Zalo token", { token: accessToken });
   try {
     const profile = await verifyZaloToken(accessToken);
-    res.locals["zaloAccessToken"] = accessToken;
     res.locals["zaloProfile"] = profile;
     res.locals["zaloUserId"] = profile.id;
     res.locals["zaloName"]   = profile.name ?? null;
@@ -391,8 +392,9 @@ app.post(
   async (req: Request, res: Response): Promise<void> => {
     const body = parseMiniAppPhoneResolveBody(req.body);
     const profile = res.locals["zaloProfile"] as ZaloGraphProfile;
-    const accessToken = res.locals["zaloAccessToken"] as string;
     const verifiedZaloUserId = res.locals["zaloUserId"] as string;
+    // Read directly from the request — requireZaloAuth already verified it, no need to store it
+    const accessToken = (req.headers["authorization"] as string).slice(7);
 
     try {
       const cachedPhone = await readCachedPhoneNumber(verifiedZaloUserId);

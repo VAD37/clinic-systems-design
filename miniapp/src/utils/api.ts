@@ -6,6 +6,7 @@
 // ============================================================================
 
 import { getAccessToken } from 'zmp-sdk';
+import { getUserInfo } from 'zmp-sdk/apis';
 import type { ClinicConfig } from './schedule';
 import { DEFAULT_CLINIC_CONFIG } from './schedule';
 import {
@@ -54,15 +55,53 @@ async function getZaloAccessToken(): Promise<string | null> {
 }
 
 /**
+ * Notify the backend that the user opened the app.
+ * Server upserts the Zalo profile into zalo_contacts — fire and forget.
+ * Two tokens involved: access token (auth) is all this endpoint needs.
+ */
+export async function trackUser(): Promise<void> {
+  try {
+    const accessToken = await getZaloAccessToken();
+    if (!accessToken) return;
+
+    await fetch(`${BACKEND_URL}${BACKEND_ENDPOINTS.zaloUser}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({}),
+    });
+  } catch {
+    // Non-critical — server will re-track on the next authenticated request
+  }
+}
+
+/**
  * Resolve a Zalo phone number via the backend.
- * The backend derives the user ID from the verified access token — no need to send it explicitly.
- * Optionally passes the one-time getPhoneNumber() token for a fresh lookup on cache miss.
+ * Requires two separate tokens:
+ *   - access token (from getAccessToken) → Authorization header, proves identity
+ *   - phone token (from getPhoneNumber)  → body.token, one-time grant for phone lookup
+ * Also sends userId from getUserInfo as a cross-check when available.
  * Returns null on any failure so callers can fall back to manual input.
  */
-export async function resolvePhoneNumber(token?: string): Promise<string | null> {
+export async function resolvePhoneNumber(phoneToken?: string): Promise<string | null> {
   try {
     const accessToken = await getZaloAccessToken();
     if (!accessToken) return null;
+
+    // Best-effort: include userId as cross-check without blocking on permission
+    let userId: string | undefined;
+    try {
+      const { userInfo } = await getUserInfo({ autoRequestPermission: false, avatarType: 'normal' });
+      userId = userInfo?.id ?? undefined;
+    } catch {
+      // Permission not yet granted — omit userId
+    }
+
+    const body: { token?: string; userId?: string } = {};
+    if (phoneToken) body.token = phoneToken;
+    if (userId) body.userId = userId;
 
     const res = await fetch(`${BACKEND_URL}${BACKEND_ENDPOINTS.zaloPhone}`, {
       method: 'POST',
@@ -70,7 +109,7 @@ export async function resolvePhoneNumber(token?: string): Promise<string | null>
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${accessToken}`,
       },
-      body: JSON.stringify(token ? { token } : {}),
+      body: JSON.stringify(body),
     });
     if (!res.ok) return null;
 
