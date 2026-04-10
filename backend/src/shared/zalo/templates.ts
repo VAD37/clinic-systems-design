@@ -21,7 +21,8 @@ import { isZaloMockEnabled, MOCK_PHONE, MOCK_UID } from "../db/zalo-mock";
 
 // ── Registered template IDs ─────────────────────────────────────────────────
 
-const TEMPLATE_ID = {
+/** Hardcoded ZBS template IDs. Empty string = not yet registered → sends will be skipped. */
+export const TEMPLATE_ID = {
   examConfirm:         "563442",
   postCheckup:         "563759",
   appointmentReminder: "", // TODO: register template and fill ID

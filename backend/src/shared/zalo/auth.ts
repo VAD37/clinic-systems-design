@@ -181,24 +181,3 @@ export async function refreshTokens(): Promise<void> {
 export function invalidateCache(): void {
   cachedToken = null;
 }
-
-// ── Template secrets helper ──────────────────────────────────────────────────
-
-interface TemplateFile {
-  prescription_table: string;
-  prescription_short: string;
-  prescription_extra: string;
-  reminder:           string;
-  postCheckup:        string;
-}
-
-export async function readTemplates(): Promise<TemplateFile> {
-  const p = resolve(config.zalo.secretsDir, "zalo-templates.json");
-  const raw = await readFile(p, "utf-8");
-  return JSON.parse(raw) as TemplateFile;
-}
-
-export async function writeTemplates(templates: TemplateFile): Promise<void> {
-  const p = resolve(config.zalo.secretsDir, "zalo-templates.json");
-  await writeFile(p, JSON.stringify(templates, null, 2) + "\n", "utf-8");
-}

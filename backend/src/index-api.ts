@@ -496,7 +496,7 @@ app.post(
             symptoms, scheduled_at, additional_help, confirmation_id)
          SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9, next_id.cid
          FROM next_id
-         ON CONFLICT (zalo_user_id, (scheduled_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
+         ON CONFLICT (zalo_user_id, ((scheduled_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date))
          DO UPDATE SET
            zalo_name       = EXCLUDED.zalo_name,
            name            = EXCLUDED.name,

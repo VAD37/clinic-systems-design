@@ -24,7 +24,6 @@ import {
 import type { WorkflowEventWithPatient }  from "../../shared/db/workflows";
 import { parseEventPayload }              from "./event-schemas";
 import { defaultZaloSend, type ZaloSendFn } from "./zalo-delivery";
-import { sendExamConfirm }                from "../../shared/zalo/templates";
 
 const SVC = "workflow:prescription-delivery";
 
@@ -92,49 +91,27 @@ export async function handlePrescriptionDelivery(
     const doctorName   = infoRes.rows[0]?.doctor_name ?? "";
     const nextExamDate = payload.next_exam_date_iso ? new Date(payload.next_exam_date_iso) : null;
 
-    // ── Send notification ─────────────────────────────────────────────────────
-    // OA path (free): plain text if patient has a linked zalo_contact_id.
-    // ZBS fallback (paid): examConfirm template 563442 if phone-only.
-    let msgId: string | null = null;
+    // ── Send ZBS notification (template 563442 — examConfirm) ────────────────
+    const nextDateStr = nextExamDate
+      ? nextExamDate.toLocaleDateString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })
+      : "chưa có lịch";
 
-    if (event.client_zalo_contact_id) {
-      // OA text — free, no template required
-      const text = [
-        `📋 Đơn thuốc mới tại phòng khám`,
-        `Mã đơn: ${event.prescription_code}`,
-        `Bệnh nhân: ${event.client_full_name}`,
-        event.client_phone_normalized ? `SĐT: ${event.client_phone_normalized}` : null,
-        nextExamDate
-          ? `Hẹn tái khám: ${nextExamDate.toLocaleDateString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })}`
-          : null,
-      ].filter(Boolean).join("\n");
+    const msgId = await zaloSend(
+      null,
+      event.client_phone_normalized,
+      event.prescription_code,
+      "examConfirm",
+      {
+        customer_name: event.client_full_name ?? "Bệnh nhân",
+        id:            event.prescription_code,
+        doctor_name:   doctorName || "Bác sĩ phòng khám",
+        next_date:     nextDateStr,
+      },
+    );
 
-      msgId = await zaloSend(event.client_zalo_contact_id, event.client_phone_normalized, text);
-    } else if (event.client_phone_normalized) {
-      // ZBS paid template 563442 — requires doctor_name and next_date
-      try {
-        const nextDateStr = nextExamDate
-          ? nextExamDate.toLocaleDateString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })
-          : "chưa có lịch";
-        msgId = await sendExamConfirm(
-          { phone: event.client_phone_normalized },
-          {
-            customer_name: event.client_full_name ?? "Bệnh nhân",
-            id:            event.prescription_code,
-            doctor_name:   doctorName || "Bác sĩ phòng khám",
-            next_date:     nextDateStr,
-          },
-        );
-      } catch (err) {
-        logger.warn(SVC, `${event.id} ZBS send failed — continuing to schedule next event`, {
-          error: String(err),
-        });
-      }
-    }
-
-    if (msgId === null && !event.client_phone_normalized && !event.client_zalo_contact_id) {
-      logger.warn(SVC, `${event.id} skipped: no contact info for patient_id=${event.patient_id}`);
-      await markEventFailed(event.id, "no zalo contact or phone");
+    if (msgId === null) {
+      logger.warn(SVC, `${event.id} skipped: no phone or template not registered for patient_id=${event.patient_id}`);
+      await markEventFailed(event.id, "no phone or template not registered");
       return;
     }
 

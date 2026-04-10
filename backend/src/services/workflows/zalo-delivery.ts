@@ -1,23 +1,35 @@
 /**
- * zalo-delivery.ts — Injectable Zalo send helper for workflow event handlers.
+ * zalo-delivery.ts — Injectable ZBS template send helper for workflow event handlers.
  *
- * In production: use defaultZaloSend (real Zalo API).
+ * In production: use defaultZaloSend (real Zalo ZBS API).
  * In tests:      inject a mock created with createMockZaloSend().
  *
- * Delivery priority (cheapest first):
- *   1. Direct OA text — free (requires OA follow + 48h CS window)
- *   2. ZBS template via phone — paid per message (fallback)
- *   3. Skip + log — no contact info
+ * All workflow sends are ZBS templates only (paid per message).
+ * Template IDs are hardcoded in shared/zalo/templates.ts — empty string = not yet registered.
+ * A missing template ID is logged as WARN and returns null (event proceeds to scheduled next step).
  */
 
-import { sendText, sendTemplate } from "../../shared/zalo/send";
-import { readTemplates }          from "../../shared/zalo/auth";
-import { logger }                 from "../../shared/logger";
+import { sendTemplate }  from "../../shared/zalo/send";
+import { TEMPLATE_ID }   from "../../shared/zalo/templates";
+import { logger }        from "../../shared/logger";
 import { isZaloMockEnabled, MOCK_PHONE, MOCK_UID } from "../../shared/db/zalo-mock";
 
 const SVC = "workflows:zalo-delivery";
 
-export type TemplateType = "prescription_table" | "prescription_short" | "prescription_extra" | "reminder" | "postCheckup";
+/**
+ * Maps the workflow-level template name to a registered ZBS template ID.
+ * Mirrors TEMPLATE_ID keys in shared/zalo/templates.ts.
+ *   "examConfirm" — prescription notification (563442)
+ *   "reminder"    — 1-day appointment reminder (appointmentReminder, empty until registered)
+ *   "postCheckup" — 3-day post-exam follow-up  (563759)
+ */
+export type TemplateType = "examConfirm" | "reminder" | "postCheckup";
+
+const WORKFLOW_TEMPLATE: Record<TemplateType, string> = {
+  examConfirm:  TEMPLATE_ID.examConfirm,
+  reminder:     TEMPLATE_ID.appointmentReminder,
+  postCheckup:  TEMPLATE_ID.postCheckup,
+};
 
 export type ZaloSendFn = (
   zaloContactId:   string | null,
@@ -28,10 +40,8 @@ export type ZaloSendFn = (
 ) => Promise<string | null>;
 
 /**
- * Default production sender.
- * 1. Direct OA text if patient has a linked zalo_contact_id (free).
- * 2. ZBS template fallback if phone only (paid per message).
- * 3. Returns null if no contact info.
+ * Default production sender — ZBS template only (paid per message).
+ * Resolves templateType to a hardcoded ID; skips with WARN if ID is empty (not yet registered).
  */
 export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text, templateType, templateParams) => {
   // Mock mode: redirect all messages to the test account
@@ -41,23 +51,22 @@ export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text, te
     phone         = MOCK_PHONE;
   }
 
-  if (zaloContactId) {
-    return sendText(zaloContactId, text);
-  }
-  if (phone && templateType) {
-    const templates = await readTemplates();
-    const templateId = templates[templateType];
-    if (!templateId) {
-      logger.warn(SVC, `No ZBS template ID for "${templateType}" — cannot send via phone`);
-      return null;
-    }
-    return sendTemplate(phone, templateId, templateParams ?? { message: text });
-  }
-  if (phone) {
-    logger.warn(SVC, "Phone available but no templateType specified — cannot send ZBS template");
+  if (!phone) {
+    logger.warn(SVC, "No phone number — cannot send ZBS template");
     return null;
   }
-  return null;
+  if (!templateType) {
+    logger.warn(SVC, "No templateType specified — cannot send ZBS template");
+    return null;
+  }
+
+  const templateId = WORKFLOW_TEMPLATE[templateType];
+  if (!templateId) {
+    logger.warn(SVC, `ZBS template "${templateType}" has no registered ID — skipping send`);
+    return null;
+  }
+
+  return sendTemplate(phone, templateId, templateParams ?? {});
 };
 
 /**
