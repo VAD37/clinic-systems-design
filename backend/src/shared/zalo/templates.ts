@@ -51,7 +51,7 @@ export interface ExamConfirmParams extends Record<string, unknown> {
   customer_name: string; // Bệnh nhân
   id:            string; // Mã đơn
   doctor_name:   string; // Bác sĩ
-  next_date:     string; // Hẹn tái khám (DD/MM/YYYY)
+  next_date:     Date;   // Hẹn tái khám → auto-formatted DD/MM/YYYY
 }
 
 /**
@@ -66,8 +66,8 @@ export interface ExamConfirmParams extends Record<string, unknown> {
 export interface PostCheckupParams extends Record<string, unknown> {
   customer_name: string; // Xin chào <customer_name>
   doctor_name:   string; // Bác sĩ <doctor_name>
-  next_date:     string; // Lịch hẹn tái khám (DD/MM/YYYY)
-  date:          string; // Ngày khám (DD/MM/YYYY)
+  next_date:     Date;   // Lịch hẹn tái khám → auto-formatted DD/MM/YYYY
+  date:          Date;   // Ngày khám → auto-formatted DD/MM/YYYY
   id:            string; // Mã khám
 }
 
@@ -79,10 +79,10 @@ export interface PostCheckupParams extends Record<string, unknown> {
  *   Bệnh nhân: <customer_name>
  */
 export interface AppointmentReminderParams extends Record<string, unknown> {
-  customer_name: string; // Tên bệnh nhân
-  booking_date:  string; // Ngày hẹn khám (DD/MM/YYYY)
-  booking_time: string; // Giờ hẹn khám (HH:MM)
-  confirmation_id: string; // Mã xác nhận (1,2,3,4, etc)
+  customer_name:   string; // Tên bệnh nhân
+  booking_date:    Date;   // Ngày hẹn khám → auto-formatted DD/MM/YYYY
+  booking_time:    string; // Giờ hẹn khám (HH:MM)
+  confirmation_id: string; // Mã xác nhận
 }
 
 /**
@@ -92,10 +92,32 @@ export interface AppointmentReminderParams extends Record<string, unknown> {
  *   Lịch hẹn của <customer_name> vào ngày <booking_date> lúc <booking_time> đã được xác nhận.
  */
 export interface ScheduleConfirmParams extends Record<string, unknown> {
-  customer_name: string; // Tên bệnh nhân
-  booking_date:          string; // Ngày hẹn (DD/MM/YYYY)
-  booking_time:          string; // Giờ hẹn (HH:MM)
-  confirmation_id: string; // Mã xác nhận (1,2,3,4, etc)
+  customer_name:   string; // Tên bệnh nhân
+  booking_date:    Date;   // Ngày hẹn → auto-formatted DD/MM/YYYY
+  booking_time:    string; // Giờ hẹn (HH:MM)
+  confirmation_id: string; // Mã xác nhận
+}
+
+// ── Date formatting ──────────────────────────────────────────────────────────
+
+/** Format a Date as DD/MM/YYYY in Vietnam timezone (UTC+7). */
+function formatVnDate(d: Date): string {
+  const vn = new Date(d.getTime() + 7 * 3600_000);
+  const dd = String(vn.getUTCDate()).padStart(2, "0");
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, "0");
+  return `${dd}/${mm}/${vn.getUTCFullYear()}`;
+}
+
+/** Shallow-clone params, converting any Date values in the named fields to DD/MM/YYYY strings. */
+function formatDateFields(
+  params: Record<string, unknown>,
+  fields: string[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...params };
+  for (const f of fields) {
+    if (out[f] instanceof Date) out[f] = formatVnDate(out[f] as Date);
+  }
+  return out;
 }
 
 // ── Null/empty guard ─────────────────────────────────────────────────────────
@@ -166,8 +188,9 @@ export async function sendExamConfirm(
   recipient: ZaloRecipient,
   params:    ExamConfirmParams,
 ): Promise<string> {
-  assertAllFields(params, "ExamConfirm/563442");
-  return dispatch(recipient, TEMPLATE_ID.examConfirm, params);
+  const p = formatDateFields(params, ["next_date"]);
+  assertAllFields(p, "ExamConfirm/563442");
+  return dispatch(recipient, TEMPLATE_ID.examConfirm, p);
 }
 
 /**
@@ -181,8 +204,9 @@ export async function sendPostCheckup(
   recipient: ZaloRecipient,
   params:    PostCheckupParams,
 ): Promise<string> {
-  assertAllFields(params, "PostCheckup/563759");
-  return dispatch(recipient, TEMPLATE_ID.postCheckup, params);
+  const p = formatDateFields(params, ["next_date", "date"]);
+  assertAllFields(p, "PostCheckup/563759");
+  return dispatch(recipient, TEMPLATE_ID.postCheckup, p);
 }
 
 /**
@@ -196,8 +220,9 @@ export async function sendAppointmentReminder(
   recipient: ZaloRecipient,
   params:    AppointmentReminderParams,
 ): Promise<string> {
-  assertAllFields(params, "AppointmentReminder/550633");
-  return dispatch(recipient, TEMPLATE_ID.appointmentReminder, params);
+  const p = formatDateFields(params, ["booking_date"]);
+  assertAllFields(p, "AppointmentReminder/550633");
+  return dispatch(recipient, TEMPLATE_ID.appointmentReminder, p);
 }
 
 /**
@@ -211,6 +236,7 @@ export async function sendScheduleConfirm(
   recipient: ZaloRecipient,
   params:    ScheduleConfirmParams,
 ): Promise<string> {
-  assertAllFields(params, "ScheduleConfirm/565519");
-  return dispatch(recipient, TEMPLATE_ID.scheduleConfirm, params);
+  const p = formatDateFields(params, ["booking_date"]);
+  assertAllFields(p, "ScheduleConfirm/565519");
+  return dispatch(recipient, TEMPLATE_ID.scheduleConfirm, p);
 }

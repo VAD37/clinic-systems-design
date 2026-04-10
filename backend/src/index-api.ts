@@ -526,10 +526,6 @@ app.post(
 
       // Fire-and-forget: send schedule confirmation Zalo message (template 565519)
       const vnScheduled = new Date(body.scheduledAt);
-      const booking_date = new Intl.DateTimeFormat("en-GB", {
-        timeZone: "Asia/Ho_Chi_Minh",
-        day: "2-digit", month: "2-digit", year: "numeric",
-      }).format(vnScheduled);
       const booking_time = new Intl.DateTimeFormat("en-GB", {
         timeZone: "Asia/Ho_Chi_Minh",
         hour: "2-digit", minute: "2-digit", hour12: false,
@@ -540,7 +536,7 @@ app.post(
       };
       void sendScheduleConfirm(msgRecipient, {
         customer_name:   row.name,
-        booking_date,
+        booking_date:    vnScheduled,
         booking_time,
         confirmation_id: String(saved.confirmation_id),
       }).catch((err: unknown) => {

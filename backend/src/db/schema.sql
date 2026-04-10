@@ -1,6 +1,6 @@
 -- ============================================================
 -- Clinic Database Schema
--- Version: 0.13.0
+-- Version: 0.17.0
 --
 -- All statements use IF NOT EXISTS / ON CONFLICT — safe to run multiple times.
 -- Run via: npm run db:init (from backend/) or make db-init (from root)
@@ -48,16 +48,6 @@ CREATE TABLE IF NOT EXISTS clients (
   created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
   updated_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
-
--- Existing deployments: add/convert exam date columns.
--- ADD COLUMN IF NOT EXISTS: no-op if column already exists (fresh DB already has TIMESTAMPTZ from CREATE TABLE).
--- ALTER COLUMN TYPE: converts TEXT → TIMESTAMPTZ for databases that used the old TEXT column type.
---   If the column is already TIMESTAMPTZ this is a safe no-op cast.
-ALTER TABLE clients ADD COLUMN IF NOT EXISTS last_examination_date TIMESTAMPTZ;
-ALTER TABLE clients ADD COLUMN IF NOT EXISTS next_examination_date TIMESTAMPTZ;
-ALTER TABLE clients ADD COLUMN IF NOT EXISTS last_diagnosis TEXT;
-ALTER TABLE clients ALTER COLUMN last_examination_date TYPE TIMESTAMPTZ USING last_examination_date::timestamptz;
-ALTER TABLE clients ALTER COLUMN next_examination_date TYPE TIMESTAMPTZ USING next_examination_date::timestamptz;
 
 -- ── 3. Vietmis Patients ───────────────────────────────────────────────────────
 -- Raw patient profiles scraped from /patient/{BN...} pages.
@@ -118,19 +108,7 @@ CREATE TABLE IF NOT EXISTS vietmis_prescriptions (
 CREATE INDEX IF NOT EXISTS vpresc_patient_id_idx ON vietmis_prescriptions (vietmis_patient_id)
   WHERE vietmis_patient_id IS NOT NULL;
 
--- Existing deployments: rename BIGINT unix columns to TIMESTAMPTZ.
--- ADD COLUMN IF NOT EXISTS is safe on both fresh and upgraded databases.
--- v_clients_clinical (deprecated, removed in v0.10.0) referenced the old columns;
--- drop it so the DROP COLUMN below succeeds on upgraded databases.
--- DROP COLUMN IF EXISTS automatically drops any index on the old column;
--- CREATE INDEX IF NOT EXISTS then (re)creates the index on the new column.
-DROP VIEW IF EXISTS v_clients_clinical;
-ALTER TABLE vietmis_prescriptions ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ;
-ALTER TABLE vietmis_prescriptions ADD COLUMN IF NOT EXISTS next_exam_date_at TIMESTAMPTZ;
-ALTER TABLE vietmis_prescriptions DROP COLUMN IF EXISTS created_at_unix;
-ALTER TABLE vietmis_prescriptions DROP COLUMN IF EXISTS next_exam_date;
-
--- Latest-prescription lookup index for v_clients_clinical (one newest row per patient_code)
+-- Latest-prescription lookup index (one newest row per patient_code)
 CREATE INDEX IF NOT EXISTS vpresc_patient_latest_idx
   ON vietmis_prescriptions (patient_code, created_at DESC NULLS LAST, id DESC);
 
@@ -270,25 +248,7 @@ CREATE INDEX IF NOT EXISTS pwe_type_status_idx    ON patient_workflow_events (ev
 -- Seed data (clinic_config defaults + settings toggles) lives in backend/src/db/seed.ts.
 -- Only the poll cursor is omitted from that file because its value changes at runtime.
 
--- ── 10. v_clients_clinical — DEPRECATED, removed in v0.10.0 ─────────────────
--- Dropped above in the migration guard (DROP VIEW IF EXISTS v_clients_clinical).
-
--- ── 11. Gender enum: 'unknown' → 'other' (v0.9.3) ────────────────────────────
--- Migrate existing rows and update CHECK constraint to include 'other'.
-
-DO $$
-BEGIN
-  UPDATE vietmis_patients SET gender = 'other' WHERE gender = 'unknown';
-
-  ALTER TABLE vietmis_patients DROP CONSTRAINT IF EXISTS vietmis_patients_gender_check;
-  ALTER TABLE vietmis_patients
-    ADD CONSTRAINT vietmis_patients_gender_check
-    CHECK (gender IN ('male', 'female', 'other'));
-EXCEPTION WHEN OTHERS THEN NULL;
-END
-$$;
-
--- ── 12. Scheduler Run Log (v0.11.0) ──────────────────────────────────────────
+-- ── 10. Scheduler Run Log ────────────────────────────────────────────────────
 -- Persistent record of every cron job execution: timing, outcome, and summary.
 -- Used for startup recovery (detect stale jobs on server restart) and operational visibility.
 
@@ -307,7 +267,7 @@ CREATE TABLE IF NOT EXISTS scheduler_run_log (
 CREATE INDEX IF NOT EXISTS srl_job_started_idx
   ON scheduler_run_log (job_name, started_at DESC);
 
--- ── Vietmis Medicines catalog \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+-- ── 11. Vietmis Medicines catalog ────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS vietmis_medicines (
   id                  BIGSERIAL    PRIMARY KEY,
@@ -337,10 +297,7 @@ CREATE TABLE IF NOT EXISTS vietmis_medicines (
 
 -- ── Version bump \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.13.0')
-ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();
-
--- ── 13. Mini App Appointments (v0.14.0+) ─────────────────────────────────────
+-- ── 11. Mini App Appointments ────────────────────────────────────────────────
 -- Appointment requests submitted from the Zalo Mini App.
 -- zalo_user_id is verified server-side against Zalo Open API before insert.
 -- confirmation_id: daily sequential integer (1, 2, 3...) per appointment date.
@@ -370,7 +327,7 @@ CREATE INDEX IF NOT EXISTS miniapp_appt_scheduled_idx
 CREATE UNIQUE INDEX IF NOT EXISTS miniapp_appt_user_day_idx
   ON miniapp_appointments (zalo_user_id, ((scheduled_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date));
 
--- ── 15. Prescription notification toggle (v0.17.0) ───────────────────────────
+-- ── 12. Prescription notification toggle ─────────────────────────────────────
 INSERT INTO settings (key_name, enabled, description)
 VALUES (
   'workflow_prescription_notification_enabled',

@@ -57,6 +57,9 @@ docs/agents/screenshots/
 # Git worktrees
 .worktrees/
 
+# Backup dumps (bind-mounted from backup container)
+backups/
+
 # private
 
 .secrets/

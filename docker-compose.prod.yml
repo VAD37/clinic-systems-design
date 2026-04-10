@@ -219,7 +219,7 @@ services:
       DB_HOST: db
     volumes:
       - cache_data:/data/cache
-      - ./secrets:/data/secrets:ro
+      - ./.secrets:/data/secrets:ro
     networks:
       - prodnet
     labels:
@@ -257,7 +257,7 @@ services:
       RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY}
       RCLONE_CONFIG_R2_ENDPOINT: https://${CF_ACCOUNT_ID}.r2.cloudflarestorage.com
     volumes:
-      - backup_data:/backups
+      - ./backups:/backups
     networks:
       - prodnet
 
@@ -286,7 +286,7 @@ services:
       REDIS_URL: redis://redis:6379
       ZALO_SECRETS_DIR: /data/secrets
     volumes:
-      - ./secrets:/data/secrets:ro
+      - ./.secrets:/data/secrets:ro
     networks:
       - prodnet
     labels:
@@ -320,9 +320,10 @@ services:
       DB_HOST: db
       MINIO_ENDPOINT: http://minio:9000
       ZALO_SECRETS_DIR: /data/secrets
+      VIETMIS_SESSION_FILE: /data/cache/.vietmis-session.json
     volumes:
       - cache_data:/data/cache
-      - ./secrets:/data/secrets:rw
+      - ./.secrets:/data/secrets:rw
     networks:
       - prodnet
     # Not exposed via Traefik — internal only
@@ -336,4 +337,3 @@ volumes:
   nocodb_data:
   minio_data:
   cache_data:
-  backup_data:

@@ -24,6 +24,7 @@ import {
 import type { WorkflowEventWithPatient }  from "../../shared/db/workflows";
 import { parseEventPayload }              from "./event-schemas";
 import { defaultZaloSend, type ZaloSendFn } from "./zalo-delivery";
+import { formatVnDate }                    from "./message-formatters";
 
 const SVC = "workflow:prescription-delivery";
 
@@ -92,9 +93,7 @@ export async function handlePrescriptionDelivery(
     const nextExamDate = payload.next_exam_date_iso ? new Date(payload.next_exam_date_iso) : null;
 
     // ── Send ZBS notification (template 563442 — examConfirm) ────────────────
-    const nextDateStr = nextExamDate
-      ? nextExamDate.toLocaleDateString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh" })
-      : "chưa có lịch";
+    const nextDateStr = nextExamDate ? formatVnDate(nextExamDate) : "chưa có lịch";
 
     const msgId = await zaloSend(
       null,

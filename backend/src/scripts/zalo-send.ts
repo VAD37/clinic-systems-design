@@ -62,6 +62,17 @@ function requireArg(name: string): string {
   return val;
 }
 
+/** Parse a DD/MM/YYYY CLI argument to a UTC Date (midnight VN = UTC-7h). */
+function requireDateArg(name: string): Date {
+  const raw = requireArg(name);
+  const [dd, mm, yyyy] = raw.split("/").map(Number);
+  if (!dd || !mm || !yyyy) {
+    console.error(`✗ --${name} must be DD/MM/YYYY, got: ${raw}`);
+    process.exit(1);
+  }
+  return new Date(Date.UTC(yyyy, mm - 1, dd, 0, 0, 0));
+}
+
 // ── Actions ──────────────────────────────────────────────────────────────────
 
 async function actionExamConfirm(recipient: ZaloRecipient): Promise<void> {
@@ -69,7 +80,7 @@ async function actionExamConfirm(recipient: ZaloRecipient): Promise<void> {
     customer_name: requireArg("customer-name"),
     id:            requireArg("id"),
     doctor_name:   requireArg("doctor-name"),
-    next_date:     requireArg("next-date"),
+    next_date:     requireDateArg("next-date"),
   };
 
   console.log("\n── Sending Thông Báo Sau Khám (563442)...");
@@ -85,8 +96,8 @@ async function actionPostCheckup(recipient: ZaloRecipient): Promise<void> {
   const params = {
     customer_name: requireArg("customer-name"),
     doctor_name:   requireArg("doctor-name"),
-    next_date:     requireArg("next-date"),
-    date:          requireArg("date"),
+    next_date:     requireDateArg("next-date"),
+    date:          requireDateArg("date"),
     id:            requireArg("id"),
   };
 
@@ -102,7 +113,7 @@ async function actionPostCheckup(recipient: ZaloRecipient): Promise<void> {
 async function actionAppointmentReminder(recipient: ZaloRecipient): Promise<void> {
   const params = {
     customer_name:   requireArg("customer-name"),
-    booking_date:    requireArg("booking-date"),
+    booking_date:    requireDateArg("booking-date"),
     booking_time:    requireArg("booking-time"),
     confirmation_id: requireArg("confirmation-id"),
   };
@@ -119,7 +130,7 @@ async function actionAppointmentReminder(recipient: ZaloRecipient): Promise<void
 async function actionScheduleConfirm(recipient: ZaloRecipient): Promise<void> {
   const params = {
     customer_name:   requireArg("customer-name"),
-    booking_date:    requireArg("booking-date"),
+    booking_date:    requireDateArg("booking-date"),
     booking_time:    requireArg("booking-time"),
     confirmation_id: requireArg("confirmation-id"),
   };
