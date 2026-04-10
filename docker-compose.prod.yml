@@ -284,6 +284,9 @@ services:
       DB_USER: clinic_api
       DB_PASSWORD: ${DB_API_PASSWORD}
       REDIS_URL: redis://redis:6379
+      ZALO_SECRETS_DIR: /data/secrets
+    volumes:
+      - ./secrets:/data/secrets:ro
     networks:
       - prodnet
     labels:
