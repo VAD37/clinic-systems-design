@@ -13,6 +13,7 @@
 import { sendText, sendTemplate } from "../../shared/zalo/send";
 import { readTemplates }          from "../../shared/zalo/auth";
 import { logger }                 from "../../shared/logger";
+import { isZaloMockEnabled, MOCK_PHONE, MOCK_UID } from "../../shared/db/zalo-mock";
 
 const SVC = "workflows:zalo-delivery";
 
@@ -33,6 +34,13 @@ export type ZaloSendFn = (
  * 3. Returns null if no contact info.
  */
 export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text, templateType, templateParams) => {
+  // Mock mode: redirect all messages to the test account
+  if (await isZaloMockEnabled()) {
+    logger.info(SVC, `[MOCK] redirecting send to test account (${MOCK_UID})`);
+    zaloContactId = MOCK_UID;
+    phone         = MOCK_PHONE;
+  }
+
   if (zaloContactId) {
     return sendText(zaloContactId, text);
   }

@@ -409,3 +409,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS miniapp_appt_user_day_idx
 
 INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.16.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();
+
+-- ── 15. Prescription notification toggle (v0.17.0) ───────────────────────────
+INSERT INTO settings (key_name, enabled, description)
+VALUES (
+  'workflow_prescription_notification_enabled',
+  true,
+  'Send Zalo notification immediately when a new prescription is detected by cron'
+)
+ON CONFLICT (key_name) DO NOTHING;
+
+INSERT INTO settings (key_name, enabled, description)
+VALUES (
+  'zalo_mock_enabled',
+  false,
+  'Redirect all Zalo sends to hardcoded test account (0900000000 / 570713080226194464) — disable before production launch'
+)
+ON CONFLICT (key_name) DO NOTHING;
+
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.17.0')
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

@@ -185,7 +185,9 @@ export type ClinicSettingKey =
   | "cron_post_exam_check"                    // Post-examination follow-up messages
   | "cron_admin_digest"                       // Daily admin summary Zalo message
   | "cron_zalo_token_refresh"                 // Proactive Zalo token rotation
-  | "workflow_post_exam_enabled";             // Master switch for post-exam workflow sends
+  | "workflow_post_exam_enabled"              // Master switch for post-exam workflow sends
+  | "workflow_prescription_notification_enabled" // Send Zalo notification on new prescription
+  | "zalo_mock_enabled";                      // Redirect all Zalo sends to test account
 
 export type ClinicSetting = {
   key_name:    ClinicSettingKey;

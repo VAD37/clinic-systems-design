@@ -291,7 +291,8 @@ export async function startCronScheduler(): Promise<void> {
       const startedAt = new Date();
       let capturedSummary: Record<string, unknown> | undefined;
       runService("cron:incremental-prescription-refresh", async () => {
-        const summary = await runIncrementalPrescriptionRefresh();
+        const notifEnabled = await isEnabled("workflow_prescription_notification_enabled");
+        const summary = await runIncrementalPrescriptionRefresh({ enabled: notifEnabled });
         logger.info(SVC, "incremental-prescription-refresh complete", summary);
         capturedSummary = summary as unknown as Record<string, unknown>;
       }).then((result) => {
