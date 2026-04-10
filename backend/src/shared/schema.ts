@@ -581,13 +581,14 @@ export type MiniAppAppointment = {
   phone:            string | null;
   address:          string | null;
   symptoms:         string;
-  appointment_date: string;       // YYYY-MM-DD (DATE stored as string from pg)
-  appointment_time: string;       // HH:MM
+  scheduled_at:     Date;         // TIMESTAMPTZ — combined appointment date + time (Vietnam +07:00)
   additional_help:  string | null;
+  confirmation_id:  number;       // Daily sequential number per appointment date (1, 2, 3...) — resets each day
   created_at:       Date;
 };
 
-export type MiniAppAppointmentInsert = Omit<MiniAppAppointment, "created_at">;
+// confirmation_id is DB-assigned — callers never supply it
+export type MiniAppAppointmentInsert = Omit<MiniAppAppointment, "created_at" | "confirmation_id">;
 
 /** Request body for POST /api/v1/appointments */
 export type MiniAppAppointmentRequest = {

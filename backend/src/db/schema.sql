@@ -352,8 +352,7 @@ CREATE TABLE IF NOT EXISTS miniapp_appointments (
   phone            TEXT,
   address          TEXT,
   symptoms         TEXT         NOT NULL,
-  appointment_date DATE         NOT NULL,
-  appointment_time TEXT         NOT NULL,   -- "09:30"
+  scheduled_at     TIMESTAMPTZ  NOT NULL,   -- combined appointment date + time (Vietnam +07:00)
   additional_help  TEXT,
   created_at       TIMESTAMPTZ  NOT NULL DEFAULT now()
 );
@@ -361,8 +360,52 @@ CREATE TABLE IF NOT EXISTS miniapp_appointments (
 CREATE INDEX IF NOT EXISTS miniapp_appt_user_idx
   ON miniapp_appointments (zalo_user_id, created_at DESC);
 
-CREATE INDEX IF NOT EXISTS miniapp_appt_date_idx
-  ON miniapp_appointments (appointment_date);
+CREATE INDEX IF NOT EXISTS miniapp_appt_scheduled_idx
+  ON miniapp_appointments (scheduled_at);
 
 INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.14.0')
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();
+
+-- ── 13b. Merge appointment_date + appointment_time → scheduled_at (v0.15.0) ──
+-- Existing deployments: add scheduled_at, populate from old columns, drop split columns.
+-- Fresh DBs already have scheduled_at from CREATE TABLE above — all ALTER ops are no-ops.
+
+ALTER TABLE miniapp_appointments ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMPTZ;
+UPDATE miniapp_appointments
+  SET scheduled_at = (appointment_date::text || 'T' || appointment_time || ':00+07:00')::timestamptz
+  WHERE scheduled_at IS NULL;
+ALTER TABLE miniapp_appointments ALTER COLUMN scheduled_at SET NOT NULL;
+ALTER TABLE miniapp_appointments DROP COLUMN IF EXISTS appointment_date;
+ALTER TABLE miniapp_appointments DROP COLUMN IF EXISTS appointment_time;
+CREATE INDEX IF NOT EXISTS miniapp_appt_scheduled_idx ON miniapp_appointments (scheduled_at);
+
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.15.0')
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();
+
+-- ── 14. miniapp_appointments: confirmation_id + per-user-per-day upsert (v0.16.0) ─
+-- confirmation_id: daily sequential integer (1, 2, 3...) per appointment date.
+-- Resets each calendar day (Vietnam timezone, Asia/Ho_Chi_Minh).
+-- Unique index on (zalo_user_id, appt_date_vn) turns same-day rebooking into a
+-- upsert — all fields update but confirmation_id is preserved from the original row.
+
+ALTER TABLE miniapp_appointments
+  ADD COLUMN IF NOT EXISTS confirmation_id INTEGER NOT NULL DEFAULT 0;
+
+-- Backfill existing rows: assign sequential numbers ordered by created_at within each day
+UPDATE miniapp_appointments a
+SET confirmation_id = sub.rn
+FROM (
+  SELECT id,
+    ROW_NUMBER() OVER (
+      PARTITION BY (scheduled_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+      ORDER BY created_at
+    ) AS rn
+  FROM miniapp_appointments
+) sub
+WHERE a.id = sub.id AND a.confirmation_id = 0;
+
+CREATE UNIQUE INDEX IF NOT EXISTS miniapp_appt_user_day_idx
+  ON miniapp_appointments (zalo_user_id, (scheduled_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date);
+
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.16.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

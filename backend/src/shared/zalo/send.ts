@@ -1,12 +1,13 @@
 /**
  * shared/zalo/send.ts — Outbound Zalo message delivery.
  *
- * Two delivery modes:
- *   sendText()     — patient has a linked zalo_contact_id (OA API, free)
- *   sendTemplate() — ZBS fallback via phone number (paid per message)
+ * Three delivery modes:
+ *   sendText()            — patient has a linked zalo_contact_id (OA API, free)
+ *   sendTemplateByUid()   — OA API v3 template via zalo user_id (paid, preferred when UID known)
+ *   sendTemplate()        — ZBS fallback via phone number (paid per message)
  *
  * Two API bases:
- *   OA API:  openapi.zalo.me      (sendText, contacts)
+ *   OA API:  openapi.zalo.me      (sendText, sendTemplateByUid, contacts)
  *   ZBS API: business.openapi.zalo.me (sendTemplate, template management)
  *
  * Every outbound message is logged to zalo_messages before returning.
@@ -134,5 +135,32 @@ export async function sendTemplate(
   const messageId = data.data?.message_id as string ?? "";
   await logMessage(messageId, `[ZBS template ${templateId}]`, data);
   logger.info(SVC, `Template sent to ${normalizedPhone} template=${templateId} msg_id=${messageId}`);
+  return messageId;
+}
+
+/**
+ * Send a ZBS template message via Zalo user ID (OA API v3).
+ * Preferred over sendTemplate() when the patient follows the OA — no phone normalization needed.
+ * @param zaloUserId  — OA-scoped Zalo user_id (from zalo_contacts.zalo_id)
+ * @param templateId  — Zalo ZBS template ID
+ * @param params      — template parameter key/value pairs
+ * @returns           — Zalo message_id
+ */
+export async function sendTemplateByUid(
+  zaloUserId: string,
+  templateId: string,
+  params:     Record<string, unknown>,
+): Promise<string> {
+  const data = await callOaApi("/v3.0/oa/message/template", { body: {
+    user_id:       zaloUserId,
+    template_id:   templateId,
+    template_data: params,
+  } });
+
+  assertZaloSuccess(data, `sendTemplateByUid to ${zaloUserId}`, "oa");
+
+  const messageId = data.data?.message_id as string ?? "";
+  await logMessage(messageId, `[OA template ${templateId}]`, data);
+  logger.info(SVC, `Template sent to uid=${zaloUserId} template=${templateId} msg_id=${messageId}`);
   return messageId;
 }

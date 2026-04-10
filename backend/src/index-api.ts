@@ -31,6 +31,8 @@ import type {
 } from "./shared/schema";
 import { fetchPhoneNumberFromZalo } from "./services/zalo/resolve-phone";
 import { verifyZaloToken } from "./services/zalo/verify-token";
+import { sendScheduleConfirm } from "./shared/zalo/templates";
+import type { ZaloRecipient } from "./shared/zalo/templates";
 
 // ── Postgres (read-only) ──────────────────────────────────────────────────────
 
@@ -157,7 +159,7 @@ app.set("trust proxy", 1); // Traefik sits directly in front — trust one hop
 
 const appointmentLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,   // 15-minute window
-  limit: 15,                  // max 15 submissions per IP per window
+  limit: 5,                   // max 5 submissions per IP per 15 min
   standardHeaders: "draft-7",
   legacyHeaders: false,
   message: { ok: false, error: "Too many requests — please try again later" },
@@ -234,13 +236,6 @@ const TIMESTAMPTZ_RE =
   /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 
-function splitScheduledAt(scheduledAt: string): { date: string; time: string } {
-  return {
-    date: scheduledAt.slice(0, 10),
-    time: scheduledAt.slice(11, 16),
-  };
-}
-
 function isDayHours(v: unknown): boolean {
   if (v === null) return true;
   if (typeof v !== "object" || v === undefined) return false;
@@ -291,6 +286,25 @@ async function readCachedPhoneNumber(zaloUserId: string): Promise<string | null>
 
   const phone = result.rows[0]?.phone?.trim();
   return phone ? phone : null;
+}
+
+const MAX_APPOINTMENTS_PER_UID_PER_DAY = 5;
+
+/**
+ * Count how many distinct appointment slots this Zalo UID has created today (VN timezone).
+ * Each unique scheduled_at date = one row (upserts overwrite, not add).
+ * Used to cap spam before reaching the DB upsert.
+ */
+async function countUserAppointmentsToday(zaloUserId: string): Promise<number> {
+  const result = await dbWrite.query<{ count: string }>(
+    `SELECT COUNT(*) AS count
+     FROM miniapp_appointments
+     WHERE zalo_user_id = $1
+       AND (created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+           = (NOW() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date`,
+    [zaloUserId],
+  );
+  return Number(result.rows[0]?.count ?? 0);
 }
 
 // Normalize Vietnamese phone numbers to local 0-prefixed format before storing/returning.
@@ -442,42 +456,100 @@ app.post(
     }
 
     const body = req.body as MiniAppAppointmentRequest;
-    const scheduled = splitScheduledAt(body.scheduledAt);
+
+    const zaloUserId = res.locals["zaloUserId"] as string;
+
+    // Per-UID daily cap — prevents a single account from flooding the schedule
+    const todayCount = await countUserAppointmentsToday(zaloUserId);
+    if (todayCount >= MAX_APPOINTMENTS_PER_UID_PER_DAY) {
+      res.status(429).json({
+        ok: false,
+        error: "Bạn đã đặt lịch quá nhiều lần hôm nay. Vui lòng thử lại vào ngày mai.",
+      });
+      return;
+    }
 
     const row: MiniAppAppointmentInsert = {
       id:               uuidv7(),
-      zalo_user_id:     res.locals["zaloUserId"] as string,
+      zalo_user_id:     zaloUserId,
       zalo_name:        (res.locals["zaloName"] as string | null) ?? null,
       name:             body.name.trim(),
       phone:            body.phone?.trim() ?? null,
       address:          body.address?.trim() ?? null,
       symptoms:         body.symptoms.trim(),
-      appointment_date: scheduled.date,
-      appointment_time: scheduled.time,
+      scheduled_at:     new Date(body.scheduledAt),
       additional_help:  body.additionalHelp?.trim() ?? null,
     };
 
     try {
-      await dbWrite.query(
-        `INSERT INTO miniapp_appointments
+      // CTE computes the next confirmation_id for this appointment date before the upsert.
+      // ON CONFLICT: same (zalo_user_id, date) → update all fields, keep original confirmation_id.
+      const result = await dbWrite.query<{ id: string; confirmation_id: number }>(
+        `WITH next_id AS (
+           SELECT COALESCE(MAX(confirmation_id), 0) + 1 AS cid
+           FROM miniapp_appointments
+           WHERE (scheduled_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+               = ($8 AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+         )
+         INSERT INTO miniapp_appointments
            (id, zalo_user_id, zalo_name, name, phone, address,
-            symptoms, appointment_date, appointment_time, additional_help)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+            symptoms, scheduled_at, additional_help, confirmation_id)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9, next_id.cid
+         FROM next_id
+         ON CONFLICT (zalo_user_id, (scheduled_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
+         DO UPDATE SET
+           zalo_name       = EXCLUDED.zalo_name,
+           name            = EXCLUDED.name,
+           phone           = EXCLUDED.phone,
+           address         = EXCLUDED.address,
+           symptoms        = EXCLUDED.symptoms,
+           scheduled_at    = EXCLUDED.scheduled_at,
+           additional_help = EXCLUDED.additional_help
+         RETURNING id, confirmation_id`,
         [
           row.id, row.zalo_user_id, row.zalo_name, row.name,
           row.phone, row.address, row.symptoms,
-          row.appointment_date, row.appointment_time, row.additional_help,
+          row.scheduled_at, row.additional_help,
         ],
       );
 
+      const saved = result.rows[0]!;
+
       logger.info("api", "Appointment submitted", {
-        id: row.id,
+        id: saved.id,
         zalo_user_id: row.zalo_user_id,
-        date: row.appointment_date,
-        time: row.appointment_time,
+        scheduled_at: row.scheduled_at.toISOString(),
+        confirmation_id: saved.confirmation_id,
       });
 
-      res.status(201).json({ ok: true, id: row.id });
+      res.status(201).json({ ok: true, id: saved.id, confirmationId: saved.confirmation_id });
+
+      // Fire-and-forget: send schedule confirmation Zalo message (template 565519)
+      const vnScheduled = new Date(body.scheduledAt);
+      const booking_date = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        day: "2-digit", month: "2-digit", year: "numeric",
+      }).format(vnScheduled);
+      const booking_time = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Ho_Chi_Minh",
+        hour: "2-digit", minute: "2-digit", hour12: false,
+      }).format(vnScheduled);
+      const msgRecipient: ZaloRecipient = {
+        phone:  row.phone ?? "",
+        zaloId: zaloUserId,
+      };
+      void sendScheduleConfirm(msgRecipient, {
+        customer_name:   row.name,
+        booking_date,
+        booking_time,
+        confirmation_id: String(saved.confirmation_id),
+      }).catch((err: unknown) => {
+        logger.error("api", "Failed to send schedule confirm", {
+          id: saved.id,
+          zalo_user_id: zaloUserId,
+          message: String(err),
+        });
+      });
     } catch (err) {
       logger.error("api", "Failed to insert appointment", { message: String(err) });
       res.status(500).json({ ok: false, error: "Internal server error" });
