@@ -42,6 +42,7 @@ RUN npm ci --omit=dev
 RUN npx playwright install --with-deps chromium
 RUN mkdir -p /data/cache
 COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/config ./config
 EXPOSE 3001
 CMD ["node", "dist/index-scheduler.js"]
 

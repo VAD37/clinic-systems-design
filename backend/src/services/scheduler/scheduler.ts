@@ -16,7 +16,6 @@
 
 import cron from "node-cron";
 import fs   from "fs/promises";
-import path from "path";
 import { appCache }                      from "../../shared/cache-file";
 import { runService }                    from "../../shared/runner";
 import { logger }                        from "../../shared/logger";
@@ -42,12 +41,13 @@ import {
   getStaleJobs,
 }                                        from "../../shared/db/scheduler-log";
 import type { ClinicSettingKey, JobName } from "../../shared/schema";
+import { config }                        from "../../shared/config";
 
 const SVC = "cron";
 
 const lockState = createSchedulerLockState();
 
-const SEED_FILE = path.resolve(__dirname, "../../../../config/seed-data.json");
+const SEED_FILE = config.paths.seedFile;
 
 /**
  * Seed any missing cron config keys from seed-data.json (clinic_config section).
@@ -383,8 +383,8 @@ export async function startCronScheduler(): Promise<void> {
     });
   });
 
-  // ── 6. zalo-token-refresh: proactive token rotation (every 20h) ─────────────
-  cron.schedule("0 */20 * * *", () => {
+  // ── 6. zalo-token-refresh: proactive token rotation (every 12h) ─────────────
+  cron.schedule("0 */12 * * *", () => {
     const job: JobName = "cron-zalo-token-refresh";
     tryAcquire(job, "cron_zalo_token_refresh").then((ok) => {
       if (!ok) return;
@@ -411,7 +411,7 @@ export async function startCronScheduler(): Promise<void> {
     reminderCheckSchedule: cronConfig.reminderCheckSchedule,
     postExamCheckSchedule: cronConfig.postExamCheckSchedule,
     adminDigestSchedule:   cronConfig.adminDigestSchedule,
-    zaloTokenRefresh:      "0 */20 * * * — proactive token rotation",
+    zaloTokenRefresh:      "0 */12 * * * — proactive token rotation",
   });
 
   // ── Startup recovery: re-run stale jobs immediately if server was down ─────

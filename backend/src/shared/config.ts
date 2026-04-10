@@ -82,6 +82,14 @@ export const config = {
     dir: optional("CACHE_DIR", ".cache"),  // mount as Docker volume for persistence
   },
 
+  // Fixed file paths baked into every container image.
+  // Centralised here so __dirname arithmetic lives in one place — the
+  // number of ".." levels depends on where config.ts sits in dist/, and
+  // getting it wrong in each consumer caused the seed-data.json bug.
+  paths: {
+    seedFile: resolve(__dirname, "../../config/seed-data.json"),
+  },
+
   zalo: {
     appId:       () => required("ZALO_APP_ID"),
     secretKey:   () => required("ZALO_SECRET_KEY"),
