@@ -555,22 +555,20 @@ export type ZaloGraphPhoneResponse = {
   };
 };
 
-/** Request body for POST /api/v1/zalo/phone */
-export type MiniAppPhoneResolveRequest = {
-  // One-time token from getPhoneNumber() — omit when relying on cache.
-  token?: string;
-  // User ID from the mini app's getUserInfo().id — sent as a cross-check alongside
-  // the access token. The backend uses the token-verified ID as canonical; this is a
-  // fallback for edge cases where the Graph API profile response is incomplete.
-  userId?: string;
+/** Request body for POST /api/v1/zalo/profile */
+export type MiniAppProfileRequest = {
+  // One-time token from getPhoneNumber() — omit when relying on cached phone.
+  phoneToken?: string;
 };
 
-/** Response body for POST /api/v1/zalo/phone */
-export type MiniAppPhoneResolveResponse = {
+/** Response body for POST /api/v1/zalo/profile */
+export type MiniAppProfileResponse = {
   ok: true;
   data: {
-    phone: string | null;
-    source: "cache" | "zalo" | "unavailable";
+    id:        string;
+    name:      string | null;
+    phone:     string | null;
+    avatarUrl: string | null;
   };
 };
 

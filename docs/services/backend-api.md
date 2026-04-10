@@ -29,8 +29,7 @@ Serve clinic data and accept appointment submissions from the Zalo mini app. Thi
 | `GET` | `/health` | None | `{ ok: true, mode: "api" }` |
 | `GET` | `/api/v1/clinic` | None | Public clinic config (name, address, phone, hours) |
 | `GET` | `/api/v1/clinic/hours` | None | Parsed weekly schedule + date-range overrides ([contract](#clinic-hours-contract)) |
-| `POST` | `/api/v1/zalo/user` | Zalo Bearer token | Mini app calls on open — registers / refreshes user in `zalo_contacts` |
-| `POST` | `/api/v1/zalo/phone` | Zalo Bearer token | Resolve phone via one-time `getPhoneNumber()` token; caches in `zalo_contacts` |
+| `POST` | `/api/v1/zalo/profile` | Zalo Bearer token | Returns user profile (id, name, phone, avatarUrl); resolves + caches phone if `phoneToken` provided |
 | `POST` | `/api/v1/appointments` | Zalo Bearer token | Submit appointment from mini app |
 
 ---
@@ -42,24 +41,55 @@ Applied in order:
 1. **CORS** — allows `*` origin, `GET/POST/OPTIONS`, `Content-Type` + `Authorization` headers
 2. **Preflight** — `OPTIONS *` returns 204 immediately
 3. **JSON parser** — `express.json({ limit: "16kb" })`
-4. **Rate limiter** (appointments only) — `express-rate-limit`, 15 requests per 15-min window per IP
-5. **Zalo auth** (appointments only) — `requireZaloAuth` middleware validates Bearer token against Zalo Graph API
+4. **Rate limiter (appointments)** — `express-rate-limit`, 15 req / 15 min per IP
+5. **Rate limiter (zalo/profile)** — `express-rate-limit`, 60 req / 15 min per IP
+6. **Zalo auth** (zalo/profile + appointments) — `requireZaloAuth` middleware validates Bearer token against Zalo Graph API
 
 ---
 
 ## Authentication — Zalo token verification
 
-Appointment submission requires a valid Zalo access token.
+Both `POST /api/v1/zalo/profile` and `POST /api/v1/appointments` require a valid Zalo access token.
 
 Flow:
 1. Mini app calls Zalo SDK `getAccessToken()` → gets short-lived token
-2. Mini app sends `Authorization: Bearer <token>` to `POST /api/v1/appointments`
+2. Mini app sends `Authorization: Bearer <token>` in the request header
 3. `requireZaloAuth` middleware calls `verifyZaloToken()` → hits `https://graph.zalo.me/v2.0/me`
 4. Zalo API requires `appsecret_proof` header: HMAC-SHA256 of the access token using `ZALO_SECRET_KEY`
-5. On success: attaches `zaloUserId` + `zaloName` to `res.locals`, calls `next()`
+5. On success: attaches `zaloProfile`, `zaloUserId`, `zaloName` to `res.locals`; upserts contact in background; calls `next()`
 6. On failure: returns `401 { ok: false, error: "Invalid or expired token" }`
 
 Implementation: `backend/src/services/zalo/verify-token.ts`
+
+---
+
+## Zalo profile endpoint — `POST /api/v1/zalo/profile`
+
+Replaces the old `/api/v1/zalo/user` + `/api/v1/zalo/phone` split. Called by the mini app on every page load to register/refresh the user and resolve their phone in one round-trip.
+
+**Request:**
+```
+Authorization: Bearer <accessToken>
+Content-Type: application/json
+Body: { "phoneToken"?: string }
+```
+
+- `phoneToken` — one-time token from `getPhoneNumber()` Zalo SDK call. Omit when relying on cached phone.
+
+**Response:**
+```json
+{ "ok": true, "data": { "id": "...", "name": "...", "phone": "0900000000", "avatarUrl": "..." } }
+```
+
+**Phone normalization:** `+84XXXXXXXXX` → `0XXXXXXXXX` applied before storing in `zalo_contacts` and before returning. Client-side normalization in `api.ts` acts as a safety net.
+
+**Logic:**
+1. `requireZaloAuth` verifies token, upserts contact row, sets `res.locals.zaloProfile`
+2. If `phoneToken` provided: calls Zalo Graph API (`/v2.0/me/info`) → normalizes → persists (fire-and-forget)
+3. If no `phoneToken`: reads cached phone from `zalo_contacts`
+4. Returns `{ id, name, phone, avatarUrl }` — phone is `null` when unavailable
+
+**Rate limit:** 60 req / 15 min per IP (`zaloProfileLimiter`)
 
 ---
 
@@ -220,10 +250,11 @@ Backend validates DB data before returning — corrupted values become `null` / 
 
 | File | Purpose |
 |---|---|
-| `backend/src/index-api.ts` | Express app, routes, middleware, DB/Redis setup |
+| `backend/src/index-api.ts` | Express app, routes, middleware, DB/Redis setup, phone normalization |
 | `backend/src/services/zalo/verify-token.ts` | Zalo token → Graph API verification |
-| `backend/src/shared/schema.ts` | `MiniAppAppointment`, `MiniAppAppointmentInsert`, `ClinicHoursResponse` types |
+| `backend/src/services/zalo/resolve-phone.ts` | `fetchPhoneNumberFromZalo` — Zalo Graph API phone lookup |
+| `backend/src/shared/schema.ts` | `MiniAppAppointment`, `MiniAppProfileRequest`, `MiniAppProfileResponse`, `ClinicHoursResponse` types |
 | `backend/src/db/schema.sql` | `miniapp_appointments` table DDL |
 | `miniapp/src/utils/schedule.ts` | Frontend `WorkingHours`, `ClinicHoursOverride`, `ClinicConfig` types + slot generation |
-| `miniapp/src/utils/api.ts` | Frontend API calls (fetch + submit) |
-| `miniapp/src/utils/api-contract.ts` | Frontend endpoint constants, DTOs, and runtime response validation |
+| `miniapp/src/utils/api.ts` | Frontend API calls — `fetchUserProfile`, `normalizeVietnamesePhone`, `submitAppointment`, `fetchClinicConfig` |
+| `miniapp/src/utils/api-contract.ts` | Frontend endpoint constants, DTOs (`ZaloProfileData`, `AppointmentPayload`), and runtime response validation |

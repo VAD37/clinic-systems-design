@@ -1,22 +1,22 @@
 // ============================================================================
-// API calls for appointment submission.
+// API calls for the Zalo mini app.
 // Configure the endpoints via .env (Vite env vars):
 //   VITE_GOOGLE_SHEET_URL  — Google Apps Script Web App URL (POST)
 //   VITE_BACKEND_URL       — Internal backend base URL
 // ============================================================================
 
 import { getAccessToken } from 'zmp-sdk';
-import { getUserInfo } from 'zmp-sdk/apis';
 import type { ClinicConfig } from './schedule';
 import { DEFAULT_CLINIC_CONFIG } from './schedule';
 import {
   AppointmentPayload,
   BACKEND_ENDPOINTS,
-  MiniAppPhoneResolveResponse,
+  ZaloProfileData,
+  ZaloProfileResponse,
   toClinicConfigOrDefault,
 } from './api-contract';
-const GOOGLE_SHEET_URL = import.meta.env.VITE_GOOGLE_SHEET_URL as string;
 
+const GOOGLE_SHEET_URL = import.meta.env.VITE_GOOGLE_SHEET_URL as string;
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL as string;
 
 /** Min ms to show the pending animation even if the server responds instantly. */
@@ -43,7 +43,7 @@ async function settleWithTimeout(task: Promise<void>, timeoutMs: number): Promis
 
 /**
  * Fetch the current user's Zalo access token from the SDK.
- * The token is short-lived and should be fetched fresh on each submission.
+ * The token is short-lived and should be fetched fresh on each call.
  */
 async function getZaloAccessToken(): Promise<string | null> {
   try {
@@ -55,66 +55,47 @@ async function getZaloAccessToken(): Promise<string | null> {
 }
 
 /**
- * Notify the backend that the user opened the app.
- * Server upserts the Zalo profile into zalo_contacts — fire and forget.
- * Two tokens involved: access token (auth) is all this endpoint needs.
+ * Normalize Vietnamese phone numbers to local 0-prefixed format.
+ * +84900000000 → 0900000000,  84900000000 (11 digits) → 0900000000
+ * Applied as a safety net on values received from the backend.
  */
-export async function trackUser(): Promise<void> {
-  try {
-    const accessToken = await getZaloAccessToken();
-    if (!accessToken) return;
-
-    await fetch(`${BACKEND_URL}${BACKEND_ENDPOINTS.zaloUser}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify({}),
-    });
-  } catch {
-    // Non-critical — server will re-track on the next authenticated request
-  }
+export function normalizeVietnamesePhone(phone: string | null | undefined): string | null {
+  if (!phone) return null;
+  const t = phone.trim();
+  if (t.startsWith('+84')) return '0' + t.slice(3);
+  if (/^84\d{9}$/.test(t)) return '0' + t.slice(2);
+  return t || null;
 }
 
 /**
- * Resolve a Zalo phone number via the backend.
- * Requires two separate tokens:
- *   - access token (from getAccessToken) → Authorization header, proves identity
- *   - phone token (from getPhoneNumber)  → body.token, one-time grant for phone lookup
- * Also sends userId from getUserInfo as a cross-check when available.
- * Returns null on any failure so callers can fall back to manual input.
+ * Fetch the current user's profile from the backend.
+ *
+ * Sends the Zalo access token (Authorization header) for identity verification.
+ * Optionally sends a one-time phoneToken (from getPhoneNumber()) so the backend
+ * can resolve and cache the user's phone number in the same round-trip.
+ *
+ * Returns null on any failure — callers fall back to whatever they already have.
  */
-export async function resolvePhoneNumber(phoneToken?: string): Promise<string | null> {
+export async function fetchUserProfile(phoneToken?: string): Promise<ZaloProfileData | null> {
   try {
     const accessToken = await getZaloAccessToken();
     if (!accessToken) return null;
 
-    // Best-effort: include userId as cross-check without blocking on permission
-    let userId: string | undefined;
-    try {
-      const { userInfo } = await getUserInfo({ autoRequestPermission: false, avatarType: 'normal' });
-      userId = userInfo?.id ?? undefined;
-    } catch {
-      // Permission not yet granted — omit userId
-    }
+    const body: { phoneToken?: string } = {};
+    if (phoneToken) body.phoneToken = phoneToken;
 
-    const body: { token?: string; userId?: string } = {};
-    if (phoneToken) body.token = phoneToken;
-    if (userId) body.userId = userId;
-
-    const res = await fetch(`${BACKEND_URL}${BACKEND_ENDPOINTS.zaloPhone}`, {
+    const res = await fetch(`${BACKEND_URL}${BACKEND_ENDPOINTS.zaloProfile}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${accessToken}`,
+        Authorization: `Bearer ${accessToken}`,
       },
       body: JSON.stringify(body),
     });
     if (!res.ok) return null;
 
-    const json = await res.json() as MiniAppPhoneResolveResponse;
-    return json.data.phone;
+    const json = await res.json() as ZaloProfileResponse;
+    return json.data;
   } catch {
     return null;
   }

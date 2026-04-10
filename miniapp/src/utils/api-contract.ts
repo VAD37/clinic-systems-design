@@ -8,8 +8,7 @@ import type {
 export const BACKEND_ENDPOINTS = {
   clinicHours: "/api/v1/clinic/hours",
   appointments: "/api/v1/appointments",
-  zaloUser:  "/api/v1/zalo/user",
-  zaloPhone: "/api/v1/zalo/phone",
+  zaloProfile: "/api/v1/zalo/profile",  // replaces zaloUser + zaloPhone
 } as const;
 
 export interface AppointmentPayload {
@@ -29,12 +28,16 @@ export type BackendClinicHoursResponse = {
   };
 };
 
-export type MiniAppPhoneResolveResponse = {
+export type ZaloProfileData = {
+  id:        string;
+  name:      string | null;
+  phone:     string | null;
+  avatarUrl: string | null;
+};
+
+export type ZaloProfileResponse = {
   ok: true;
-  data: {
-    phone: string | null;
-    source: "cache" | "zalo" | "unavailable";
-  };
+  data: ZaloProfileData;
 };
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

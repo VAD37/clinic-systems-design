@@ -24,12 +24,12 @@ import { logger } from "./shared/logger";
 import type {
   MiniAppAppointmentInsert,
   MiniAppAppointmentRequest,
-  MiniAppPhoneResolveResponse,
+  MiniAppProfileResponse,
   WorkingHours,
   ClinicHoursOverride,
   ZaloGraphProfile,
 } from "./shared/schema";
-import { fetchPhoneNumberFromZalo, parseMiniAppPhoneResolveBody } from "./services/zalo/resolve-phone";
+import { fetchPhoneNumberFromZalo } from "./services/zalo/resolve-phone";
 import { verifyZaloToken } from "./services/zalo/verify-token";
 
 // ── Postgres (read-only) ──────────────────────────────────────────────────────
@@ -164,16 +164,7 @@ const appointmentLimiter = rateLimit({
   skipSuccessfulRequests: false,
 });
 
-const phoneResolveLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 30,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: { ok: false, error: "Too many requests — please try again later" },
-  skipSuccessfulRequests: false,
-});
-
-const userTrackLimiter = rateLimit({
+const zaloProfileLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 60,                  // generous — mini app auto-calls on open
   standardHeaders: "draft-7",
@@ -302,6 +293,16 @@ async function readCachedPhoneNumber(zaloUserId: string): Promise<string | null>
   return phone ? phone : null;
 }
 
+// Normalize Vietnamese phone numbers to local 0-prefixed format before storing/returning.
+// +84900000000 → 0900000000,  84900000000 (11 digits) → 0900000000
+function normalizeVietnamesePhone(phone: string | null | undefined): string | null {
+  if (!phone) return null;
+  const t = phone.trim();
+  if (t.startsWith("+84")) return "0" + t.slice(3);
+  if (/^84\d{9}$/.test(t)) return "0" + t.slice(2);
+  return t || null;
+}
+
 async function upsertZaloContactCache(profile: ZaloGraphProfile, phone: string | null): Promise<void> {
   const avatarUrl = profile.picture?.data?.url ?? null;
 
@@ -316,7 +317,7 @@ async function upsertZaloContactCache(profile: ZaloGraphProfile, phone: string |
        synced_at    = NOW()`,
     [
       profile.id,
-      phone,
+      normalizeVietnamesePhone(phone),
       profile.name ?? null,
       avatarUrl,
       JSON.stringify(profile),
@@ -374,60 +375,56 @@ app.get("/api/v1/clinic/hours", async (_req: Request, res: Response) => {
   }
 });
 
-// POST /api/v1/zalo/user — mini app auto-calls on open to register / refresh user info.
-// requireZaloAuth already upserts the profile in background — this just confirms ok.
+// POST /api/v1/zalo/profile — mini app calls on open.
+// Verifies identity via Bearer token, resolves + caches phone if phoneToken provided,
+// and returns the user's profile (id, name, phone, avatarUrl) in one response.
+// Replaces the old /zalo/user + /zalo/phone split.
 app.post(
-  "/api/v1/zalo/user",
-  userTrackLimiter,
-  requireZaloAuth,
-  (_req: Request, res: Response): void => {
-    res.json({ ok: true });
-  },
-);
-
-app.post(
-  "/api/v1/zalo/phone",
-  phoneResolveLimiter,
+  "/api/v1/zalo/profile",
+  zaloProfileLimiter,
   requireZaloAuth,
   async (req: Request, res: Response): Promise<void> => {
-    const body = parseMiniAppPhoneResolveBody(req.body);
-    const profile = res.locals["zaloProfile"] as ZaloGraphProfile;
-    const verifiedZaloUserId = res.locals["zaloUserId"] as string;
-    // Read directly from the request — requireZaloAuth already verified it, no need to store it
+    const profile    = res.locals["zaloProfile"] as ZaloGraphProfile;
+    const zaloUserId = res.locals["zaloUserId"] as string;
     const accessToken = (req.headers["authorization"] as string).slice(7);
 
+    // Parse optional one-time phone token from body (strict — must be non-empty string)
+    const rawBody = req.body as Record<string, unknown>;
+    const phoneToken =
+      typeof rawBody["phoneToken"] === "string" && rawBody["phoneToken"].trim()
+        ? rawBody["phoneToken"].trim()
+        : undefined;
+
+    let phone: string | null = null;
+
     try {
-      const cachedPhone = await readCachedPhoneNumber(verifiedZaloUserId);
-      if (cachedPhone) {
-        res.json({ ok: true, data: { phone: cachedPhone, source: "cache" } } as MiniAppPhoneResolveResponse);
-        return;
-      }
-
-      if (!body.token) {
-        res.json({ ok: true, data: { phone: null, source: "unavailable" } } as MiniAppPhoneResolveResponse);
-        return;
-      }
-
-      const phone = await fetchPhoneNumberFromZalo(accessToken, body.token);
-
-      logger.info("api", "Mini app phone resolved", { zalo_user_id: verifiedZaloUserId, cached: false });
-
-      res.json({ ok: true, data: { phone, source: "zalo" } } as MiniAppPhoneResolveResponse);
-
-      // Persist resolved phone — upsert merges with profile already written by requireZaloAuth
-      void upsertZaloContactCache(profile, phone).catch((err: Error) => {
-        logger.error("api", "Failed to persist resolved phone number", {
-          zalo_user_id: verifiedZaloUserId,
-          message: err.message,
+      if (phoneToken) {
+        // Fresh lookup via Zalo Graph API — one-time token from getPhoneNumber()
+        const raw = await fetchPhoneNumberFromZalo(accessToken, phoneToken);
+        phone = normalizeVietnamesePhone(raw);
+        // Persist resolved phone — fire and forget
+        void upsertZaloContactCache(profile, phone).catch((err: Error) => {
+          logger.error("api", "Failed to persist phone in profile endpoint", {
+            zalo_user_id: zaloUserId, message: err.message,
+          });
         });
-      });
+      } else {
+        // Cache hit — check DB (requireZaloAuth already upserted the contact row)
+        phone = normalizeVietnamesePhone(await readCachedPhoneNumber(zaloUserId));
+      }
     } catch (err) {
-      logger.error("api", "Failed to resolve mini app phone number", {
-        zalo_user_id: verifiedZaloUserId,
-        message: String(err),
+      logger.warn("api", "Phone resolution failed in profile endpoint", {
+        zalo_user_id: zaloUserId, message: String(err),
       });
-      res.status(502).json({ ok: false, error: "Failed to resolve phone number" });
+      // Non-fatal: return profile without phone
     }
+
+    const avatarUrl = profile.picture?.data?.url ?? null;
+
+    res.json({
+      ok: true,
+      data: { id: zaloUserId, name: profile.name ?? null, phone, avatarUrl },
+    } satisfies MiniAppProfileResponse);
   },
 );
 

@@ -1,9 +1,9 @@
 /**
- * resolve-phone.ts — Helpers for resolving a Zalo Mini App phone number.
+ * resolve-phone.ts — Helper for resolving a Zalo Mini App phone number.
  *
  * Flow:
- *   1. Mini app sends Authorization Bearer token to the backend.
- *   2. Backend checks the cached phone in `zalo_contacts`.
+ *   1. Mini app sends Authorization Bearer token + one-time phoneToken to POST /api/v1/zalo/profile.
+ *   2. Backend checks the cached phone in `zalo_contacts` on cache hit (no phoneToken).
  *   3. On cache miss, the backend exchanges the one-time `getPhoneNumber()` token
  *      via Zalo Graph API and stores the result for later reuse.
  *
@@ -14,32 +14,12 @@
 
 import { config } from "../../shared/config.js";
 import { computeAppSecretProof } from "./verify-token.js";
-import type {
-  MiniAppPhoneResolveRequest,
-  ZaloGraphPhoneResponse,
-} from "../../shared/schema.js";
+import type { ZaloGraphPhoneResponse } from "../../shared/schema.js";
 
 const ZALO_GRAPH_PHONE_URL = "https://graph.zalo.me/v2.0/me/info";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-export function parseMiniAppPhoneResolveBody(body: unknown): MiniAppPhoneResolveRequest {
-  if (!isRecord(body)) return {};
-
-  const tokenRaw = body["token"];
-  if (tokenRaw !== undefined && typeof tokenRaw !== "string") return {};
-  const token = typeof tokenRaw === "string" ? tokenRaw.trim() : undefined;
-
-  const userIdRaw = body["userId"];
-  if (userIdRaw !== undefined && typeof userIdRaw !== "string") return {};
-  const userId = typeof userIdRaw === "string" ? userIdRaw.trim() : undefined;
-
-  return {
-    token:  token  ? token  : undefined,
-    userId: userId ? userId : undefined,
-  };
 }
 
 export function extractPhoneNumberFromZaloResponse(value: unknown): string | null {

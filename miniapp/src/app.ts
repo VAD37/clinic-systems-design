@@ -15,14 +15,11 @@ import "@/css/app.scss";
 
 // Expose app configuration
 import appConfig from "../app-config.json";
-import { trackUser } from "@/utils/api";
 
 if (!window.APP_CONFIG) {
   window.APP_CONFIG = appConfig;
 }
-
-// Fire-and-forget: let the server track the user profile on every app open
-void trackUser();
+// User tracking now happens via POST /api/v1/zalo/profile on AppointmentPage mount.
 
 // Mount the app
 const root = createRoot(document.getElementById("app")!);

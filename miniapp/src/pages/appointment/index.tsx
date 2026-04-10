@@ -5,7 +5,7 @@ import { DayPicker } from 'react-day-picker';
 import 'react-day-picker/dist/style.css';
 import { authorize, closeApp, getPhoneNumber, getSetting, getUserInfo } from 'zmp-sdk/apis';
 import { TRANSLATIONS, type Language } from '@/text';
-import { resolvePhoneNumber, submitAppointment } from '@/utils/api';
+import { fetchUserProfile, normalizeVietnamesePhone, submitAppointment } from '@/utils/api';
 import { formatScheduledAtForApi } from '@/utils/api-contract';
 import { ConfirmationDialog, type DialogState } from '@/components/confirmation-dialog';
 import { clinicConfigState } from '@/state';
@@ -14,7 +14,6 @@ import { getSlotsForDate, getHoursForDate, getOverrideNote, buildClosedMatcher }
 const PHONE_ALLOWED_CHARS_RE = /^[+\d\s().-]+$/;
 type AuthorizeScopes = NonNullable<Parameters<typeof authorize>[0]>['scopes'];
 type ZaloScope = NonNullable<AuthorizeScopes>[number];
-const SCOPE_USER_INFO: ZaloScope = 'scope.userInfo';
 const SCOPE_USER_PHONE: ZaloScope = 'scope.userPhonenumber';
 
 function isScopeGranted(value: unknown, scope: string): boolean {
@@ -78,98 +77,104 @@ function AppointmentPage() {
   const t = (key: keyof typeof TRANSLATIONS) => TRANSLATIONS[key][language];
   const showPhoneWarning = !!formData.phone.trim() && !isLikelyPhoneNumber(formData.phone);
 
-  const hydrateFromGrantedPermissions = async (
-    grantedInfo: boolean,
-    grantedPhone: boolean,
-  ): Promise<void> => {
-    let importedName = '';
-    let importedPhone = '';
-
-    if (grantedInfo) {
-      try {
-        const { userInfo } = await getUserInfo({ autoRequestPermission: false, avatarType: 'normal' });
-        importedName = userInfo?.name?.trim() ?? '';
-      } catch {
-        // continue without name
-      }
-    }
-
-    if (grantedPhone) {
-      try {
-        const { token: phoneToken } = await getPhoneNumber();
-        importedPhone = (await resolvePhoneNumber(phoneToken || undefined)) ?? '';
-      } catch {
-        importedPhone = '';
-      }
-    }
-
-    if (!importedName && !importedPhone) return;
-
-    setFormData((prev) => ({
-      ...prev,
-      name: prev.name.trim() ? prev.name : importedName,
-      phone: prev.phone.trim() ? prev.phone : importedPhone,
-    }));
-  };
-  // 2 seconds waiting effect from first time load if user provided access permission, to request phone number from server directly.
+  // On mount: always fetch user profile from backend (fires in parallel with Jotai clinic config load).
+  // Shows loading screen for up to 5 seconds. Auto-fills empty name/phone if IDs match.
   useEffect(() => {
     let isMounted = true;
+    setIsInitPhoneSyncLoading(true);
 
-    const initFromPermissions = async () => {
+    const loadingTimeout = setTimeout(() => {
+      if (isMounted) setIsInitPhoneSyncLoading(false);
+    }, 5_000);
+
+    void (async () => {
       try {
-        const setting = await getSetting({});
-        const grantedInfo = isScopeGranted(setting, SCOPE_USER_INFO);
+        const setting = await getSetting({}).catch(() => null);
         const grantedPhone = isScopeGranted(setting, SCOPE_USER_PHONE);
-        if (!grantedInfo && !grantedPhone) return;
 
-        let stopLoadingEarly: ReturnType<typeof setTimeout> | undefined;
+        let phoneToken: string | undefined;
         if (grantedPhone) {
-          setIsInitPhoneSyncLoading(true);
-          stopLoadingEarly = setTimeout(() => {
-            if (isMounted) setIsInitPhoneSyncLoading(false);
-          }, 2_000);
+          try {
+            const { token } = await getPhoneNumber();
+            phoneToken = token || undefined;
+          } catch { /* ignore — continue without phone token */ }
         }
 
-        await hydrateFromGrantedPermissions(grantedInfo, grantedPhone);
+        // Best-effort SDK user ID for cross-check (no permission needed for basic profile)
+        let sdkUserId: string | undefined;
+        try {
+          const { userInfo } = await getUserInfo({ autoRequestPermission: false, avatarType: 'normal' });
+          sdkUserId = userInfo?.id ?? undefined;
+        } catch { /* ignore */ }
 
-        if (stopLoadingEarly) clearTimeout(stopLoadingEarly);
-        if (isMounted) setIsInitPhoneSyncLoading(false);
-      } catch {
+        const profile = await fetchUserProfile(phoneToken);
+
+        if (!isMounted || !profile) return;
+
+        // ID cross-check: skip auto-fill if SDK ID is known and doesn't match backend
+        if (sdkUserId && profile.id !== sdkUserId) return;
+
+        const normalizedPhone = normalizeVietnamesePhone(profile.phone);
+        setFormData((prev) => ({
+          ...prev,
+          name:  prev.name.trim()  ? prev.name  : (profile.name ?? ''),
+          phone: prev.phone.trim() ? prev.phone : (normalizedPhone ?? ''),
+        }));
+      } catch { /* ignore — form remains empty, user fills manually */ }
+      finally {
+        clearTimeout(loadingTimeout);
         if (isMounted) setIsInitPhoneSyncLoading(false);
       }
-    };
-
-    void initFromPermissions();
+    })();
 
     return () => {
       isMounted = false;
+      clearTimeout(loadingTimeout);
     };
   }, []);
 
-  const requestZaloInfoOnce = () => {
+  // Triggered on phone field first focus — asks for phone permission if not yet granted,
+  // then fetches updated profile with phone token and auto-fills the phone field.
+  const requestPhoneOnce = () => {
     if (hasPromptedQuickImport) return;
     setHasPromptedQuickImport(true);
 
     void (async () => {
       try {
         const setting = await getSetting({});
-        const grantedInfo = isScopeGranted(setting, SCOPE_USER_INFO);
-        const grantedPhone = isScopeGranted(setting, SCOPE_USER_PHONE);
+        // Already granted → phone was fetched (or attempted) during init
+        if (isScopeGranted(setting, SCOPE_USER_PHONE)) return;
 
-        if (grantedInfo || grantedPhone) {
-          await hydrateFromGrantedPermissions(grantedInfo, grantedPhone);
-          return;
-        }
+        const scopeResult = await authorize({ scopes: [SCOPE_USER_PHONE] });
+        if (scopeResult[SCOPE_USER_PHONE] !== true) return; // user declined
 
-        const scopeResult = await authorize({ scopes: [SCOPE_USER_INFO, SCOPE_USER_PHONE] });
-        const approvedInfo = scopeResult[SCOPE_USER_INFO] === true;
-        const approvedPhone = scopeResult[SCOPE_USER_PHONE] === true;
-        if (approvedInfo || approvedPhone) {
-          await hydrateFromGrantedPermissions(approvedInfo, approvedPhone);
+        const { token: phoneToken } = await getPhoneNumber();
+        if (!phoneToken) return;
+
+        setIsInitPhoneSyncLoading(true);
+        const loadingTimeout = setTimeout(() => setIsInitPhoneSyncLoading(false), 5_000);
+
+        try {
+          let sdkUserId: string | undefined;
+          try {
+            const { userInfo } = await getUserInfo({ autoRequestPermission: false, avatarType: 'normal' });
+            sdkUserId = userInfo?.id ?? undefined;
+          } catch { /* ignore */ }
+
+          const profile = await fetchUserProfile(phoneToken);
+          if (!profile) return;
+          if (sdkUserId && profile.id !== sdkUserId) return;
+
+          const normalizedPhone = normalizeVietnamesePhone(profile.phone);
+          setFormData((prev) => ({
+            ...prev,
+            phone: prev.phone.trim() ? prev.phone : (normalizedPhone ?? ''),
+          }));
+        } finally {
+          clearTimeout(loadingTimeout);
+          setIsInitPhoneSyncLoading(false);
         }
-      } catch {
-        // User can decline and continue manual input.
-      }
+      } catch { /* user can continue with manual input */ }
     })();
   };
 
@@ -341,7 +346,6 @@ function AppointmentPage() {
                 required
                 value={formData.name}
                 onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                onFocus={requestZaloInfoOnce}
                 onInvalid={(e) => (e.target as HTMLInputElement).setCustomValidity(t('validationRequired'))}
                 onInput={(e) => (e.target as HTMLInputElement).setCustomValidity('')}
                 className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-focus"
@@ -361,7 +365,7 @@ function AppointmentPage() {
                 type="tel"
                 value={formData.phone}
                 onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                onFocus={requestZaloInfoOnce}
+                onFocus={requestPhoneOnce}
                 inputMode="tel"
                 autoComplete="tel"
                 aria-invalid={showPhoneWarning}
