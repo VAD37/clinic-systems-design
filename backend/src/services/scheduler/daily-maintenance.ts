@@ -79,6 +79,16 @@ export async function queryMissingFileUploads(): Promise<string[]> {
   return res.rows.map((r) => r.patient_code);
 }
 
+/** Returns patient_codes from clients where phone is null — re-crawl may recover it from vietmis. */
+export async function queryMissingPhone(): Promise<string[]> {
+  const res = await query<{ patient_code: string }>(
+    `SELECT patient_code FROM clients
+      WHERE phone_normalized IS NULL
+        AND patient_code IS NOT NULL`,
+  );
+  return res.rows.map((r) => r.patient_code);
+}
+
 /** Returns prescription_codes from vietmis_prescriptions where diagnosis is NULL. */
 export async function queryMissingPrescriptionDetail(): Promise<string[]> {
   const res = await query<{ prescription_code: string }>(
@@ -236,13 +246,14 @@ export async function runDailyMaintenance(
 
   // ── Phase 1a: collect patient codes to repair ─────────────────────────────
 
-  const [brokenLinks, staleDates, missingFiles] = await Promise.all([
+  const [brokenLinks, staleDates, missingFiles, missingPhone] = await Promise.all([
     queryBrokenClientLinks(),
     queryStaleDatesOrDiagnosis(),
     queryMissingFileUploads(),
+    queryMissingPhone(),
   ]);
 
-  const patientCodeSet = new Set([...brokenLinks, ...staleDates, ...missingFiles]);
+  const patientCodeSet = new Set([...brokenLinks, ...staleDates, ...missingFiles, ...missingPhone]);
   const patientCodes   = Array.from(patientCodeSet);
 
   const prescCodes = await queryMissingPrescriptionDetail();
@@ -251,6 +262,7 @@ export async function runDailyMaintenance(
     brokenLinks:    brokenLinks.length,
     staleDates:     staleDates.length,
     missingFiles:   missingFiles.length,
+    missingPhone:   missingPhone.length,
     patientsTotal:  patientCodes.length,
     prescriptions:  prescCodes.length,
   });

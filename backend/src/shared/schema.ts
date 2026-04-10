@@ -265,9 +265,13 @@ export type VietmisPatient = {
 export type VietmisPatientInsert = Omit<VietmisPatient, "id" | "client_id"> & { client_id?: string | null };
 
 export type PatientFreshnessSnapshot = {
-  patientCode: string;
-  lastExamDateRaw: string | null;
+  patientCode:      string;
+  lastExamDateRaw:  string | null;
   lastDiagnosisRaw: string | null;
+  fullName:         string | null;
+  phoneRaw:         string | null;
+  genderRaw:        string | null;
+  ageBirthRaw:      string | null;
 };
 
 // ── Vietmis Prescriptions — vietmis_prescriptions ────────────────────────────

@@ -442,6 +442,10 @@ export type PatientListRow = {
   createdDateRaw:   string;  // "25/02/2026" — Ngày tạo, "" if unknown
   lastExamDateRaw:  string;  // "25/02/2026" — Ngày khám gần nhất, "" if none
   lastDiagnosisRaw?: string; // "Chẩn đoán" from patient list when that column exists
+  nameRaw?:          string; // "Họ tên" — full name from list page
+  phoneRaw?:         string; // "Điện thoại" — raw phone from list page
+  genderRaw?:        string; // "Giới tính" — e.g. "Nam" / "Nữ"
+  ageBirthRaw?:      string; // "Tuổi" — age or birth year
 };
 
 /**
@@ -468,11 +472,15 @@ export async function collectPatientListRows(
   logger.info(SVC, `Patient list: ${totalPages} total page(s), collecting pages ${from}–${to}`);
 
   // Detect column indices from headers once (they don't change across pages)
-  const headers    = await extractTableHeaders(page);
-  const createdIdx = headers.findIndex((h: string) => h.includes("Ngày tạo"));
-  const examIdx    = headers.findIndex((h: string) => h.includes("Ngày khám"));
+  const headers      = await extractTableHeaders(page);
+  const createdIdx   = headers.findIndex((h: string) => h.includes("Ngày tạo"));
+  const examIdx      = headers.findIndex((h: string) => h.includes("Ngày khám"));
   const diagnosisIdx = headers.findIndex((h: string) => /chẩn đoán|chuẩn đoán/i.test(h));
-  logger.info(SVC, `Column indices — "Ngày tạo": ${createdIdx}, "Ngày khám": ${examIdx}, "Chẩn đoán": ${diagnosisIdx}`);
+  const nameIdx      = headers.findIndex((h: string) => h.includes("Họ tên"));
+  const phoneIdx     = headers.findIndex((h: string) => h.includes("Điện thoại"));
+  const genderIdx    = headers.findIndex((h: string) => h.includes("Giới tính"));
+  const ageBirthIdx  = headers.findIndex((h: string) => h.includes("Tuổi"));
+  logger.info(SVC, `Column indices — "Ngày tạo": ${createdIdx}, "Ngày khám": ${examIdx}, "Chẩn đoán": ${diagnosisIdx}, "Họ tên": ${nameIdx}, "Điện thoại": ${phoneIdx}, "Giới tính": ${genderIdx}, "Tuổi": ${ageBirthIdx}`);
 
   const seen = new Map<string, PatientListRow>();
 
@@ -497,9 +505,13 @@ export async function collectPatientListRows(
         if (seen.has(code)) continue;
         seen.set(code, {
           code,
-          createdDateRaw:  createdIdx >= 0 ? (row[createdIdx] ?? "").trim() : "",
-          lastExamDateRaw: examIdx    >= 0 ? (row[examIdx]    ?? "").trim() : "",
+          createdDateRaw:   createdIdx   >= 0 ? (row[createdIdx]   ?? "").trim() : "",
+          lastExamDateRaw:  examIdx      >= 0 ? (row[examIdx]      ?? "").trim() : "",
           lastDiagnosisRaw: diagnosisIdx >= 0 ? (row[diagnosisIdx] ?? "").trim() : "",
+          nameRaw:          nameIdx      >= 0 ? (row[nameIdx]      ?? "").trim() : "",
+          phoneRaw:         phoneIdx     >= 0 ? (row[phoneIdx]     ?? "").trim() : "",
+          genderRaw:        genderIdx    >= 0 ? (row[genderIdx]    ?? "").trim() : "",
+          ageBirthRaw:      ageBirthIdx  >= 0 ? (row[ageBirthIdx]  ?? "").trim() : "",
         });
         newCount++;
       }

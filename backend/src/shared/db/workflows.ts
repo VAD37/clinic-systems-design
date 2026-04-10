@@ -134,12 +134,13 @@ export async function getPendingEvents(
        pwe.*,
        pw.patient_id,
        pw.patient_code,
-       c.full_name          AS client_full_name,
-       c.phone_normalized   AS client_phone_normalized,
-       c.zalo_contact_id    AS client_zalo_contact_id
+       c.full_name                                        AS client_full_name,
+       COALESCE(c.phone_normalized, vp.phone_normalized)  AS client_phone_normalized,
+       c.zalo_contact_id                                  AS client_zalo_contact_id
      FROM patient_workflow_events pwe
      JOIN patient_workflows pw ON pw.id = pwe.workflow_id
      JOIN clients c ON c.id = pw.patient_id
+     LEFT JOIN vietmis_patients vp ON vp.patient_code = pw.patient_code
      WHERE pwe.event_type = $1
        AND pwe.status     = 'pending'
        ${dateClause}

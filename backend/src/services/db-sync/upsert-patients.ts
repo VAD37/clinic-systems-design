@@ -236,13 +236,21 @@ export async function getPatientFreshnessSnapshot(
   patientCode: string,
 ): Promise<PatientFreshnessSnapshot | null> {
   const res = await query<{
-    patient_code: string;
+    patient_code:       string;
     last_exam_date_raw: string | null;
     last_diagnosis_raw: string | null;
+    full_name:          string | null;
+    phone_raw:          string | null;
+    gender_raw:         string | null;
+    age_birth_raw:      string | null;
   }>(
     `SELECT
        vp.patient_code,
        vp.last_exam_date_raw,
+       vp.full_name,
+       vp.phone_raw,
+       vp.gender_raw,
+       vp.age_birth_raw,
        COALESCE(lp.diagnosis, exam_fb.diagnosis) AS last_diagnosis_raw
      FROM vietmis_patients vp
      LEFT JOIN LATERAL (
@@ -274,9 +282,13 @@ export async function getPatientFreshnessSnapshot(
   }
 
   return {
-    patientCode: row.patient_code,
-    lastExamDateRaw: row.last_exam_date_raw,
+    patientCode:      row.patient_code,
+    lastExamDateRaw:  row.last_exam_date_raw,
     lastDiagnosisRaw: row.last_diagnosis_raw,
+    fullName:         row.full_name,
+    phoneRaw:         row.phone_raw,
+    genderRaw:        row.gender_raw,
+    ageBirthRaw:      row.age_birth_raw,
   };
 }
 
