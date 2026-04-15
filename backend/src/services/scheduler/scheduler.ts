@@ -26,7 +26,7 @@ import { getLoggedInPage }               from "../vietmis-crawler/auth";
 import { runIncrementalPrescriptionRefresh } from "./incremental-prescription-refresh";
 import { syncMedicinesFromList }             from "../crawler/medicines";
 import {
-  runPendingAppointmentReminders,
+  runPendingReturnReminders,
   runPendingPostCheckups,
 }                                        from "../workflows/run-workflow";
 import { refreshTokens }                 from "../../shared/zalo/auth";
@@ -317,7 +317,7 @@ export async function startCronScheduler(): Promise<void> {
       const startedAt = new Date();
       let capturedSummary: Record<string, unknown> | undefined;
       runService("cron:reminder-check", async () => {
-        const summary = await runPendingAppointmentReminders();
+        const summary = await runPendingReturnReminders();
         logger.info(SVC, "reminder-check complete", summary);
         capturedSummary = summary as unknown as Record<string, unknown>;
       }).then((result) => {

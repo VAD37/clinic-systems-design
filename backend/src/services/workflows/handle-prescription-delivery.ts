@@ -137,12 +137,12 @@ export async function handlePrescriptionDelivery(
     await createWorkflowEvent({
       workflowId:       event.workflow_id,
       prescriptionCode: event.prescription_code,
-      eventType:        "appointment_reminder",
+      eventType:        "return_reminder",
       payload:          { next_exam_date_iso: payload.next_exam_date_iso },
       scheduledAt:      reminderDate,
     });
 
-    logger.info(SVC, `${event.id} appointment_reminder scheduled`, {
+    logger.info(SVC, `${event.id} return_reminder scheduled`, {
       scheduledAt: reminderDate.toISOString(),
     });
   } catch (err) {

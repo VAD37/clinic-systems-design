@@ -6,26 +6,26 @@
  */
 
 export type PrescriptionDeliveryPayload = {
-  next_exam_date_iso: string | null; // ISO 8601 — used to compute appointment_reminder scheduled_at
+  next_exam_date_iso: string | null; // ISO 8601 — used to compute return_reminder scheduled_at
 };
 
-export type AppointmentReminderPayload = {
+export type ReturnReminderPayload = {
   next_exam_date_iso: string | null; // ISO 8601 — used to compute post_checkup scheduled_at
 };
 
 export type PostCheckupPayload = Record<string, never>; // no config needed
 
 export type WorkflowEventPayloadMap = {
-  prescription_delivery:  PrescriptionDeliveryPayload;
-  appointment_reminder:   AppointmentReminderPayload;
-  post_checkup:           PostCheckupPayload;
+  prescription_delivery: PrescriptionDeliveryPayload;
+  return_reminder:       ReturnReminderPayload;
+  post_checkup:          PostCheckupPayload;
 };
 
 export type WorkflowEventType = keyof WorkflowEventPayloadMap;
 
 export const WORKFLOW_EVENT_TYPES: readonly WorkflowEventType[] = [
   "prescription_delivery",
-  "appointment_reminder",
+  "return_reminder",
   "post_checkup",
 ] as const;
 
@@ -38,7 +38,7 @@ export function parseEventPayload<T extends WorkflowEventType>(
     throw new Error(`Invalid payload for ${eventType}: expected object, got ${typeof raw}`);
   }
 
-  if (eventType === "prescription_delivery" || eventType === "appointment_reminder") {
+  if (eventType === "prescription_delivery" || eventType === "return_reminder") {
     const p = raw as Record<string, unknown>;
     // Accept both legacy (next_exam_date_unix: number) and new (next_exam_date_iso: string)
     const isoVal = p["next_exam_date_iso"];

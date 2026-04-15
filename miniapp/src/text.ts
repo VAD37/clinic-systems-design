@@ -10,7 +10,7 @@
 export const TEXT_HEADER_GREETING = 'Xin Chào';
 
 /** pages/home/index.tsx — small subtitle rendered under the clinic name icon */
-export const TEXT_HOME_SUBTITLE = 'Phòng khám BS Xuân';
+export const TEXT_HOME_SUBTITLE = 'Đặt lịch khám trực tuyến';
 
 /** pages/home/index.tsx — text on the primary CTA button that navigates to booking */
 export const TEXT_HOME_BOOK_BUTTON = 'Đặt Lịch Khám';

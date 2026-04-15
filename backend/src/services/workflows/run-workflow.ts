@@ -3,8 +3,8 @@
  *
  * Three per-type runners (called by scheduler):
  *   runPendingPrescriptionDeliveries() — incremental-prescription-refresh fires due events
- *   runPendingAppointmentReminders()  — cron-reminder-check (default every 5 min)
- *   runPendingPostCheckups()          — cron-post-exam-check (default every 5 min)
+ *   runPendingReturnReminders()        — cron-reminder-check (default every 5 min)
+ *   runPendingPostCheckups()           — cron-post-exam-check (default every 5 min)
  *
  * Manual trigger (admin command + tests):
  *   runWorkflowForPrescription(prescriptionCode, opts) — fires all pending events immediately
@@ -20,7 +20,7 @@ import {
   getPendingEvents,
 }                                         from "../../shared/db/workflows";
 import { handlePrescriptionDelivery }     from "./handle-prescription-delivery";
-import { handleAppointmentReminder }      from "./handle-appointment-reminder";
+import { handleReturnReminder }           from "./handle-return-reminder";
 import { handlePostCheckup }              from "./handle-post-checkup";
 import type { ZaloSendFn }               from "./zalo-delivery";
 
@@ -77,21 +77,26 @@ export async function runPendingPrescriptionDeliveries(
   return summary;
 }
 
-export async function runPendingAppointmentReminders(
+export async function runPendingReturnReminders(
   opts: { zaloSend?: ZaloSendFn } = {},
 ): Promise<RunSummary> {
-  const events  = await getPendingEvents("appointment_reminder", { byDate: new Date() });
+  // Also drain legacy "appointment_reminder" events created before the rename.
+  const [newEvents, legacyEvents] = await Promise.all([
+    getPendingEvents("return_reminder",       { byDate: new Date() }),
+    getPendingEvents("appointment_reminder" as "return_reminder", { byDate: new Date() }),
+  ]);
+  const events = [...newEvents, ...legacyEvents];
   const summary: RunSummary = { processed: 0, failed: 0 };
   if (events.length === 0) return summary;
 
-  logger.info(SVC, `Processing ${events.length} pending appointment_reminder event(s)`);
+  logger.info(SVC, `Processing ${events.length} pending return_reminder event(s)`);
   for (const event of events) {
     try {
-      await handleAppointmentReminder(event, opts.zaloSend);
+      await handleReturnReminder(event, opts.zaloSend);
       summary.processed++;
     } catch (err) {
       summary.failed++;
-      logger.error(SVC, `appointment_reminder ${event.id} unhandled error`, { err: String(err) });
+      logger.error(SVC, `return_reminder ${event.id} unhandled error`, { err: String(err) });
     }
   }
   return summary;
@@ -157,9 +162,9 @@ export async function runWorkflowForPrescription(
     await handlePrescriptionDelivery(event, opts.zaloSend, opts.prescriptionNotifEnabled ?? true);
   }
 
-  const reminderEvents = await getPendingEvents("appointment_reminder", { ignoreSchedule: true, prescriptionCode });
+  const reminderEvents = await getPendingEvents("return_reminder", { ignoreSchedule: true, prescriptionCode });
   for (const event of reminderEvents) {
-    await handleAppointmentReminder(event, opts.zaloSend);
+    await handleReturnReminder(event, opts.zaloSend);
   }
 
   const checkupEvents = await getPendingEvents("post_checkup", { ignoreSchedule: true, prescriptionCode });

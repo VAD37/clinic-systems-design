@@ -1,9 +1,11 @@
 /**
- * handle-appointment-reminder.ts — Fires an appointment_reminder event.
+ * handle-return-reminder.ts — Fires a return_reminder event.
  *
- * Fetches fresh prescription metadata from vietmis_prescriptions,
- * sends the reminder via Zalo, then creates the post_checkup event
- * scheduled for next_exam_date + 3 days at the prescription's created_at time-of-day.
+ * Sent 1 day before a patient's scheduled return visit (tái khám).
+ * Uses the post-checkup care template (563759) — correct for post-prescription
+ * patients, NOT the appointment-booking reminder (550633) which is for mini-app bookings.
+ *
+ * After sending, creates the post_checkup event scheduled for next_exam_date + 3 days.
  */
 
 import { query }                          from "../../db/client";
@@ -22,16 +24,16 @@ import {
 }                                         from "./message-formatters";
 import { defaultZaloSend, type ZaloSendFn } from "./zalo-delivery";
 
-const SVC = "workflow:appointment-reminder";
+const SVC = "workflow:return-reminder";
 
-export async function handleAppointmentReminder(
+export async function handleReturnReminder(
   event:    WorkflowEventWithPatient,
   zaloSend: ZaloSendFn = defaultZaloSend,
 ): Promise<void> {
   await markEventRunning(event.id);
 
   try {
-    const payload = parseEventPayload("appointment_reminder", event.payload);
+    const payload = parseEventPayload("return_reminder", event.payload);
 
     // Fetch fresh fields from DB — prescription may have been updated since event creation.
     const prescRes = await query<{
@@ -75,11 +77,13 @@ export async function handleAppointmentReminder(
       nextExamDate,
       prescCreatedAt,
     );
+    // Use postCheckup template (563759 — "Chăm Sóc & Thăm Hỏi Sức Khỏe") for post-prescription
+    // return reminders. appointmentReminder (550633) is reserved for mini-app booking reminders.
     const msgId = await zaloSend(
       event.client_zalo_contact_id,
       event.client_phone_normalized,
       text,
-      "reminder",
+      "postCheckup",
       templateParams,
     );
 
@@ -90,7 +94,7 @@ export async function handleAppointmentReminder(
     }
 
     await markEventDone(event.id);
-    logger.info(SVC, `${event.id} done — reminder sent`, { msgId });
+    logger.info(SVC, `${event.id} done — return reminder sent`, { msgId });
 
     // Schedule post_checkup: next_exam_date + 3 days.
     // Keep created_at clock time so sends are distributed across the day.

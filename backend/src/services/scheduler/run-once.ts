@@ -2,7 +2,7 @@ import { runService } from "../../shared/runner";
 import { logger } from "../../shared/logger";
 import { runPatientMismatchRefresh } from "./patient-mismatch-refresh";
 import { runIncrementalPrescriptionRefresh } from "./incremental-prescription-refresh";
-import { runPendingAppointmentReminders, runPendingPostCheckups } from "../workflows/run-workflow";
+import { runPendingReturnReminders, runPendingPostCheckups } from "../workflows/run-workflow";
 import { syncClientsFromVietmis } from "../db-sync/clients";
 import { runDailyMaintenance } from "./daily-maintenance";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
@@ -74,7 +74,7 @@ async function runJob(job: RunOnceJob): Promise<void> {
       return;
     case "reminder-check":
       logger.info(SVC, "Running reminder-check once");
-      logger.info(SVC, "reminder-check complete", await runPendingAppointmentReminders());
+      logger.info(SVC, "reminder-check complete", await runPendingReturnReminders());
       return;
     case "post-exam-check":
       logger.info(SVC, "Running post-exam-check once");
