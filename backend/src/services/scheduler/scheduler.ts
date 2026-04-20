@@ -129,6 +129,8 @@ function releaseJob(jobName: JobName): void {
 const STALE_THRESHOLDS: Partial<Record<JobName, number>> = {
   "cron-incremental-prescription-refresh": 30 * 60 * 1000,      // 30 minutes
   "cron-daily-maintenance":               25 * 60 * 60 * 1000,  // 25 hours
+  // 4h cron + 25h token validity — 5h threshold catches one missed tick.
+  "cron-zalo-token-refresh":               5 * 60 * 60 * 1000,  // 5 hours
 };
 
 /**
@@ -170,6 +172,28 @@ async function checkAndRecoverOnStartup(): Promise<void> {
               ok:          result.ok,
               duration_ms: result.durationMs,
               summary:     capturedSummary ?? null,
+              error_msg:   result.error ?? null,
+            });
+          }).finally(() => releaseJob(job));
+        });
+        break;
+      }
+
+      case "cron-zalo-token-refresh": {
+        tryAcquire(job, "cron_zalo_token_refresh").then((ok) => {
+          if (!ok) return;
+          const startedAt = new Date();
+          runService("cron:zalo-token-refresh (recovery)", async () => {
+            await refreshTokens();
+            logger.info(SVC, "startup recovery: zalo-token-refresh complete");
+          }).then((result) => {
+            void insertSchedulerRun({
+              job_name:    job,
+              started_at:  startedAt,
+              finished_at: new Date(),
+              ok:          result.ok,
+              duration_ms: result.durationMs,
+              summary:     null,
               error_msg:   result.error ?? null,
             });
           }).finally(() => releaseJob(job));
@@ -383,8 +407,9 @@ export async function startCronScheduler(): Promise<void> {
     });
   });
 
-  // ── 6. zalo-token-refresh: proactive token rotation (every 12h) ─────────────
-  cron.schedule("0 */12 * * *", () => {
+  // ── 6. zalo-token-refresh: proactive token rotation (every 4h) ──────────────
+  // 25h access-token validity; 4h cron gives ~6 retry slots before expiry.
+  cron.schedule("0 */4 * * *", () => {
     const job: JobName = "cron-zalo-token-refresh";
     tryAcquire(job, "cron_zalo_token_refresh").then((ok) => {
       if (!ok) return;
@@ -411,7 +436,7 @@ export async function startCronScheduler(): Promise<void> {
     reminderCheckSchedule: cronConfig.reminderCheckSchedule,
     postExamCheckSchedule: cronConfig.postExamCheckSchedule,
     adminDigestSchedule:   cronConfig.adminDigestSchedule,
-    zaloTokenRefresh:      "0 */12 * * * — proactive token rotation",
+    zaloTokenRefresh:      "0 */4 * * * — proactive token rotation (every 4h)",
   });
 
   // ── Startup recovery: re-run stale jobs immediately if server was down ─────

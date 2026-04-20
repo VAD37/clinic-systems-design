@@ -207,8 +207,6 @@ async function requireZaloAuth(
     return;
   }
   const accessToken = auth.slice(7);
-  //log token for debugging.
-  logger.info("api", "Verifying Zalo token", { token: accessToken });
   try {
     const profile = await verifyZaloToken(accessToken);
     res.locals["zaloProfile"] = profile;

@@ -5,16 +5,26 @@
  *   - Access token:  25 hours validity
  *   - Refresh token: 3 months, single-use (each refresh returns a new pair)
  *
- * Architecture:
- *   - backend-scheduler is the sole writer (startup + cron every 20h)
- *   - Other services read from in-memory cache; on auth failure they call
- *     invalidateCache() then retry, which re-reads the JSON file (scheduler
- *     may have refreshed it)
+ * Architecture — read/write split:
+ *   - getAccessToken() is a pure reader. It never triggers OAuth refresh.
+ *     Cache-first, then re-read the JSON file if cache is missing or expired.
+ *     If the file itself is past expiry, it throws — the scheduler is down
+ *     and an operator needs to page.
+ *   - refreshTokens() is the only writer. It is guarded by
+ *     config.zalo.canRefreshTokens (ZALO_CAN_REFRESH_TOKENS=true). Set on
+ *     backend-scheduler only. Other containers calling refreshTokens() get
+ *     a thrown error before the HTTP request — critical because the
+ *     refresh_token is single-use on Zalo's side, and a failed write after
+ *     a successful OAuth call would permanently burn it.
+ *   - Refresh is triggered only from three places, all in backend-scheduler:
+ *     (a) startup (index-scheduler.ts), (b) cron every 4h, (c) stale-job
+ *     recovery after server downtime.
  *
  * Token storage: .secrets/zalo-tokens.json (file-based, not DB).
+ * Writes are atomic: temp file + rename.
  */
 
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile, rename, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { config } from "../config";
 import { logger } from "../logger";
@@ -35,8 +45,6 @@ interface TokenFile {
 
 let cachedToken: { value: string; expiresAt: Date } | null = null;
 
-const REFRESH_BUFFER_MS = 60 * 60 * 1000; // 1 hour before expiry → refresh
-
 // ── File helpers ─────────────────────────────────────────────────────────────
 
 function tokensPath(): string {
@@ -48,73 +56,96 @@ async function readTokensFile(): Promise<TokenFile> {
   return JSON.parse(raw) as TokenFile;
 }
 
+/**
+ * Atomic write: serialize to a per-pid temp file, then rename over the target.
+ * POSIX rename is atomic within the same filesystem — a crash mid-write cannot
+ * leave the real file truncated. Critical because refresh_tokens are single-use:
+ * a torn write after a successful OAuth call would brick authentication.
+ */
 async function writeTokensFile(tokens: TokenFile): Promise<void> {
-  await writeFile(tokensPath(), JSON.stringify(tokens, null, 2) + "\n", "utf-8");
+  const path = tokensPath();
+  const tmp  = `${path}.tmp.${process.pid}`;
+  try {
+    await writeFile(tmp, JSON.stringify(tokens, null, 2) + "\n", "utf-8");
+    await rename(tmp, path);
+  } catch (err) {
+    try { await unlink(tmp); } catch { /* ignore cleanup failure */ }
+    throw err;
+  }
 }
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
 /**
- * Get a valid OA access token. Uses in-memory cache when possible.
- * If token is about to expire (<1h), triggers a refresh.
- * If no cache, reads from JSON file.
+ * Get a valid OA access token. Pure reader — never triggers OAuth refresh.
+ *
+ * Flow:
+ *   1. Cached and not yet expired → return.
+ *   2. Cache missing or expired → re-read the file. The scheduler writes
+ *      a new pair to this file every 4h, so a re-read picks up the rotation.
+ *   3. File is also past expiry → throw. The scheduler is down or its refresh
+ *      is failing; callers propagate and an operator is paged via the
+ *      /health/zalo-token probe.
+ *
+ * On auth error (-201 / -124), callers invoke invalidateCache() then retry —
+ * see shared/zalo/client.ts.
  */
 export async function getAccessToken(): Promise<string> {
-  // 1. Cached and fresh → return immediately
-  if (cachedToken && cachedToken.expiresAt.getTime() - Date.now() > REFRESH_BUFFER_MS) {
+  if (cachedToken && cachedToken.expiresAt.getTime() > Date.now()) {
     return cachedToken.value;
   }
 
-  // 2. Cached but about to expire → try refresh
-  if (cachedToken && cachedToken.expiresAt.getTime() - Date.now() <= REFRESH_BUFFER_MS) {
-    try {
-      await refreshTokens();
-      return cachedToken!.value;
-    } catch (err) {
-      logger.warn(SVC, "proactive refresh failed, using current token", {
-        err: err instanceof Error ? err.message : String(err),
-      });
-      // Still valid (just close to expiry) — return what we have
-      if (cachedToken.expiresAt.getTime() > Date.now()) {
-        return cachedToken.value;
-      }
-    }
-  }
-
-  // 3. No cache → read file
+  // Cache missing or expired — re-read the file. Writer may have rotated.
+  cachedToken = null;
   const file = await readTokensFile();
   if (!file.access_token) {
-    throw new ZaloApiError(-216, "No access token in .secrets/zalo-tokens.json — paste tokens from Zalo API Explorer", "oa");
+    throw new ZaloApiError(
+      -216,
+      "No access token in .secrets/zalo-tokens.json — paste tokens from Zalo API Explorer",
+      "oa",
+    );
   }
 
-  cachedToken = {
-    value: file.access_token,
-    expiresAt: file.expires_at ? new Date(file.expires_at) : new Date(0),
-  };
-
-  // If loaded token is already near expiry, try refresh
-  if (cachedToken.expiresAt.getTime() - Date.now() <= REFRESH_BUFFER_MS) {
-    try {
-      await refreshTokens();
-    } catch (err) {
-      logger.warn(SVC, "refresh after file load failed", {
-        err: err instanceof Error ? err.message : String(err),
-      });
-    }
+  const expiresAt = file.expires_at ? new Date(file.expires_at) : new Date(0);
+  if (expiresAt.getTime() <= Date.now()) {
+    throw new ZaloApiError(
+      -216,
+      `Zalo access token expired at ${file.expires_at}. ` +
+        `backend-scheduler owns refresh — check its logs and scheduler_run_log.`,
+      "oa",
+    );
   }
 
+  cachedToken = { value: file.access_token, expiresAt };
   return cachedToken.value;
 }
 
 /**
  * Refresh access token using the refresh token.
- * Writes new token pair to JSON file and updates in-memory cache.
- * Only backend-scheduler should call this in production.
+ * Writes new token pair to JSON file (atomic) and updates in-memory cache.
+ *
+ * Guarded by config.zalo.canRefreshTokens — only the scheduler container should
+ * set ZALO_CAN_REFRESH_TOKENS=true. If a non-writer process calls this, it
+ * throws before the HTTP call so the single-use refresh_token isn't burnt on
+ * a refresh that can't be persisted.
  */
 export async function refreshTokens(): Promise<void> {
+  if (!config.zalo.canRefreshTokens) {
+    throw new ZaloApiError(
+      -14014,
+      "Refused to refresh Zalo tokens: this process is not the designated writer. " +
+        "Set ZALO_CAN_REFRESH_TOKENS=true on the backend-scheduler container only.",
+      "oauth",
+    );
+  }
+
   const file = await readTokensFile();
   if (!file.refresh_token) {
-    throw new ZaloApiError(-14014, "No refresh token in .secrets/zalo-tokens.json — paste tokens from Zalo API Explorer", "oauth");
+    throw new ZaloApiError(
+      -14014,
+      "No refresh token in .secrets/zalo-tokens.json — paste tokens from Zalo API Explorer",
+      "oauth",
+    );
   }
 
   const oldAccessPrefix = file.access_token.slice(0, 10);
@@ -180,4 +211,18 @@ export async function refreshTokens(): Promise<void> {
  */
 export function invalidateCache(): void {
   cachedToken = null;
+}
+
+/**
+ * Read the current token expiry without triggering refresh.
+ * Used by the scheduler's /health/zalo-token probe.
+ * Returns null if the file is missing or malformed.
+ */
+export async function getTokenExpiry(): Promise<Date | null> {
+  try {
+    const file = await readTokensFile();
+    return file.expires_at ? new Date(file.expires_at) : null;
+  } catch {
+    return null;
+  }
 }

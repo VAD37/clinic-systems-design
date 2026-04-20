@@ -97,5 +97,9 @@ export const config = {
     apiBase:     optional("ZALO_API_BASE", "https://openapi.zalo.me"),
     zbsApiBase:  optional("ZALO_ZBS_API_BASE", "https://business.openapi.zalo.me"),
     secretsDir:  optional("ZALO_SECRETS_DIR", resolve(__dirname, "../../../.secrets")),
+    // Only the scheduler container should be allowed to rotate the refresh_token.
+    // The refresh_token is single-use on Zalo's side — a failed write after a
+    // successful OAuth call burns it permanently. Other services read-only.
+    canRefreshTokens: optional("ZALO_CAN_REFRESH_TOKENS", "false") === "true",
   },
 } as const;

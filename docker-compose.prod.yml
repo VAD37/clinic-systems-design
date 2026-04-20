@@ -320,6 +320,10 @@ services:
       DB_HOST: db
       MINIO_ENDPOINT: http://minio:9000
       ZALO_SECRETS_DIR: /data/secrets
+      # Scheduler is the sole writer for Zalo tokens. API + webhook containers
+      # must NOT set this — a failed write from a reader would burn the
+      # single-use refresh_token on Zalo's side.
+      ZALO_CAN_REFRESH_TOKENS: "true"
       VIETMIS_SESSION_FILE: /data/cache/.vietmis-session.json
     volumes:
       - cache_data:/data/cache
