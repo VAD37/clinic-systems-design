@@ -69,10 +69,12 @@ services:
     container_name: clinic_nocodb_prod
     image: nocodb/nocodb:0.301.5
     restart: unless-stopped
+    mem_limit: 512m
     depends_on:
       db:
         condition: service_healthy
     environment:
+      NODE_OPTIONS: "--max-old-space-size=384"
       NC_ADMIN_EMAIL: ${ADMIN_USER:?ADMIN_USER is required}
       NC_ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
       NC_AUTH_JWT_SECRET: ${NC_AUTH_JWT_SECRET:?NC_AUTH_JWT_SECRET is required}
@@ -308,6 +310,7 @@ services:
       dockerfile: Dockerfile
       target: production-scheduler
     restart: unless-stopped
+    mem_limit: 1280m
     env_file: .env.production
     depends_on:
       db:
@@ -317,6 +320,8 @@ services:
     environment:
       NODE_ENV: production
       PORT: ${PORT_SCHEDULER:-3001}
+      # V8 heap cap — leaves ~600m for Chromium during a crawl inside the 1024m mem_limit.
+      NODE_OPTIONS: "--max-old-space-size=384"
       DB_HOST: db
       MINIO_ENDPOINT: http://minio:9000
       ZALO_SECRETS_DIR: /data/secrets

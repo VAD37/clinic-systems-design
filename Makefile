@@ -67,9 +67,8 @@ prod-setup:
 	$(COMPOSE_PROD) run --rm --no-deps -e NODE_ENV=production -e DB_HOST=db -e NOCODB_URL=http://nocodb:8080 backend-zalo node dist/db/noco-bootstrap.js
 	@echo ""
 	@echo "Production stack is up."
-	@echo "  NocoDB    → https://pk.vad37.com"
-	@echo "  MinIO S3  → https://pks3.vad37.com"
-	@echo "  Zalo hook → https://pkz7r.vad37.com"
+	@echo "  NocoDB    → https://pk.bsxuanctch.com"
+	@echo "  MinIO S3  → https://pks3.bsxuanctch.com"
 
 # Rebuild and restart backend containers (after git pull / code change)
 prod-deploy:

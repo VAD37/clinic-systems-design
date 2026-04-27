@@ -8,7 +8,7 @@ import {
 const base: StoredPatientImageState = {
   image_url_vietmis: "https://clinic.vietmis.vn/images/patient.jpg",
   image_minio_key: "patients/BN260101001/abc.jpg",
-  profile_photo: '[{"url":"https://pkobj.vad37.com/clinic/patient.jpg"}]',
+  profile_photo: '[{"url":"https://pkobj.bsxuanctch.com/clinic/patient.jpg"}]',
 };
 
 describe("hasProfilePhotoAttachment", () => {
