@@ -39,13 +39,15 @@ __pycache__/
 .venv/
 venv/
 
-# Environment variables
+# Environment variables (plaintext, gitignored)
 .env
 .env.local
 .env.dev
 .env.production
-# Encrypted env files (committed) are exempt — see .sops.yaml
-!.env.*.sops
+*.env
+
+# Encrypted secrets (committed) — `secrets.<env>.env` so SOPS auto-detects dotenv.
+!secrets.*.env
 
 # IDE
 .idea/

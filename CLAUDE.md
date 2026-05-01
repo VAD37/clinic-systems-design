@@ -19,7 +19,7 @@ When entering any service or package directory, read all `*.md` files there befo
 - **Authentik / OIDC / forward-auth was removed** from `docker-compose.prod.yml`. The OIDC vars in `.env.example.prod` and `.env.production` are residue — do not wire them up.
 - **Production stack** (`docker-compose.prod.yml`): Postgres, Redis, NocoDB, MinIO, Traefik, Cloudflare Tunnel (cloudflared), backup (cron + rclone → R2), `backend-api`, `backend-scheduler`. `backend-zalo` is built but gated behind `profiles: [disabled]`.
 - **Public routes**: `pk.${DOMAIN}` → NocoDB; `pk.${DOMAIN}/miniapp/*` → `backend-api` (Traefik strips `/miniapp`); `pks3.${DOMAIN}` → MinIO S3 API. `backend-scheduler` has no public route — internal `/health` and `/health/zalo-token` only.
-- **Env files**: `shared/config.ts` loads `.env.dev` by default and `.env.production` when `NODE_ENV=production`, both from the repo root. There is no plain `.env`. Production secrets are also committed encrypted as `.env.production.sops` (SOPS + age, recipients in `.sops.yaml`).
+- **Env files**: `shared/config.ts` loads `.env.dev` by default and `.env.production` when `NODE_ENV=production`, both from the repo root. There is no plain `.env`. Production secrets are also committed encrypted as `secrets.production.env` (SOPS + age, recipients in `.sops.yaml`). The trailing `.env` lets SOPS auto-detect dotenv format so VS Code SOPS extensions can edit it directly.
 
 ## Commands
 
@@ -28,9 +28,9 @@ The Makefile is **infra-only** (Docker compose orchestration). All app commands 
 ### Make targets that exist
 
 ```
-make secrets-encrypt    # .env.production -> .env.production.sops (commit the .sops)
-make secrets-decrypt    # .env.production.sops -> .env.production (run on clinic-0 before deploy)
-make secrets-edit       # in-place edit of .env.production.sops via $EDITOR
+make secrets-encrypt    # .env.production -> secrets.production.env (commit the encrypted file)
+make secrets-decrypt    # secrets.production.env -> .env.production (run on clinic-0 before deploy)
+make secrets-edit       # in-place edit of secrets.production.env via $EDITOR
 make prod-setup         # one-shot prod bring-up on RPI
 make prod-deploy        # rebuild + restart backend-zalo, backend-scheduler, backend-api
 make prod-deploy-api    # rebuild + restart backend-api only

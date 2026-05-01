@@ -8,7 +8,7 @@
 #   2. Install sops + age binaries to ~/.local/bin.
 #   3. Drop the host's age private key at ~/.config/sops/age/keys.txt (mode 600)
 #      and add its public key to .sops.yaml on a dev box, then re-encrypt
-#      .env.production.sops with all recipients.
+#      secrets.production.env with all recipients.
 #   4. Configure an SSH deploy key for github (read-only is fine) and rewrite
 #      origin to use it: `git remote set-url origin <ssh-alias>:<owner>/<repo>.git`
 #   5. Symlink this script into PATH:
@@ -68,7 +68,7 @@ fi
 
 git pull --ff-only origin "$BRANCH"
 
-echo "decrypting .env.production from .env.production.sops"
+echo "decrypting .env.production from secrets.production.env"
 make secrets-decrypt
 
 echo "rebuilding + restarting backend containers"

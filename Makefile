@@ -11,23 +11,23 @@ COMPOSE_PROD = docker compose -f docker-compose.prod.yml --env-file .env.product
 BACKEND      = cd backend &&
 
 # ── Secrets (SOPS + age) ─────────────────────────────────────────────────────
-# Plain .env.production is gitignored. Encrypted .env.production.sops is committed.
-# Authoring flow: edit .env.production locally → `make secrets-encrypt` → commit .sops.
+# Plain .env.production is gitignored. Encrypted secrets.production.env is committed.
+# The .env extension lets SOPS auto-detect dotenv format (works with editor extensions).
+# Authoring flow: edit .env.production locally → `make secrets-encrypt` → commit the .env.
 # Deploy flow:    `git pull` on clinic-0 → `make secrets-decrypt` → `make prod-deploy`.
 
 secrets-encrypt:
-	sops --encrypt --input-type dotenv --output-type dotenv \
-		--filename-override .env.production.sops .env.production > .env.production.sops
-	@echo "==> .env.production.sops updated. Commit it."
+	sops --encrypt --filename-override secrets.production.env \
+		.env.production > secrets.production.env
+	@echo "==> secrets.production.env updated. Commit it."
 
 secrets-decrypt:
-	sops --decrypt --input-type dotenv --output-type dotenv \
-		.env.production.sops > .env.production
-	@echo "==> .env.production written from .env.production.sops"
+	sops --decrypt secrets.production.env > .env.production
+	@echo "==> .env.production written from secrets.production.env"
 
-# Edit encrypted file in place (decrypts → \$$EDITOR → re-encrypts).
+# Edit encrypted file in place (decrypts → $$EDITOR → re-encrypts).
 secrets-edit:
-	sops --input-type dotenv --output-type dotenv .env.production.sops
+	sops secrets.production.env
 
 # ── Production (uses .env.production) ────────────────────────────────────────
 # Prerequisites on the RPI:
