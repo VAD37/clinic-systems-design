@@ -1,0 +1,15 @@
+[Unit]
+Description=Auto-deploy clinic-backend from origin/master
+Documentation=file:///home/deploy/clinic-backend/infra/scripts/auto-deploy.sh
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=deploy
+Group=deploy
+WorkingDirectory=/home/deploy/clinic-backend
+ExecStart=/home/deploy/.local/bin/clinic-auto-deploy.sh
+# A failed pull/build must not block the next attempt — let the timer retry.
+SuccessExitStatus=0 1

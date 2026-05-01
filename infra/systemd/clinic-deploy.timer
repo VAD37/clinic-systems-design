@@ -1,0 +1,13 @@
+[Unit]
+Description=Fire clinic-deploy every 2 minutes
+
+[Timer]
+# First run 1 min after boot (give docker time to be healthy), then every 2 min.
+OnBootSec=1min
+OnUnitActiveSec=2min
+Unit=clinic-deploy.service
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
