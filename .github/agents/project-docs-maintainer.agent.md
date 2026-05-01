@@ -10,7 +10,7 @@ Purpose: keep project instructions current and consistent with source-of-truth f
 
 ## Tasks this agent should perform
 
-1. Audit command references against `Makefile`, `docker-compose.dev.yml`, and `backend/package.json`.
+1. Audit command references against `Makefile`, `docker-compose.prod.yml`, and `backend/package.json`.
 2. Update `AGENTS.md` and `README.md` with accurate structure and run steps.
 3. Consolidate or deprecate stale documents under `docs/agents/`.
 4. Keep AI customization files under `.github/` discoverable and non-duplicative.

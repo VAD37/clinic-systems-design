@@ -13,9 +13,9 @@ description: Repository map, service boundaries, cron jobs, workflow state machi
 |---|---|
 | `AGENTS.md` | AI operating contract |
 | `README.md` | Human onboarding, command matrix |
-| `Makefile` | All `make` shortcuts — source of truth for commands |
-| `docker-compose.dev.yml` | Dev stack: Postgres + NocoDB |
+| `Makefile` | Infra + secrets shortcuts (prod compose, sops) |
 | `docker-compose.prod.yml` | Production stack: full services |
+| `.sops.yaml` | SOPS recipients for encrypted env files |
 | `.env.example` | Dev env var definitions |
 | `.env.example.prod` | Production env var definitions |
 | `infra/db/init-prod-dbs.sql` | Creates `noco` + `authentik` DBs on first Postgres boot |
@@ -121,6 +121,6 @@ Test scripts use `cross-env DB_NAME=clinic_test` prefix. All test seed data uses
 
 When command behavior changes, update in this order:
 
-1. `Makefile`, `docker-compose.dev.yml`, `docker-compose.prod.yml`, `backend/package.json`
+1. `Makefile`, `docker-compose.prod.yml`, `backend/package.json`
 2. `README.md`
 3. `AGENTS.md` only if AI behavior assumptions changed

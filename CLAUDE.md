@@ -19,7 +19,7 @@ When entering any service or package directory, read all `*.md` files there befo
 - **Authentik / OIDC / forward-auth was removed** from `docker-compose.prod.yml`. The OIDC vars in `.env.example.prod` and `.env.production` are residue — do not wire them up.
 - **Production stack** (`docker-compose.prod.yml`): Postgres, Redis, NocoDB, MinIO, Traefik, Cloudflare Tunnel (cloudflared), backup (cron + rclone → R2), `backend-api`, `backend-scheduler`. `backend-zalo` is built but gated behind `profiles: [disabled]`.
 - **Public routes**: `pk.${DOMAIN}` → NocoDB; `pk.${DOMAIN}/miniapp/*` → `backend-api` (Traefik strips `/miniapp`); `pks3.${DOMAIN}` → MinIO S3 API. `backend-scheduler` has no public route — internal `/health` and `/health/zalo-token` only.
-- **Env files**: `shared/config.ts` loads `.env.dev` by default and `.env.production` when `NODE_ENV=production`, both from the repo root. There is no plain `.env`.
+- **Env files**: `shared/config.ts` loads `.env.dev` by default and `.env.production` when `NODE_ENV=production`, both from the repo root. There is no plain `.env`. Production secrets are also committed encrypted as `.env.production.sops` (SOPS + age, recipients in `.sops.yaml`).
 
 ## Commands
 
@@ -28,17 +28,19 @@ The Makefile is **infra-only** (Docker compose orchestration). All app commands 
 ### Make targets that exist
 
 ```
-make setup              # dev: install deps, up compose, db:init, noco:bootstrap
-make dev-api            # build + start backend-api container locally (port 3002)
-make dev-api-logs
+make secrets-encrypt    # .env.production -> .env.production.sops (commit the .sops)
+make secrets-decrypt    # .env.production.sops -> .env.production (run on clinic-0 before deploy)
+make secrets-edit       # in-place edit of .env.production.sops via $EDITOR
 make prod-setup         # one-shot prod bring-up on RPI
 make prod-deploy        # rebuild + restart backend-zalo, backend-scheduler, backend-api
 make prod-deploy-api    # rebuild + restart backend-api only
 make prod-cache-bust    # DEL clinic:config:v1 in Redis
-make clean / make prod-clean   # compose down -v (DESTRUCTIVE)
+make prod-clean         # compose down -v (DESTRUCTIVE)
 ```
 
-The README still lists many targets that are **not** in the current Makefile (`make dev`, `make logs`, `make down`, `make db-init`, `make noco-bootstrap`, `make scout`, `make crawl-*`, `make prod-blueprint/migrate/up/down/logs/db-init/db-create/restart-auth/noco-bootstrap`). Don't trust those — run the underlying `docker compose` or `cd backend && npm run …` instead.
+There is no dev compose stack any more. Local dev runs `cd backend && npm run dev` (tsx watch on `src/index.ts`) against an externally-provided Postgres/NocoDB/MinIO/Redis.
+
+The README still lists many targets that are **not** in the current Makefile (`make setup`, `make dev`, `make logs`, `make down`, `make db-init`, `make noco-bootstrap`, `make scout`, `make crawl-*`, `make clean`, `make dev-api`, `make prod-blueprint/migrate/up/down/logs/db-init/db-create/restart-auth/noco-bootstrap`). Don't trust those — run the underlying `docker compose` or `cd backend && npm run …` instead.
 
 ### Backend npm scripts (`cd backend && …`)
 

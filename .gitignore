@@ -27,6 +27,7 @@ backend/.vietmis-session.json
 
 # Logs
 backend/logs/
+logs/
 
 # Archives / binaries
 resources/*.zip
@@ -43,6 +44,8 @@ venv/
 .env.local
 .env.dev
 .env.production
+# Encrypted env files (committed) are exempt — see .sops.yaml
+!.env.*.sops
 
 # IDE
 .idea/

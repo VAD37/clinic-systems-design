@@ -26,7 +26,6 @@ Read in this order:
 ## Source-of-truth for commands
 
 - `Makefile`
-- `docker-compose.dev.yml`
 - `docker-compose.prod.yml`
 - `backend/package.json`
 

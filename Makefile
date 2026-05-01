@@ -1,48 +1,33 @@
 # Usage: make <target>
-# Requires: Docker Desktop, Node 22+, npm 10+
+# Requires: Docker, Node 22+, npm 10+, sops + age (for secrets targets)
 #
-# Makefile handles Docker infrastructure only.
+# Makefile handles Docker infrastructure + secrets only.
 # All app commands (test, crawl, migrate, scheduler) run from backend/:
 #   cd backend && npm run <script>
+# Local dev: Postgres/NocoDB/MinIO/Redis run via `npm run dev` against an
+# externally-provided database (see .env.dev). There is no dev compose stack.
 
-COMPOSE      = docker compose -f docker-compose.dev.yml --env-file .env.dev
 COMPOSE_PROD = docker compose -f docker-compose.prod.yml --env-file .env.production
 BACKEND      = cd backend &&
 
-# ── Local dev setup (uses .env) ──────────────────────────────────────────────
+# ── Secrets (SOPS + age) ─────────────────────────────────────────────────────
+# Plain .env.production is gitignored. Encrypted .env.production.sops is committed.
+# Authoring flow: edit .env.production locally → `make secrets-encrypt` → commit .sops.
+# Deploy flow:    `git pull` on clinic-0 → `make secrets-decrypt` → `make prod-deploy`.
 
-setup:
-	@echo "==> Installing backend dependencies..."
-	$(BACKEND) npm install
-	@echo "==> Starting Postgres + NocoDB + MinIO..."
-	$(COMPOSE) up -d
-	@echo "==> Waiting for Postgres to be healthy..."
-	@for i in 1 2 3 4 5 6 7 8 9 10; do \
-		docker exec clinic_db pg_isready -U $${DB_USER:-admin} > /dev/null 2>&1 && break; \
-		echo "    waiting... ($$i)"; sleep 2; \
-	done
-	@echo "==> Initialising database schema..."
-	$(BACKEND) npm run db:init
-	@echo "==> Bootstrapping NocoDB bases + connectors..."
-	$(BACKEND) npm run noco:bootstrap
-	@echo ""
-	@echo "Setup complete."
-	@echo "  NocoDB   → http://localhost:8010"
-	@echo "  MinIO    → http://localhost:9001"
-	@echo "  Postgres → localhost:5432"
+secrets-encrypt:
+	sops --encrypt --input-type dotenv --output-type dotenv \
+		--filename-override .env.production.sops .env.production > .env.production.sops
+	@echo "==> .env.production.sops updated. Commit it."
 
-# Build and start the API container locally (uses production-api Dockerfile target)
-# Requires DB_API_PASSWORD in .env.dev (clinic_reader user must exist — run db:init first)
-dev-api:
-	$(COMPOSE) build backend-api
-	$(COMPOSE) up -d backend-api
-	@echo ""
-	@echo "API running at http://localhost:3002"
-	@echo "  GET http://localhost:3002/health"
-	@echo "  GET http://localhost:3002/api/v1/clinic"
+secrets-decrypt:
+	sops --decrypt --input-type dotenv --output-type dotenv \
+		.env.production.sops > .env.production
+	@echo "==> .env.production written from .env.production.sops"
 
-dev-api-logs:
-	$(COMPOSE) logs -f backend-api
+# Edit encrypted file in place (decrypts → \$$EDITOR → re-encrypts).
+secrets-edit:
+	sops --input-type dotenv --output-type dotenv .env.production.sops
 
 # ── Production (uses .env.production) ────────────────────────────────────────
 # Prerequisites on the RPI:
@@ -86,12 +71,8 @@ prod-cache-bust:
 
 # ── Cleanup ──────────────────────────────────────────────────────────────────
 
-# Remove dev containers + volumes (DESTRUCTIVE)
-clean:
-	$(COMPOSE) down -v --remove-orphans
-
 # Remove prod containers + volumes (DESTRUCTIVE)
 prod-clean:
 	$(COMPOSE_PROD) down -v --remove-orphans
 
-.PHONY: setup dev-api dev-api-logs prod-setup prod-deploy prod-deploy-api prod-cache-bust clean prod-clean
+.PHONY: secrets-encrypt secrets-decrypt secrets-edit prod-setup prod-deploy prod-deploy-api prod-cache-bust prod-clean

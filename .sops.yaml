@@ -1,0 +1,6 @@
+creation_rules:
+  - path_regex: \.env\..*\.sops$
+    key_groups:
+      - age:
+          - age1dj6prryzzftqywek4f7jl99sm8tfz7m9ktg5gryfde7rtkn86grsth3esh # dev box
+          - age1c08h0n45yyf259qh6z57gpzafmls2lxkghwsn7067lea5eny9vsssx75jf # clinic-0 (prod host)

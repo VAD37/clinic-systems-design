@@ -143,9 +143,9 @@ npm run migrate:test:40              # migrate 40 patients end-to-end
 | Path | Purpose |
 |---|---|
 | [AGENTS.md](AGENTS.md) | AI operating contract |
-| [Makefile](Makefile) | All `make` shortcuts — source of truth for commands |
-| [docker-compose.dev.yml](docker-compose.dev.yml) | Dev stack: Postgres + NocoDB |
+| [Makefile](Makefile) | Infra + secrets shortcuts (prod compose, sops) |
 | [docker-compose.prod.yml](docker-compose.prod.yml) | Production stack: full services |
+| [.sops.yaml](.sops.yaml) | SOPS recipients for encrypted env files |
 | [docs/services/](docs/services/) | Service contracts (role, API, file map, testing) |
 | [docs/dev/](docs/dev/) | Architecture, standards, local + prod dev guides |
 | [docs/clinic/](docs/clinic/) | Clinic operational content (FAQ, templates, flows) |
@@ -157,6 +157,6 @@ npm run migrate:test:40              # migrate 40 patients end-to-end
 
 When command behavior changes, update in this order:
 
-1. [Makefile](Makefile), [docker-compose.dev.yml](docker-compose.dev.yml), [docker-compose.prod.yml](docker-compose.prod.yml), [backend/package.json](backend/package.json)
+1. [Makefile](Makefile), [docker-compose.prod.yml](docker-compose.prod.yml), [backend/package.json](backend/package.json)
 2. [README.md](README.md)
 3. [AGENTS.md](AGENTS.md) only if AI behavior assumptions changed
