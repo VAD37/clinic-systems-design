@@ -65,6 +65,9 @@ docs/agents/screenshots/
 # Backup dumps (bind-mounted from backup container)
 backups/
 
+# MinIO object storage (bind-mounted from minio container)
+minio-data/
+
 # private
 
 .secrets/

@@ -131,7 +131,10 @@ services:
       - "0.0.0.0:9000:9000" # S3 API  (Tailscale direct)
       - "0.0.0.0:9001:9001" # Console (Tailscale direct)
     volumes:
-      - minio_data:/data
+      # Host bind mount — data lives at <repo>/minio-data on the host so it
+      # survives `docker compose down -v` and is easy to inspect/back up.
+      # Not backed up by infra/backup — patient images are re-scrapable from vietmis.
+      - ./minio-data:/data
     networks:
       - prodnet
     healthcheck:
@@ -346,5 +349,4 @@ networks:
 volumes:
   postgres_data:
   nocodb_data:
-  minio_data:
   cache_data:
