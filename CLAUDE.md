@@ -35,7 +35,6 @@ make prod-setup         # one-shot prod bring-up on RPI
 make prod-deploy        # rebuild + restart backend-zalo, backend-scheduler, backend-api
 make prod-deploy-api    # rebuild + restart backend-api only
 make prod-cache-bust    # DEL clinic:config:v1 in Redis
-make prod-clean         # compose down -v (DESTRUCTIVE)
 ```
 
 There is no dev compose stack any more. Local dev runs `cd backend && npm run dev` (tsx watch on `src/index.ts`) against an externally-provided Postgres/NocoDB/MinIO/Redis.

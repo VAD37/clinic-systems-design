@@ -129,7 +129,6 @@ make prod-down             # stop stack (keeps volumes)
 make prod-logs             # tail all logs
 make prod-logs SVC=traefik # tail one service
 make prod-deploy           # rebuild + restart backend containers after code change
-make prod-clean            # DESTRUCTIVE: removes all containers and volumes
 ```
 
 ### Traefik dashboard

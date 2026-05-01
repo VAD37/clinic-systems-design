@@ -98,7 +98,6 @@ make prod-db-create
 make prod-deploy
 make prod-restart-auth
 make prod-noco-bootstrap
-make prod-clean
 ```
 
 ### Backend npm scripts

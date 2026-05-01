@@ -233,8 +233,10 @@ services:
 
   # ── Backup (Postgres → local rotation + Cloudflare R2) ───────────────────────
   # Runs crond internally — fires backup.sh at 23:00 Vietnam time every day.
-  # Keeps 7 daily dumps + 3 monthly dumps locally in the backup_data volume.
-  # Uploads latest 3 dumps to Cloudflare R2 (single overwrite — no R2 versioning).
+  # Local: keeps 7 daily + monthly snapshots (90d) in ./backups for fast restore.
+  # R2: uploads to daily/YYYYMMDD/ every night and weekly/YYYY-Www/ on Sundays.
+  # R2 retention is enforced by Cloudflare R2 lifecycle rules on the bucket
+  # (daily=30d, weekly=84d). The script never deletes from R2.
   # Manual trigger: make prod-backup-now
   backup:
     container_name: clinic_backup

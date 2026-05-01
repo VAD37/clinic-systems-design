@@ -69,10 +69,8 @@ prod-deploy-api:
 prod-cache-bust:
 	docker exec clinic_redis redis-cli DEL clinic:config:v1
 
-# ── Cleanup ──────────────────────────────────────────────────────────────────
+# Trigger the backup script immediately (instead of waiting for 23:00 VN cron)
+prod-backup-now:
+	docker exec clinic_backup /backup.sh
 
-# Remove prod containers + volumes (DESTRUCTIVE)
-prod-clean:
-	$(COMPOSE_PROD) down -v --remove-orphans
-
-.PHONY: secrets-encrypt secrets-decrypt secrets-edit prod-setup prod-deploy prod-deploy-api prod-cache-bust prod-clean
+.PHONY: secrets-encrypt secrets-decrypt secrets-edit prod-setup prod-deploy prod-deploy-api prod-cache-bust prod-backup-now
