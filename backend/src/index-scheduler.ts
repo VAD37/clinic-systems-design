@@ -3,6 +3,7 @@ import { startCronScheduler } from "./services/scheduler/scheduler";
 import { config } from "./shared/config";
 import { getTokenExpiry, refreshTokens } from "./shared/zalo/auth";
 import { insertSchedulerRun } from "./shared/db/scheduler-log";
+import { ensureBucket } from "./services/db-sync/minio";
 import { logger } from "./shared/logger";
 
 const app = express();
@@ -40,6 +41,20 @@ app.listen(port, () => {
 });
 
 (async () => {
+  // Startup init — ensure MinIO bucket exists before any crawler job runs.
+  // Idempotent: fast no-op when bucket already present. Recreates on fresh
+  // MinIO volumes (e.g. after a server wipe) so uploads don't fail with
+  // NoSuchBucket. Failure here must NOT abort startup — log and continue.
+  try {
+    await ensureBucket();
+    logger.info("scheduler", "MinIO bucket ensured on startup", { bucket: config.minio.bucket });
+  } catch (err) {
+    logger.error("scheduler", "MinIO ensureBucket failed on startup", {
+      err:    err instanceof Error ? err.message : String(err),
+      bucket: config.minio.bucket,
+    });
+  }
+
   // Startup init — refresh Zalo tokens before any cron jobs fire.
   // Records the run into scheduler_run_log so the stale-threshold path below
   // (handled inside startCronScheduler) can see it.
