@@ -34,6 +34,10 @@ secrets-edit:
 #   1. cp .env.example.prod .env.production  and fill in all values
 #   2. Run: make prod-setup
 
+# Fresh-host bootstrap (Debian 12 VM, e.g. GCP) is a standalone script,
+# not a make target — operator runs it once on the new host:
+#   bash infra/scripts/gcp-bootstrap.sh
+
 prod-setup:
 	@echo "==> Installing backend dependencies..."
 	$(BACKEND) npm install
