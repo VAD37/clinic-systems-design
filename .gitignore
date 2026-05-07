@@ -71,3 +71,4 @@ minio-data/
 # private
 
 .secrets/
+.decrypted~*
