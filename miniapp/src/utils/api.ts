@@ -1,8 +1,6 @@
 // ============================================================================
 // API calls for the Zalo mini app.
-// Configure the endpoints via .env (Vite env vars):
-//   VITE_GOOGLE_SHEET_URL  — Google Apps Script Web App URL (POST)
-//   VITE_BACKEND_URL       — Internal backend base URL
+// Endpoints are hardcoded in api-contract.ts (BACKEND_URL, GOOGLE_SHEET_URL).
 // ============================================================================
 
 import { getAccessToken } from 'zmp-sdk';
@@ -11,13 +9,12 @@ import { DEFAULT_CLINIC_CONFIG } from './schedule';
 import {
   AppointmentPayload,
   BACKEND_ENDPOINTS,
+  BACKEND_URL,
+  GOOGLE_SHEET_URL,
   ZaloProfileData,
   ZaloProfileResponse,
   toClinicConfigOrDefault,
 } from './api-contract';
-
-const GOOGLE_SHEET_URL = import.meta.env.VITE_GOOGLE_SHEET_URL as string;
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL as string;
 
 /** Min ms to show the pending animation even if the server responds instantly. */
 const MIN_PENDING_MS = 2_500;

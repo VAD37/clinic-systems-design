@@ -5,6 +5,12 @@ import type {
   WorkingHours,
 } from "./schedule";
 
+// Hardcoded so the build never depends on Vite picking up .env.
+// If you need a different host (staging, tunnel), edit these directly.
+export const BACKEND_URL = "https://pk.bsxuanctch.com/miniapp";
+export const GOOGLE_SHEET_URL =
+  "https://script.google.com/macros/s/AKfycbxVO6U9YlMHPqHGFufIXCsH_9JJFUliHWF04OoNOTAvsDcI-gfsURXecRNzD1SpnQqc/exec";
+
 export const BACKEND_ENDPOINTS = {
   clinicHours: "/api/v1/clinic/hours",
   appointments: "/api/v1/appointments",
