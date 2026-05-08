@@ -59,6 +59,14 @@ if ! git diff --quiet -- backend/yarn.lock; then
   git checkout -- backend/yarn.lock
 fi
 
+# logs/app.log was tracked at one point and is now untracked, but historical
+# checkouts may have it written to disk and the running container clears it.
+# Ignore any local diff against it so the pull can proceed.
+if git ls-files --error-unmatch logs/app.log >/dev/null 2>&1 && ! git diff --quiet -- logs/app.log; then
+  echo "discarding local logs/app.log diff (runtime log file, no longer tracked upstream)"
+  git checkout -- logs/app.log 2>/dev/null || true
+fi
+
 # Anything else dirty is unexpected — bail rather than auto-discard user data.
 if ! git diff --quiet || [ -n "$(git ls-files --others --exclude-standard)" ]; then
   echo "unexpected dirty state, refusing to deploy:"
