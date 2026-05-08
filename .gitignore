@@ -72,3 +72,4 @@ minio-data/
 
 .secrets/
 .decrypted~*
+.claude/scheduled_tasks.lock

@@ -14,6 +14,7 @@
  *   POST /api/v1/appointments     → Zalo-verified appointment submission
  */
 
+import { createHash } from "node:crypto";
 import express, { Request, Response, NextFunction } from "express";
 import rateLimit from "express-rate-limit";
 import Redis from "ioredis";
@@ -195,6 +196,25 @@ app.use(express.json({ limit: "16kb" }));
 // ── Zalo auth middleware ──────────────────────────────────────────────────────
 // Validates Bearer token against Zalo Open API (with appsecret_proof).
 // Attaches zaloUserId + zaloName to res.locals on success.
+//
+// IP-block degraded mode: Zalo error -501 ("Personal information is limited
+// due to IP address not inside Vietnam") only applies to graph.zalo.me user
+// lookups — not to ZNS/OA messaging APIs. When the host runs outside Vietnam,
+// we cannot verify the token but we still want bookings to land. In that
+// case we synthesize a zaloUserId from a hash of the access token, set
+// res.locals.zaloVerified = false, and continue. Other auth failures still 401.
+
+// Stable per-access-token synthetic ID used while Zalo IP block is active.
+// Same token → same ID, so within a single SDK session same-day rebooking still
+// upserts. Cross-session continuity is lost when the token rotates (acceptable
+// degradation until the egress IP issue is fixed).
+function synthesizeZaloUserId(accessToken: string): string {
+  return "unverified:" + createHash("sha256").update(accessToken).digest("hex").slice(0, 32);
+}
+
+function isZaloIpBlockError(err: unknown): boolean {
+  return String(err).includes("error=-501");
+}
 
 async function requireZaloAuth(
   req: Request,
@@ -209,9 +229,10 @@ async function requireZaloAuth(
   const accessToken = auth.slice(7);
   try {
     const profile = await verifyZaloToken(accessToken);
-    res.locals["zaloProfile"] = profile;
-    res.locals["zaloUserId"] = profile.id;
-    res.locals["zaloName"]   = profile.name ?? null;
+    res.locals["zaloProfile"]  = profile;
+    res.locals["zaloUserId"]   = profile.id;
+    res.locals["zaloName"]     = profile.name ?? null;
+    res.locals["zaloVerified"] = true;
     // Background: track every authenticated user — fire and forget, never blocks response
     void upsertZaloContactCache(profile, null).catch((err: Error) => {
       logger.warn("api", "Failed to track Zalo contact on auth", {
@@ -221,9 +242,37 @@ async function requireZaloAuth(
     });
     next();
   } catch (err) {
-    logger.warn("api", "Zalo token verification failed", { message: String(err) });
+    if (isZaloIpBlockError(err)) {
+      const synthId = synthesizeZaloUserId(accessToken);
+      logger.warn("api", "Zalo verification skipped (IP block) — degraded auth", {
+        path: req.path,
+        synth_user_id: synthId,
+      });
+      res.locals["zaloProfile"]  = null;
+      res.locals["zaloUserId"]   = synthId;
+      res.locals["zaloName"]     = null;
+      res.locals["zaloVerified"] = false;
+      next();
+      return;
+    }
+    logger.warn("api", "Zalo token verification failed", { path: req.path, message: String(err) });
     res.status(401).json({ ok: false, error: "Invalid or expired token" });
   }
+}
+
+// Soft-identify: never calls Zalo, never returns 401. Used by /appointments so
+// bookings work even when the host is geo-blocked from graph.zalo.me OR the
+// caller has no Zalo token at all. Trust degradation accepted by the operator.
+//   - Bearer token present  → "unverified:<sha256-of-token/24>" (stable per session)
+//   - Bearer token absent   → "anon:<uuidv7>" (per-request, no dedup)
+function softZaloIdentify(req: Request, res: Response, next: NextFunction): void {
+  const auth = req.headers["authorization"];
+  const accessToken = auth?.startsWith("Bearer ") ? auth.slice(7) : null;
+  res.locals["zaloProfile"]  = null;
+  res.locals["zaloUserId"]   = accessToken ? synthesizeZaloUserId(accessToken) : "anon:" + uuidv7();
+  res.locals["zaloName"]     = null;
+  res.locals["zaloVerified"] = false;
+  next();
 }
 
 // ── Input validation ──────────────────────────────────────────────────────────
@@ -396,9 +445,21 @@ app.post(
   zaloProfileLimiter,
   requireZaloAuth,
   async (req: Request, res: Response): Promise<void> => {
-    const profile    = res.locals["zaloProfile"] as ZaloGraphProfile;
+    const profile    = res.locals["zaloProfile"] as ZaloGraphProfile | null;
     const zaloUserId = res.locals["zaloUserId"] as string;
+    const verified   = res.locals["zaloVerified"] as boolean;
     const accessToken = (req.headers["authorization"] as string).slice(7);
+
+    // Degraded path: Zalo IP block prevents Graph API calls. Return what little
+    // we have so the mini app keeps working — phone resolution also requires
+    // Graph and will fail with -501, so skip it.
+    if (!verified || !profile) {
+      res.json({
+        ok: true,
+        data: { id: zaloUserId, name: null, phone: null, avatarUrl: null },
+      } satisfies MiniAppProfileResponse);
+      return;
+    }
 
     // Parse optional one-time phone token from body (strict — must be non-empty string)
     const rawBody = req.body as Record<string, unknown>;
@@ -440,12 +501,15 @@ app.post(
   },
 );
 
-// POST /api/v1/appointments — Zalo-authenticated appointment submission
-// Flow: rate-limit → Zalo token verification → input validation → DB insert
+// POST /api/v1/appointments — appointment submission, soft identity.
+// Operator chose to drop Zalo verification on this endpoint: the GCP host is
+// geo-blocked from graph.zalo.me, so verification can't run anyway, and we
+// want bookings to land regardless of whether the caller is a Zalo mini app.
+// Trust model: rate-limit + per-IP throttle only. No 401 path.
 app.post(
   "/api/v1/appointments",
   appointmentLimiter,
-  requireZaloAuth,
+  softZaloIdentify,
   async (req: Request, res: Response): Promise<void> => {
     const validationError = validateAppointmentBody(req.body);
     if (validationError) {
@@ -528,9 +592,12 @@ app.post(
         timeZone: "Asia/Ho_Chi_Minh",
         hour: "2-digit", minute: "2-digit", hour12: false,
       }).format(vnScheduled);
+      // softZaloIdentify never gives us a real Zalo UID — leave zaloId null so
+      // dispatch() takes the ZBS phone path. If phone is missing the send will
+      // fail inside the .catch() below, which is fine: appointment is already saved.
       const msgRecipient: ZaloRecipient = {
         phone:  row.phone ?? "",
-        zaloId: zaloUserId,
+        zaloId: null,
       };
       void sendScheduleConfirm(msgRecipient, {
         customer_name:   row.name,
