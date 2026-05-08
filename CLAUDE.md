@@ -8,8 +8,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 1. This file
 2. `AGENTS.md` (canonical AI contract — note the stale items called out below)
-3. `docs/dev/architecture.md` for service boundaries
-4. `docs/services/<name>.md` for any service you're touching, then source
+3. `docs/dev/troubleshooting.md` — known prod gotchas + deliberate trust trade-offs ("is this a bug?" FAQ)
+4. `docs/dev/architecture.md` for service boundaries
+5. `docs/services/<name>.md` for any service you're touching, then source
 
 When entering any service or package directory, read all `*.md` files there before reading source code.
 
