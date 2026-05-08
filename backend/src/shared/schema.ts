@@ -156,38 +156,15 @@ export type ClinicConfigKey =
   | "clinic_name"
   | "clinic_address"
   | "clinic_phone"
-  | "clinic_admin"
   | "working_hours"          // WorkingHours JSON — regular weekly schedule
-  | "clinic_hours_override"  // ClinicHoursOverride[] JSON — date-range closures or modified hours
-  // ── Cron job schedule configs (enabled toggle is in the settings table, not here) ─────
-  // Each value is a JSON object: { cron?, minutes?, note? }
-  | "cron_sync_patients"                    // { cron, note }
-  | "cron_incremental_prescription_refresh" // { minutes }
-  | "cron_poll_new_patients"                // { note } — legacy alias, unused
-  | "cron_reminder_check"                   // { cron, note }
-  | "cron_post_exam_check"                  // { cron, note }
-  | "cron_admin_digest"                     // { cron, note }
-  | "cron_daily_maintenance_config"         // { cron, note }
-  | "cron_medicines_sync"                   // { cron, note }
-  | "cron_zalo_token_refresh"               // { note }
-  // ── Poll cursor ─────────────────────────────────────────────────────────────
-  | "cron_last_seen_activity_code";         // { code: string | null }
+  | "clinic_hours_override"; // ClinicHoursOverride[] JSON — date-range closures or modified hours
 
-// ── Settings — boolean feature toggles (settings table) ──────────────────────
-// Enabled flags for cron jobs and workflow switches. Managed in NocoDB; read on each tick.
-// Scheduler defaults to true when a key is missing (safe fallback on fresh install).
+// ── Settings — single notifications master switch (settings table) ──────────
+// Managed in NocoDB; read inside each Zalo send-handler.
+// Scheduler defaults to true when the row is missing (safe fallback on fresh install).
+// Cron schedules are hardcoded in services/scheduler/scheduler.ts — redeploy to change.
 
-export type ClinicSettingKey =
-  | "cron_daily_maintenance"                  // Nightly patient sweep + DB repair
-  | "cron_incremental_prescription_refresh"   // Incremental Vietmis prescription refresh
-  | "cron_medicines_sync"                     // Full medicines catalog scrape
-  | "cron_reminder_check"                     // Zalo appointment reminder messages
-  | "cron_post_exam_check"                    // Post-examination follow-up messages
-  | "cron_admin_digest"                       // Daily admin summary Zalo message
-  | "cron_zalo_token_refresh"                 // Proactive Zalo token rotation
-  | "workflow_post_exam_enabled"              // Master switch for post-exam workflow sends
-  | "workflow_prescription_notification_enabled" // Send Zalo notification on new prescription
-  | "zalo_mock_enabled";                      // Redirect all Zalo sends to test account
+export type ClinicSettingKey = "notifications_enabled";
 
 export type ClinicSetting = {
   key_name:    ClinicSettingKey;

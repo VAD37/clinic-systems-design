@@ -17,7 +17,6 @@
 import { sendTemplate, sendTemplateByUid } from "./send";
 import { ZaloApiError } from "./errors";
 import { logger } from "../logger";
-import { isZaloMockEnabled, MOCK_PHONE, MOCK_UID } from "../db/zalo-mock";
 
 // ── Registered template IDs ─────────────────────────────────────────────────
 
@@ -147,12 +146,6 @@ async function dispatch(
   templateId: string,
   params:     Record<string, unknown>,
 ): Promise<string> {
-  // Mock mode: redirect all template messages to the test account
-  if (await isZaloMockEnabled()) {
-    logger.info("zalo:templates", `[MOCK] redirecting send to test account (${MOCK_UID})`);
-    recipient = { phone: MOCK_PHONE, zaloId: MOCK_UID };
-  }
-
   if (!recipient.zaloId) {
     return sendTemplate(recipient.phone, templateId, params);
   }

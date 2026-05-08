@@ -19,7 +19,6 @@ app.listen(port, () => {
 });
 
 // Start cron scheduler after server is listening.
-// startCronScheduler() is async — it loads appCache (file + DB) before registering jobs.
 startCronScheduler().catch((err) => {
   console.error("[cron] Failed to start scheduler:", err);
   process.exit(1);

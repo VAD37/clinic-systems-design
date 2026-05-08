@@ -1,5 +1,5 @@
 {
-  "_comment": "Single source of truth for DB seed data. Two sections: clinic_config (key-value store) and settings (boolean feature toggles). Sync clinic_config to DB: npm run db:sync-config. Settings are seeded once by db:init — toggle rows in NocoDB after that.",
+  "_comment": "Single source of truth for DB seed data. Only operator-editable values live here. Cron schedules are hardcoded in src/services/scheduler/scheduler.ts — schedule changes require a code commit + redeploy. Sync clinic_config to DB: npm run db:sync-config. Settings rows are seeded once by db:init — toggle in NocoDB after that.",
 
   "clinic_config": {
     "clinic_name":    "Phòng Khám Cơ Xương Khớp",
@@ -38,29 +38,10 @@
         "open": "17:00",
         "close": "20:00"
       }
-    ],
-
-    "cron_sync_patients":                    { "cron": "0 19 * * *", "note": "02:00 VN (UTC+7)" },
-    "cron_incremental_prescription_refresh": { "minutes": 5 },
-    "cron_poll_new_patients":                { "note": "legacy alias — unused" },
-    "cron_reminder_check":                   { "cron": "*/5 * * * *", "note": "Every 5 minutes — appointment reminders" },
-    "cron_post_exam_check":                  { "cron": "*/5 * * * *", "note": "Every 5 minutes — post-checkup messages" },
-    "cron_admin_digest":                     { "cron": "0 7 * * *",  "note": "14:00 VN (UTC+7) — Zalo admin summary" },
-    "cron_daily_maintenance_config":         { "cron": "0 20 * * *", "note": "03:00 VN (UTC+7) — repair checks + gap detection" },
-    "cron_medicines_sync":                   { "cron": "0 21 * * *", "note": "04:00 VN (UTC+7) — full medicines catalog scrape + DB upsert" },
-    "cron_zalo_token_refresh":               { "note": "proactive Zalo token rotation every 20h" },
-
-    "cron_last_seen_activity_code": { "code": null }
+    ]
   },
 
   "settings": [
-    { "key_name": "cron_daily_maintenance",                "enabled": true,  "description": "Nightly patient sweep + DB repair (02:00 VN)" },
-    { "key_name": "cron_incremental_prescription_refresh", "enabled": true,  "description": "Incremental Vietmis prescription refresh (every 5 min)" },
-    { "key_name": "cron_medicines_sync",                   "enabled": true,  "description": "Full medicines catalog scrape and DB upsert (04:00 VN)" },
-    { "key_name": "cron_zalo_token_refresh",               "enabled": true,  "description": "Proactive Zalo access token rotation (every 20h)" },
-    { "key_name": "cron_reminder_check",                   "enabled": false, "description": "Zalo appointment reminder messages (06:00 VN) — disabled until Zalo validated" },
-    { "key_name": "cron_post_exam_check",                  "enabled": false, "description": "Post-examination follow-up Zalo messages (19:00 VN) — disabled until Zalo validated" },
-    { "key_name": "cron_admin_digest",                     "enabled": false, "description": "Daily admin summary Zalo message (14:00 VN) — disabled until Zalo validated" },
-    { "key_name": "workflow_post_exam_enabled",            "enabled": false, "description": "Master switch: post-exam workflow sends Zalo messages — disabled until Zalo validated" }
+    { "key_name": "notifications_enabled", "enabled": false, "description": "Master switch: send Zalo notifications to patients (prescription, return reminder, post-checkup)" }
   ]
 }

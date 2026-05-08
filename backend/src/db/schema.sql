@@ -1,6 +1,6 @@
 -- ============================================================
 -- Clinic Database Schema
--- Version: 0.17.0
+-- Version: 0.18.0
 --
 -- All statements use IF NOT EXISTS / ON CONFLICT — safe to run multiple times.
 -- Run via: npm run db:init (from backend/) or make db-init (from root)
@@ -327,22 +327,17 @@ CREATE INDEX IF NOT EXISTS miniapp_appt_scheduled_idx
 CREATE UNIQUE INDEX IF NOT EXISTS miniapp_appt_user_day_idx
   ON miniapp_appointments (zalo_user_id, ((scheduled_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date));
 
--- ── 12. Prescription notification toggle ─────────────────────────────────────
+-- ── 12. Notifications master switch ──────────────────────────────────────────
+-- Single toggle that gates every outbound Zalo send across all workflows.
+-- Defaults to false on fresh install — operator must flip it on in NocoDB
+-- to start sending real messages to patients.
 INSERT INTO settings (key_name, enabled, description)
 VALUES (
-  'workflow_prescription_notification_enabled',
-  true,
-  'Send Zalo notification immediately when a new prescription is detected by cron'
-)
-ON CONFLICT (key_name) DO NOTHING;
-
-INSERT INTO settings (key_name, enabled, description)
-VALUES (
-  'zalo_mock_enabled',
+  'notifications_enabled',
   false,
-  'Redirect all Zalo sends to hardcoded test account (0900000000 / 570713080226194464) — disable before production launch'
+  'Master switch: send Zalo notifications to patients (prescription, return reminder, post-checkup)'
 )
 ON CONFLICT (key_name) DO NOTHING;
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.17.0')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.18.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

@@ -58,7 +58,7 @@ async function getPrescriptionInfo(
 // ── Per-type runners (called by cron jobs) ────────────────────────────────────
 
 export async function runPendingPrescriptionDeliveries(
-  opts: { zaloSend?: ZaloSendFn; enabled?: boolean } = {},
+  opts: { zaloSend?: ZaloSendFn } = {},
 ): Promise<RunSummary> {
   const events  = await getPendingEvents("prescription_delivery", { byDate: new Date() });
   const summary: RunSummary = { processed: 0, failed: 0 };
@@ -67,7 +67,7 @@ export async function runPendingPrescriptionDeliveries(
   logger.info(SVC, `Processing ${events.length} pending prescription_delivery event(s)`);
   for (const event of events) {
     try {
-      await handlePrescriptionDelivery(event, opts.zaloSend, opts.enabled ?? true);
+      await handlePrescriptionDelivery(event, opts.zaloSend);
       summary.processed++;
     } catch (err) {
       summary.failed++;
@@ -103,7 +103,7 @@ export async function runPendingReturnReminders(
 }
 
 export async function runPendingPostCheckups(
-  opts: { enabled: boolean; zaloSend?: ZaloSendFn } = { enabled: true },
+  opts: { zaloSend?: ZaloSendFn } = {},
 ): Promise<RunSummary> {
   const events  = await getPendingEvents("post_checkup", { byDate: new Date() });
   const summary: RunSummary = { processed: 0, failed: 0 };
@@ -112,7 +112,7 @@ export async function runPendingPostCheckups(
   logger.info(SVC, `Processing ${events.length} pending post_checkup event(s)`);
   for (const event of events) {
     try {
-      await handlePostCheckup(event, { enabled: opts.enabled, zaloSend: opts.zaloSend });
+      await handlePostCheckup(event, { zaloSend: opts.zaloSend });
       summary.processed++;
     } catch (err) {
       summary.failed++;
@@ -126,7 +126,7 @@ export async function runPendingPostCheckups(
 
 export async function runWorkflowForPrescription(
   prescriptionCode: string,
-  opts: { zaloSend?: ZaloSendFn; postCheckupEnabled?: boolean; prescriptionNotifEnabled?: boolean } = {},
+  opts: { zaloSend?: ZaloSendFn } = {},
 ): Promise<{ ok: boolean; error?: string }> {
   const info = await getPrescriptionInfo(prescriptionCode);
   if (!info) {
@@ -159,7 +159,7 @@ export async function runWorkflowForPrescription(
   // Fire all pending events for this prescription code, ignoring scheduled_at
   const deliveryEvents = await getPendingEvents("prescription_delivery", { ignoreSchedule: true, prescriptionCode });
   for (const event of deliveryEvents) {
-    await handlePrescriptionDelivery(event, opts.zaloSend, opts.prescriptionNotifEnabled ?? true);
+    await handlePrescriptionDelivery(event, opts.zaloSend);
   }
 
   const reminderEvents = await getPendingEvents("return_reminder", { ignoreSchedule: true, prescriptionCode });
@@ -169,10 +169,7 @@ export async function runWorkflowForPrescription(
 
   const checkupEvents = await getPendingEvents("post_checkup", { ignoreSchedule: true, prescriptionCode });
   for (const event of checkupEvents) {
-    await handlePostCheckup(event, {
-      enabled:  opts.postCheckupEnabled ?? true,
-      zaloSend: opts.zaloSend,
-    });
+    await handlePostCheckup(event, { zaloSend: opts.zaloSend });
   }
 
   return { ok: true };

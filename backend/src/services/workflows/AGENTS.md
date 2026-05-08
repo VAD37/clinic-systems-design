@@ -4,13 +4,13 @@
 
 Business logic layer. Implements the patient journey state machine.
 Triggered by `services/scheduler/` — never runs on its own timer.
-Reads workflow state from `patient_workflows` (DB) and `clients.tags` (fast index).
+State lives in `patient_workflow_events` (append-only); `clients.tags` is a derived fast-scan cache.
 
 ## Dependency Rules
 
 ```
 workflows/ → shared/zalo/   (send messages)
-workflows/ → shared/db/     (advance stages, query pending workflows)
+workflows/ → shared/db/     (advance events, query pending events, notifications flag)
 workflows/ → db-sync/       (refresh patient/client data)
 scheduler/ → workflows/     (one-way: scheduler calls runners)
 ```
@@ -21,51 +21,53 @@ Never import from `scheduler/` or `zalo/` (service layer).
 
 | File | Purpose |
 |---|---|
-| `post-exam.ts` | Post-examination workflow stage runner |
-| `admin-digest.ts` | Daily admin summary generator |
+| `run-workflow.ts` | Per-event-type runners called by scheduler + manual trigger |
+| `handle-prescription-delivery.ts` | Stage 1 — sends prescription notification |
+| `handle-return-reminder.ts` | Stage 2 — sends 1-day-before reminder |
+| `handle-post-checkup.ts` | Stage 3 — sends 3-day-after follow-up |
+| `event-schemas.ts` | Per-event-type payload schemas + parsers |
+| `message-formatters.ts` | Vietnamese message text + ZBS template params |
+| `zalo-delivery.ts` | Injectable ZBS template send helper |
 
 ## Workflow: `post_exam`
 
 ### Stages (in order)
 
-| Stage | Trigger | Action | Next stage |
+| Event type | Trigger | Action | Next event |
 |---|---|---|---|
-| `new_import` | New prescription detected | Created by incremental-prescription-refresh.ts | `medicine_delivery` (immediate) |
-| `medicine_delivery` | `scheduled_at = prescription_time + 10 min` | Refresh data from vietmis → send medicine list via Zalo/ZBS | `return_reminder` |
-| `return_reminder` | `scheduled_at = next_exam_date - 1 day` | Send appointment reminder | `post_checkup` |
-| `post_checkup` | `scheduled_at = next_exam_date + 3 days` | Send follow-up question → await chatbot reply | `done` |
+| `prescription_delivery` | New prescription detected by incremental-prescription-refresh | Send prescription notification (ZBS template `examConfirm`) | `return_reminder` |
+| `return_reminder` | `scheduled_at = next_exam_date - 1 day` | Send appointment reminder (ZBS template `postCheckup`) | `post_checkup` |
+| `post_checkup` | `scheduled_at = next_exam_date + 3 days` | Send follow-up message (ZBS template `postCheckup`) | (cycle done) |
 
-### Tag format on `clients.tags`
-```
-'post_exam_medicine_delivery_pending'
-'post_exam_return_reminder_pending'
-'post_exam_post_checkup_pending'
-```
-Tags are set when a workflow row is created/advanced, cleared when it completes/fails.
-Source of truth is always `patient_workflows` — tags are a fast-scan cache only.
+## Notification gating
 
-### `metadata` fields per stage
+Every send-handler checks `notifications_enabled` from the `settings` table via `shared/db/notifications.ts`. Off → event is marked `skipped` (cycle still recorded), no message goes out.
 
-| Stage | Fields |
-|---|---|
-| `medicine_delivery` | `prescription_code`, `next_exam_date_unix` |
-| `return_reminder` | `prescription_code`, `next_exam_date_unix` |
-| `post_checkup` | `awaiting_response: boolean`, `admin_note?: string` |
-| any | `error?: string`, `retry_count?: number`, `zalo_msg_id?: string` |
+This is the only feature toggle. There are no per-stage flags.
 
-### Zalo delivery modes
+## Stage Handler Contract
 
-1. **Zalo text** — patient has a linked `zalo_contact_id` (preferred)
-2. **ZBS template** — patient has a phone but no OA connection (fallback)
-3. **Skip + log** — no phone number (log warning, don't fail the workflow)
-
-## Stage Runner Contract
-
-Each stage function signature:
+Each handler signature:
 ```typescript
-async function handleMedicineDelivery(row: WorkflowWithClient): Promise<void>
-// - marks status='running' at start
-// - on success: calls shared/db/workflows.advanceStage()
-// - on failure: calls shared/db/workflows.failStage()
-// - never throws — errors are caught and persisted to metadata
+async function handleX(event: WorkflowEventWithPatient, zaloSend?: ZaloSendFn): Promise<void>
+// - marks event status='running' at start
+// - reads notifications_enabled — if off, marks 'skipped' and returns
+// - on success: marks 'done' and creates the next event (if any)
+// - on failure: marks 'failed' with error message
+// - never throws — errors are caught and persisted
 ```
+
+## Zalo delivery
+
+All sends go through ZBS templates (paid). Template IDs hardcoded in `shared/zalo/templates.ts`:
+
+| Workflow type | Template name | ID |
+|---|---|---|
+| `examConfirm` | "Thông Báo Sau Khám" | 563442 |
+| `postCheckup` | "Chăm Sóc & Thăm Hỏi Sức Khỏe" | 563759 |
+| `appointmentReminder` | "Nhắc lịch khám trước 1 ngày v2" | (unregistered) |
+
+Recipient routing (`shared/zalo/templates.ts:dispatch`):
+1. If `zaloId` present → `sendTemplateByUid` (OA UID path)
+2. Otherwise → `sendTemplate` (ZBS phone path)
+3. UID failure with delivery/permission error → fall back to ZBS phone path

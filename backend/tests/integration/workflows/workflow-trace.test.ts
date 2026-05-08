@@ -265,7 +265,7 @@ describe("workflow-trace", () => {
     const stage3 = await fetchDueEvent(workflowId, TRACE_PRESC_CODE, "post_checkup");
     expect(stage3).not.toBeNull();
     console.log(`Firing event ${stage3!.id}`);
-    await handlePostCheckup(stage3!, { enabled: true, zaloSend: consoleSend });
+    await handlePostCheckup(stage3!, { zaloSend: consoleSend });
 
     // ── Summary ──────────────────────────────────────────────────────────────
 

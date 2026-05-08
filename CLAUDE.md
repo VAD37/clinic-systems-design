@@ -13,9 +13,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 When entering any service or package directory, read all `*.md` files there before reading source code.
 
+## Server access & deploy model
+
+- **Production host:** GCP VM, SSH alias `clinic-0` (config in `~/.ssh/config`). Hostname `clinic-0`. Older docs that say "RPI4" are stale — the stack moved to GCP.
+- **Deploy is GitHub-pull:** the server is configured to auto-pull commits from this repo's default branch and redeploy. The server has **read-only / pull permission only** — it cannot push back.
+- **All edits go through this repo.** Config changes, env/secret changes (via SOPS), Dockerfile changes, schema changes — commit them here and push. Never edit files directly on the server; the next pull would clobber them and the change wouldn't be reproducible.
+- **Schedule changes (cron expressions, intervals) require a code change + commit + redeploy** — they are no longer DB-overridable. Notification on/off and work hours stay live-editable in NocoDB / `settings` + `clinic_config`.
+- **Prod-state SSH reads** (querying live DB, inspecting containers) require explicit user approval each time — the harness gates them.
+
 ## Current state — overrides for stale items
 
-- **Production is live** on RPI4 (Cloudflare Tunnel → Traefik → containers). AGENTS.md still says "Phase 2 — all Zalo work uses `clinic_test` until validated"; that gating is no longer in effect. Production paths run against `clinic`. `clinic_test` exists only for integration tests.
+- **Production is live** on GCP (Cloudflare Tunnel → Traefik → containers). AGENTS.md still says "Phase 2 — all Zalo work uses `clinic_test` until validated"; that gating is no longer in effect. Production paths run against `clinic`. `clinic_test` exists only for integration tests.
 - **Authentik / OIDC / forward-auth was removed** from `docker-compose.prod.yml`. The OIDC vars in `.env.example.prod` and `.env.production` are residue — do not wire them up.
 - **Production stack** (`docker-compose.prod.yml`): Postgres, Redis, NocoDB, MinIO, Traefik, Cloudflare Tunnel (cloudflared), backup (cron + rclone → R2), `backend-api`, `backend-scheduler`. `backend-zalo` is built but gated behind `profiles: [disabled]`.
 - **Public routes**: `pk.${DOMAIN}` → NocoDB; `pk.${DOMAIN}/miniapp/*` → `backend-api` (Traefik strips `/miniapp`); `pks3.${DOMAIN}` → MinIO S3 API. `backend-scheduler` has no public route — internal `/health` and `/health/zalo-token` only.
@@ -101,15 +109,18 @@ Three production containers share one codebase, different entrypoints:
 - Async job wrapper → `backend/src/shared/runner.ts` (`runService("name", fn)`).
 - DB schema DDL → `backend/src/db/schema.sql`; apply via `npm run db:init`.
 
-### Cron jobs (toggle in `clinic_config`, no restart needed)
+### Cron jobs (schedule baked into `scheduler.ts` — redeploy to change)
 
-| Key | Cadence | Status |
-|---|---|---|
-| `cron_sync_patients_enabled` | daily 02:00 VN | active |
-| `cron_poll_new_patients_enabled` | every 5 min | active |
-| `cron_reminder_check_enabled` | daily 15:00 VN | stub |
-| `cron_post_exam_check_enabled` | daily 16:00 VN | stub |
-| `cron_admin_digest_enabled` | daily 14:00 VN | stub |
+| Job | Cadence |
+|---|---|
+| `cron-daily-maintenance` | daily 02:00 VN |
+| `cron-medicines-sync` | daily 04:00 VN |
+| `cron-incremental-prescription-refresh` | every 5 min |
+| `cron-reminder-check` | every 5 min |
+| `cron-post-exam-check` | every 5 min |
+| `cron-zalo-token-refresh` | every 4 hours |
+
+There are no per-job DB toggles. The crawler jobs always run. Outbound Zalo messages are gated by a **single** settings row, `notifications_enabled` — checked inside each workflow handler (`handle-prescription-delivery`, `handle-return-reminder`, `handle-post-checkup`). Off → events marked `skipped`, no message sent.
 
 ### Databases
 

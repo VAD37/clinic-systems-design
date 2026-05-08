@@ -14,9 +14,11 @@ import {
   markEventRunning,
   markEventDone,
   markEventFailed,
+  markEventSkipped,
   createWorkflowEvent,
 }                                         from "../../shared/db/workflows";
 import type { WorkflowEventWithPatient }  from "../../shared/db/workflows";
+import { isNotificationsEnabled }         from "../../shared/db/notifications";
 import { parseEventPayload }              from "./event-schemas";
 import {
   formatAppointmentReminder,
@@ -33,6 +35,12 @@ export async function handleReturnReminder(
   await markEventRunning(event.id);
 
   try {
+    if (!(await isNotificationsEnabled())) {
+      logger.info(SVC, `${event.id} skipped: notifications_enabled is off`);
+      await markEventSkipped(event.id);
+      return;
+    }
+
     const payload = parseEventPayload("return_reminder", event.payload);
 
     // Fetch fresh fields from DB — prescription may have been updated since event creation.

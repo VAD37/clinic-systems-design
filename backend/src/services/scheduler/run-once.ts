@@ -16,7 +16,6 @@ const JOBS = [
   "incremental-prescription-refresh",
   "reminder-check",
   "post-exam-check",
-  "admin-digest",
 ] as const;
 
 type RunOnceJob = typeof JOBS[number];
@@ -78,10 +77,7 @@ async function runJob(job: RunOnceJob): Promise<void> {
       return;
     case "post-exam-check":
       logger.info(SVC, "Running post-exam-check once");
-      logger.info(SVC, "post-exam-check complete", await runPendingPostCheckups({ enabled: true }));
-      return;
-    case "admin-digest":
-      logger.info(SVC, "admin-digest: stub — not yet implemented");
+      logger.info(SVC, "post-exam-check complete", await runPendingPostCheckups());
       return;
   }
 }

@@ -52,6 +52,11 @@ async function applySchema(): Promise<void> {
 
   try {
     await pool.query(sql);
+    // Schema seeds notifications_enabled=false (safe-by-default for prod). Tests
+    // expect sends to happen by default — flip it on for the test DB.
+    await pool.query(
+      `UPDATE settings SET enabled = true WHERE key_name = 'notifications_enabled'`,
+    );
     console.log(`[setup-db] schema applied to "${config.db.name}"`);
   } finally {
     await pool.end();

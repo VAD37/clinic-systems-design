@@ -1,9 +1,8 @@
 /**
  * handle-post-checkup.ts — Fires a post_checkup event.
  *
- * Respects workflow_post_exam_enabled config flag:
- *   enabled=false → marks event skipped (no message sent, cycle still recorded)
- *   enabled=true  → sends follow-up message and marks done
+ * Gated by the single `notifications_enabled` settings row — when off, the event
+ * is marked skipped (cycle still recorded, no message sent).
  *
  * This is the final event in a prescription cycle — no next event is created.
  */
@@ -17,6 +16,7 @@ import {
 }                                         from "../../shared/db/workflows";
 import { query }                          from "../../db/client";
 import type { WorkflowEventWithPatient }  from "../../shared/db/workflows";
+import { isNotificationsEnabled }         from "../../shared/db/notifications";
 import {
   formatPostCheckup,
   buildFollowupTemplateParams,
@@ -27,18 +27,15 @@ const SVC = "workflow:post-checkup";
 
 export async function handlePostCheckup(
   event:   WorkflowEventWithPatient,
-  opts: {
-    enabled:   boolean;
-    zaloSend?: ZaloSendFn;
-  },
+  opts: { zaloSend?: ZaloSendFn } = {},
 ): Promise<void> {
   const zaloSend = opts.zaloSend ?? defaultZaloSend;
 
   await markEventRunning(event.id);
 
-  if (!opts.enabled) {
+  if (!(await isNotificationsEnabled())) {
     await markEventSkipped(event.id);
-    logger.info(SVC, `${event.id} skipped — post_checkup disabled via config`);
+    logger.info(SVC, `${event.id} skipped — notifications_enabled is off`);
     return;
   }
 

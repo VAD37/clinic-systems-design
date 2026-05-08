@@ -14,52 +14,54 @@ Scheduled background jobs. `startCronScheduler()` is called once at server boot 
 
 | File | Purpose |
 |---|---|
-| [scheduler.ts](scheduler.ts) | Job registration entrypoint — scaffold, no jobs registered yet |
+| [scheduler.ts](scheduler.ts) | Job registration entrypoint |
+| [daily-maintenance.ts](daily-maintenance.ts) | Patient sweep + DB repair + gap detection |
+| [incremental-prescription-refresh.ts](incremental-prescription-refresh.ts) | Frequent DT scrape + workflow trigger |
+| [run-once.ts](run-once.ts) | Manual one-shot job runner (`npm run scheduler:once -- --job=<name>`) |
+| [lock.ts](lock.ts) | In-memory lock — prevents crawler jobs from overlapping |
 
 ---
 
 ## [scheduler.ts](scheduler.ts)
 
-`startCronScheduler()` is the only export. Add `node-cron` schedules here.
-Job bodies should call functions from other services — [crawler/index.ts](../crawler/index.ts), zalo sender, DB queries.
-The scheduler only orchestrates timing — no business logic lives here.
+`startCronScheduler()` is the only export. Schedules are baked in as constants at the top of the file. Job bodies wrap `runService()` from [shared/runner.ts](../../../shared/runner.ts) — that handles logging and prevents unhandled rejections from crashing the process.
 
-**Pattern for adding a job:**
-
-```typescript
-import cron from "node-cron";
-import { runService } from "../../shared/runner";
-import { crawlerRefreshPatients } from "../crawler";
-
-export function startCronScheduler(): void {
-  // Daily patient refresh at 02:00 Vietnam time (UTC+7 → 19:00 UTC)
-  cron.schedule("0 19 * * *", () => {
-    runService("cron:refresh-patients", () => crawlerRefreshPatients());
-  });
-}
-```
-
-Always wrap job bodies in `runService()` from [shared/runner.ts](../../../shared/runner.ts) —
-handles logging and prevents unhandled rejections from crashing the server process.
+Crawler jobs share an exclusive lock (`tryAcquireCrawler`) so two heavy/light crawls never overlap. Lightweight jobs use `tryAcquire` (per-job lock only).
 
 ---
 
-## Status
+## Schedules — code only, redeploy to change
 
-**Active.** 5 jobs registered. Toggle any without restart via `clinic_config` table.
+There is no DB override path. Want a different cadence? Edit the constant in [scheduler.ts](scheduler.ts), commit, push — the server's auto-pull picks it up on the next deploy.
 
-| Job key | Cadence | Status | Delegates to |
-|---|---|---|---|
-| `cron-sync-patients` | Daily 02:00 VN | Active | `crawler/` |
-| `cron-poll-new-patients` | Every 5 min | Active | `crawler/` |
-| `cron-reminder-check` | Daily 15:00 VN | Stub | `workflows/` |
-| `cron-post-exam-check` | Daily 16:00 VN | Stub | `workflows/` |
-| `cron-admin-digest` | Daily 14:00 VN | Stub | `workflows/` |
+| Job | Cadence | Delegates to |
+|---|---|---|
+| `cron-daily-maintenance` | Daily 02:00 VN | `crawler/` + `db-sync/` |
+| `cron-medicines-sync` | Daily 04:00 VN | `crawler/medicines.ts` |
+| `cron-incremental-prescription-refresh` | Every 5 min | `vietmis-crawler/` + `workflows/` |
+| `cron-reminder-check` | Every 5 min | `workflows/handle-return-reminder` |
+| `cron-post-exam-check` | Every 5 min | `workflows/handle-post-checkup` |
+| `cron-zalo-token-refresh` | Every 4 h | `shared/zalo/auth` |
 
-Toggle without restart:
+---
+
+## Notification gating — single switch
+
+Outbound Zalo messages are gated by **one** settings row:
+
 ```sql
-UPDATE clinic_config SET value='false' WHERE key='cron_sync_patients_enabled';
+UPDATE settings SET enabled = false WHERE key_name = 'notifications_enabled';
 ```
+
+The check lives inside each workflow handler (`handle-prescription-delivery`, `handle-return-reminder`, `handle-post-checkup`). When off, the workflow event is marked `skipped` — the cycle is recorded, the patient gets nothing.
+
+The scheduler itself does **not** check this flag — crawler jobs always run, and the `runPending*` runners always fire. Only the actual Zalo-send sites consult `notifications_enabled`.
+
+---
+
+## Startup recovery
+
+`checkAndRecoverOnStartup()` queries `scheduler_run_log` for stale jobs and re-fires them immediately on boot. Thresholds live in `STALE_THRESHOLDS` (currently: incremental refresh 30 min, daily maintenance 25 h, zalo token refresh 5 h).
 
 ---
 

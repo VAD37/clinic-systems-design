@@ -12,7 +12,6 @@
 import { sendTemplate }  from "../../shared/zalo/send";
 import { TEMPLATE_ID }   from "../../shared/zalo/templates";
 import { logger }        from "../../shared/logger";
-import { isZaloMockEnabled, MOCK_PHONE, MOCK_UID } from "../../shared/db/zalo-mock";
 
 const SVC = "workflows:zalo-delivery";
 
@@ -44,13 +43,6 @@ export type ZaloSendFn = (
  * Resolves templateType to a hardcoded ID; skips with WARN if ID is empty (not yet registered).
  */
 export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text, templateType, templateParams) => {
-  // Mock mode: redirect all messages to the test account
-  if (await isZaloMockEnabled()) {
-    logger.info(SVC, `[MOCK] redirecting send to test account (${MOCK_UID})`);
-    zaloContactId = MOCK_UID;
-    phone         = MOCK_PHONE;
-  }
-
   if (!phone) {
     logger.warn(SVC, "No phone number — cannot send ZBS template");
     return null;

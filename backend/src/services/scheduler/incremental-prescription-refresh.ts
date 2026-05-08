@@ -36,7 +36,6 @@ type PatientLinkRow = {
 export type IncrementalPrescriptionRefreshOpts = {
   maxPages?: number;
   maxPatients?: number;
-  enabled?: boolean;  // workflow_prescription_notification_enabled — pass false to skip Zalo send
 };
 
 export type IncrementalPrescriptionRefreshSummary = {
@@ -75,7 +74,6 @@ export async function runIncrementalPrescriptionRefresh(
     maxPages:    opts.maxPages    ?? DEFAULT_LIMITS.maxPages,
     maxPatients: opts.maxPatients ?? DEFAULT_LIMITS.maxPatients,
   };
-  const notifEnabled = opts.enabled ?? true;
 
   const summary: IncrementalPrescriptionRefreshSummary = {
     skipped: false,
@@ -203,7 +201,7 @@ export async function runIncrementalPrescriptionRefresh(
     }
 
     // ── Step 4: fire any matured delivery events from previous runs ─────────
-    const deliverySummary = await runPendingPrescriptionDeliveries({ enabled: notifEnabled });
+    const deliverySummary = await runPendingPrescriptionDeliveries();
     if (deliverySummary.processed > 0) {
       logger.info(SVC, "prescription deliveries fired", deliverySummary);
     }

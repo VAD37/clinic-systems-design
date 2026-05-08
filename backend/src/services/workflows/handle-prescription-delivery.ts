@@ -8,8 +8,8 @@
  * After sending, creates the appointment_reminder event scheduled for next_exam_date - 1 day.
  * If next_exam_date is null, logs a warning and ends the cycle (no reminder created).
  *
- * Enabled flag: when `enabled = false` the event is marked skipped (not failed).
- * Controlled by the `workflow_prescription_notification_enabled` settings key.
+ * Gated by the single `notifications_enabled` settings row — when off, the event is
+ * marked skipped (not failed) and no Zalo message goes out.
  */
 
 import { query }                          from "../../db/client";
@@ -22,6 +22,7 @@ import {
   createWorkflowEvent,
 }                                         from "../../shared/db/workflows";
 import type { WorkflowEventWithPatient }  from "../../shared/db/workflows";
+import { isNotificationsEnabled }         from "../../shared/db/notifications";
 import { parseEventPayload }              from "./event-schemas";
 import { defaultZaloSend, type ZaloSendFn } from "./zalo-delivery";
 import { formatVnDate }                    from "./message-formatters";
@@ -40,14 +41,12 @@ const STALE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 export async function handlePrescriptionDelivery(
   event:    WorkflowEventWithPatient,
   zaloSend: ZaloSendFn = defaultZaloSend,
-  enabled = true,
 ): Promise<void> {
   await markEventRunning(event.id);
 
   try {
-    // ── Notification disabled: skip without sending ───────────────────────────
-    if (!enabled) {
-      logger.info(SVC, `${event.id} skipped: workflow_prescription_notification_enabled is off`);
+    if (!(await isNotificationsEnabled())) {
+      logger.info(SVC, `${event.id} skipped: notifications_enabled is off`);
       await markEventSkipped(event.id);
       return;
     }

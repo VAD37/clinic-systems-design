@@ -8,8 +8,6 @@
  * Rules:
  *   - String values  → stored as-is (plain TEXT)
  *   - Object/array/number/boolean values → stored as JSON.stringify (machine-readable)
- *   - null values are skipped (reserved rows, e.g. cron_last_seen_activity_code with { code: null })
- *     UNLESS the entire value field is a JSON object containing null (stored as JSON)
  *   - ON CONFLICT DO UPDATE — safe to run repeatedly; never deletes existing keys
  */
 

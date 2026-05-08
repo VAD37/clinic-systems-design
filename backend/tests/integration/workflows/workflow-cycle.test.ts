@@ -186,7 +186,7 @@ describe("workflow-cycle", () => {
     const postMine = postEvents.find((e) => e.prescription_code === TEST_PRESC_CODE);
     expect(postMine).toBeDefined();
 
-    await handlePostCheckup(postMine!, { enabled: true, zaloSend: mockZalo });
+    await handlePostCheckup(postMine!, { zaloSend: mockZalo });
     expect(sent.length).toBe(sentBefore2 + 1);
 
     const postDone = await query<{ status: string }>(
@@ -235,35 +235,49 @@ describe("workflow-cycle", () => {
     expect(p1ReminderStatus.rows[0]?.status).toBe("skipped");
   });
 
-  test("disabled post-exam: events marked skipped when disabled", async () => {
+  test("disabled notifications: events marked skipped when notifications_enabled=false", async () => {
     const sent: Array<{ to: string | null; text: string }> = [];
     const mockZalo = createMockZaloSend(sent);
 
-    const workflowId = await upsertPatientWorkflow({
+    await upsertPatientWorkflow({
       patientId:   TEST_CLIENT_ID,
       patientCode: TEST_PATIENT_CODE,
     });
 
-    await createWorkflowEvent({
-      workflowId,
-      prescriptionCode: TEST_PRESC_CODE,
-      eventType:        "post_checkup",
-      payload:          {},
-      scheduledAt:      new Date(),
-    });
-
-    const events = await getPendingEvents("post_checkup", { byDate: new Date() });
-    const mine = events.find((e) => e.prescription_code === TEST_PRESC_CODE);
-    expect(mine).toBeDefined();
-
-    await handlePostCheckup(mine!, { enabled: false, zaloSend: mockZalo });
-
-    expect(sent.length).toBe(0);
-
-    const status = await query<{ status: string }>(
-      "SELECT status FROM patient_workflow_events WHERE id = $1", [mine!.id],
+    // Flip notifications off for this test only
+    await query(
+      `INSERT INTO settings (key_name, enabled, description)
+       VALUES ('notifications_enabled', false, 'test')
+       ON CONFLICT (key_name) DO UPDATE SET enabled = false`,
     );
-    expect(status.rows[0]?.status).toBe("skipped");
+
+    try {
+      await createWorkflowEvent({
+        workflowId:       await upsertPatientWorkflow({ patientId: TEST_CLIENT_ID, patientCode: TEST_PATIENT_CODE }),
+        prescriptionCode: TEST_PRESC_CODE,
+        eventType:        "post_checkup",
+        payload:          {},
+        scheduledAt:      new Date(),
+      });
+
+      const events = await getPendingEvents("post_checkup", { byDate: new Date() });
+      const mine = events.find((e) => e.prescription_code === TEST_PRESC_CODE);
+      expect(mine).toBeDefined();
+
+      await handlePostCheckup(mine!, { zaloSend: mockZalo });
+
+      expect(sent.length).toBe(0);
+
+      const status = await query<{ status: string }>(
+        "SELECT status FROM patient_workflow_events WHERE id = $1", [mine!.id],
+      );
+      expect(status.rows[0]?.status).toBe("skipped");
+    } finally {
+      // Restore notifications on so other tests aren't affected
+      await query(
+        `UPDATE settings SET enabled = true WHERE key_name = 'notifications_enabled'`,
+      );
+    }
   });
 
   test("null next_exam_date: cycle stops after delivery", async () => {
@@ -312,7 +326,6 @@ describe("workflow-cycle", () => {
 
     const result = await runWorkflowForPrescription(TEST_PRESC_CODE, {
       zaloSend: mockZalo,
-      postCheckupEnabled: true,
     });
     expect(result.ok).toBe(true);
     expect(sent.length).toBeGreaterThanOrEqual(1);

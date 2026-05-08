@@ -19,7 +19,7 @@ const COMMANDS: Record<string, (args: string) => Promise<void>> = {
     if (prescriptionCode) {
       await runWorkflowForPrescription(prescriptionCode);
     } else {
-      await runPendingPostCheckups({ enabled: true });
+      await runPendingPostCheckups();
     }
   },
 };

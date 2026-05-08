@@ -361,7 +361,7 @@ describe("workflow-bn260225002", () => {
     const stage3 = await fetchDueEvent(workflowId, prescCode, "post_checkup");
     expect(stage3).not.toBeNull();
     console.log(`Firing event ${stage3!.id}`);
-    await handlePostCheckup(stage3!, { enabled: true, zaloSend: consoleSend });
+    await handlePostCheckup(stage3!, { zaloSend: consoleSend });
 
     const postCheckup = await query<{ status: string }>(
       "SELECT status FROM patient_workflow_events WHERE id = $1",
