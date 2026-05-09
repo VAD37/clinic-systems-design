@@ -20,6 +20,12 @@ export function formatVnDate(d: Date): string {
   return `${dd}/${mm}/${yy}`;
 }
 
+// ZBS template DATE fields (type 11) reject empty strings with -1124. Even when
+// underlying data is missing, every param must be a non-empty DD/MM/YYYY string
+// or the whole send fails. Fallback to today / +7 days so the message still goes
+// out — same pattern as handle-prescription-delivery's null-next_exam_date path.
+const FALLBACK_NEXT_EXAM_DAYS = 7;
+
 export function buildFollowupTemplateParams(
   clientName: string | null,
   prescCode: string,
@@ -28,14 +34,18 @@ export function buildFollowupTemplateParams(
   prescriptionCreatedAt: Date | null,
 ): Record<"customer_name" | "id" | "doctor_name" | "next_date" | "date", string> {
   const name = (clientName ?? "bạn").trim() || "bạn";
-  const doctor = (doctorName ?? "").trim();
+  const doctor = (doctorName ?? "").trim() || "Bác sĩ phòng khám";
+
+  const effectiveNextExam =
+    nextExamDate ?? new Date(Date.now() + FALLBACK_NEXT_EXAM_DAYS * 86400_000);
+  const effectiveCreatedAt = prescriptionCreatedAt ?? new Date();
 
   return {
     customer_name: name,
     id:            prescCode,
     doctor_name:   doctor,
-    next_date:     nextExamDate ? formatVnDate(nextExamDate) : "",
-    date:          prescriptionCreatedAt ? formatVnDate(prescriptionCreatedAt) : "",
+    next_date:     formatVnDate(effectiveNextExam),
+    date:          formatVnDate(effectiveCreatedAt),
   };
 }
 

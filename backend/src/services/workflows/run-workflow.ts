@@ -30,6 +30,20 @@ const SVC = "workflow:run";
 
 type RunSummary = { processed: number; failed: number };
 
+/**
+ * Default per-run drain cap (F8). Sized to absorb a multi-hour backlog from
+ * server downtime in one cron tick. The shared `getPendingEvents` helper
+ * defaults to 100, which is too small for prod recovery scenarios; explicit
+ * higher default lives here.
+ */
+const DEFAULT_DRAIN_LIMIT = 1000;
+
+type RunOpts = {
+  zaloSend?: ZaloSendFn;
+  /** Max events to drain in a single call. Defaults to DEFAULT_DRAIN_LIMIT. */
+  limit?: number;
+};
+
 // ── Internal: look up patient info from a prescription code ──────────────────
 
 async function getPrescriptionInfo(
@@ -58,9 +72,10 @@ async function getPrescriptionInfo(
 // ── Per-type runners (called by cron jobs) ────────────────────────────────────
 
 export async function runPendingPrescriptionDeliveries(
-  opts: { zaloSend?: ZaloSendFn } = {},
+  opts: RunOpts = {},
 ): Promise<RunSummary> {
-  const events  = await getPendingEvents("prescription_delivery", { byDate: new Date() });
+  const limit = opts.limit ?? DEFAULT_DRAIN_LIMIT;
+  const events  = await getPendingEvents("prescription_delivery", { byDate: new Date(), limit });
   const summary: RunSummary = { processed: 0, failed: 0 };
   if (events.length === 0) return summary;
 
@@ -78,12 +93,13 @@ export async function runPendingPrescriptionDeliveries(
 }
 
 export async function runPendingReturnReminders(
-  opts: { zaloSend?: ZaloSendFn } = {},
+  opts: RunOpts = {},
 ): Promise<RunSummary> {
+  const limit = opts.limit ?? DEFAULT_DRAIN_LIMIT;
   // Also drain legacy "appointment_reminder" events created before the rename.
   const [newEvents, legacyEvents] = await Promise.all([
-    getPendingEvents("return_reminder",       { byDate: new Date() }),
-    getPendingEvents("appointment_reminder" as "return_reminder", { byDate: new Date() }),
+    getPendingEvents("return_reminder",       { byDate: new Date(), limit }),
+    getPendingEvents("appointment_reminder" as "return_reminder", { byDate: new Date(), limit }),
   ]);
   const events = [...newEvents, ...legacyEvents];
   const summary: RunSummary = { processed: 0, failed: 0 };
@@ -103,9 +119,10 @@ export async function runPendingReturnReminders(
 }
 
 export async function runPendingPostCheckups(
-  opts: { zaloSend?: ZaloSendFn } = {},
+  opts: RunOpts = {},
 ): Promise<RunSummary> {
-  const events  = await getPendingEvents("post_checkup", { byDate: new Date() });
+  const limit = opts.limit ?? DEFAULT_DRAIN_LIMIT;
+  const events  = await getPendingEvents("post_checkup", { byDate: new Date(), limit });
   const summary: RunSummary = { processed: 0, failed: 0 };
   if (events.length === 0) return summary;
 

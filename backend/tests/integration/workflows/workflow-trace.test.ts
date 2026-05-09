@@ -14,7 +14,7 @@ import {
   supersedePendingEvents,
 } from "../../../src/shared/db/workflows";
 import { handlePrescriptionDelivery } from "../../../src/services/workflows/handle-prescription-delivery";
-import { handleAppointmentReminder }  from "../../../src/services/workflows/handle-appointment-reminder";
+import { handleReturnReminder }  from "../../../src/services/workflows/handle-return-reminder";
 import { handlePostCheckup }          from "../../../src/services/workflows/handle-post-checkup";
 import type { WorkflowEventWithPatient } from "../../../src/shared/db/workflows";
 import type { ZaloSendFn }              from "../../../src/services/workflows/zalo-delivery";
@@ -247,15 +247,15 @@ describe("workflow-trace", () => {
     console.log(`Firing event ${stage1.id}`);
     await handlePrescriptionDelivery(stage1, consoleSend, async () => false);
 
-    // ── Stage 2: appointment_reminder — fast-forward ─────────────────────────
+    // ── Stage 2: return_reminder — fast-forward ─────────────────────────
 
-    console.log("─── Stage 2: appointment_reminder (fast-forward) ───");
-    await setEventDue(workflowId, TRACE_PRESC_CODE, "appointment_reminder");
+    console.log("─── Stage 2: return_reminder (fast-forward) ───");
+    await setEventDue(workflowId, TRACE_PRESC_CODE, "return_reminder");
 
-    const stage2 = await fetchDueEvent(workflowId, TRACE_PRESC_CODE, "appointment_reminder");
+    const stage2 = await fetchDueEvent(workflowId, TRACE_PRESC_CODE, "return_reminder");
     expect(stage2).not.toBeNull();
     console.log(`Firing event ${stage2!.id}`);
-    await handleAppointmentReminder(stage2!, consoleSend);
+    await handleReturnReminder(stage2!, consoleSend);
 
     // ── Stage 3: post_checkup — fast-forward ─────────────────────────────────
 

@@ -10,6 +10,7 @@ import {
   formatMedicineList,
   formatAppointmentReminder,
   formatPostCheckup,
+  buildFollowupTemplateParams,
 } from "../../../src/services/workflows/message-formatters";
 import { parseEventPayload } from "../../../src/services/workflows/event-schemas";
 import { TEST_EXAM_MEDICINES } from "../patient/bn260225002.expected";
@@ -107,6 +108,57 @@ describe("formatPostCheckup", () => {
   });
 });
 
+// ── buildFollowupTemplateParams (F2 — empty-string DATE fields breaking ZBS -1124) ──
+//
+// ZBS template 563759 ("Chăm Sóc & Thăm Hỏi Sức Khỏe") declares both `next_date`
+// and `date` as type-11 DATE — empty string fails with -1124 "Parameter has invalid
+// format". Same class of bug we just fixed in handle-prescription-delivery.
+
+describe("buildFollowupTemplateParams — DATE fields never empty", () => {
+  const PRESC = "DT260225004";
+  const VALID_DATE = new Date("2026-05-15T00:00:00Z");
+
+  test("next_date is non-empty DD/MM/YYYY when nextExamDate is null", () => {
+    const params = buildFollowupTemplateParams("Bệnh nhân", PRESC, "BS A", null, VALID_DATE);
+    expect(params.next_date).not.toBe("");
+    expect(params.next_date).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+  });
+
+  test("date is non-empty DD/MM/YYYY when prescriptionCreatedAt is null", () => {
+    const params = buildFollowupTemplateParams("Bệnh nhân", PRESC, "BS A", VALID_DATE, null);
+    expect(params.date).not.toBe("");
+    expect(params.date).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+  });
+
+  test("both date fields non-empty when both inputs are null", () => {
+    const params = buildFollowupTemplateParams("Bệnh nhân", PRESC, "BS A", null, null);
+    expect(params.next_date).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+    expect(params.date).toMatch(/^\d{2}\/\d{2}\/\d{4}$/);
+  });
+
+  test("doctor_name has fallback when null/empty (F2-related: avoid empty STRING params)", () => {
+    const params = buildFollowupTemplateParams("Bệnh nhân", PRESC, null, VALID_DATE, VALID_DATE);
+    expect(params.doctor_name.trim().length).toBeGreaterThan(0);
+
+    const params2 = buildFollowupTemplateParams("Bệnh nhân", PRESC, "", VALID_DATE, VALID_DATE);
+    expect(params2.doctor_name.trim().length).toBeGreaterThan(0);
+  });
+
+  test("customer_name has fallback when null/empty", () => {
+    const params = buildFollowupTemplateParams(null, PRESC, "BS A", VALID_DATE, VALID_DATE);
+    expect(params.customer_name.trim().length).toBeGreaterThan(0);
+  });
+
+  test("preserves explicit values when provided", () => {
+    const params = buildFollowupTemplateParams("Trần Thị B", PRESC, "BS Nguyễn", VALID_DATE, new Date("2026-05-10T00:00:00Z"));
+    expect(params.customer_name).toBe("Trần Thị B");
+    expect(params.doctor_name).toBe("BS Nguyễn");
+    expect(params.id).toBe(PRESC);
+    expect(params.next_date).toBe("15/05/2026");
+    expect(params.date).toBe("10/05/2026");
+  });
+});
+
 // ── parseEventPayload ─────────────────────────────────────────────────────────
 
 describe("parseEventPayload", () => {
@@ -131,8 +183,8 @@ describe("parseEventPayload", () => {
     expect(result.next_exam_date_iso).toBeNull();
   });
 
-  test("appointment_reminder: parses next_exam_date_iso", () => {
-    const result = parseEventPayload("appointment_reminder", {
+  test("return_reminder: parses next_exam_date_iso", () => {
+    const result = parseEventPayload("return_reminder", {
       next_exam_date_iso: "2026-06-01T00:00:00.000Z",
     });
     expect(result.next_exam_date_iso).toBe("2026-06-01T00:00:00.000Z");

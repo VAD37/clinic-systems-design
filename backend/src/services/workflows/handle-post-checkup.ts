@@ -50,9 +50,9 @@ export async function handlePostCheckup(
          COALESCE(
            created_at,
            CASE
-             WHEN NULLIF(created_date_raw, '') ~ '^\\d{2}/\\d{2}/\\d{4}\\s+\\d{2}:\\d{2}$'
+             WHEN NULLIF(created_date_raw, '') ~ '^\\d{1,2}/\\d{1,2}/\\d{4}\\s+\\d{2}:\\d{2}$'
              THEN to_timestamp(NULLIF(created_date_raw, ''), 'DD/MM/YYYY HH24:MI')
-             WHEN NULLIF(created_date_raw, '') ~ '^\\d{2}/\\d{2}/\\d{4}$'
+             WHEN NULLIF(created_date_raw, '') ~ '^\\d{1,2}/\\d{1,2}/\\d{4}$'
              THEN to_timestamp(NULLIF(created_date_raw, ''), 'DD/MM/YYYY')
              ELSE NULL
            END

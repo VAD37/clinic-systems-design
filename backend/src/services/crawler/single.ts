@@ -311,7 +311,8 @@ export async function refreshOnePrescriptionByCode(
               next_exam_date_raw = COALESCE(NULLIF($4, ''), next_exam_date_raw),
               next_exam_date_at  = CASE
                 WHEN $4::text IS NOT NULL AND $4::text != ''
-                     AND $4::text ~ '^\\d{2}/\\d{2}/\\d{4}$'
+                     AND $4::text ~ '^\\d{1,2}/\\d{1,2}/\\d{4}$'
+                -- F6: accept single-digit day/month in revisit date refresh.
                 THEN to_timestamp($4::text, 'DD/MM/YYYY')
                 ELSE next_exam_date_at
               END,

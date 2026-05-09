@@ -30,12 +30,15 @@ export async function upsertVietmisPrescription(
         created_at, raw_data, first_synced_at, last_synced_at)
      VALUES ($1,$2,$3,$4,$5,
        $6,
-       CASE WHEN $6::text IS NULL OR $6::text = '' OR $6::text !~ '^\\d{2}/\\d{2}/\\d{4}$'
+       CASE WHEN $6::text IS NULL OR $6::text = '' OR $6::text !~ '^\\d{1,2}/\\d{1,2}/\\d{4}$'
+            -- F6: accept single-digit day/month (e.g. '5/3/2026') so non-zero-padded
+            -- vietmis dates aren't silently NULLed while next_exam_date_raw is kept.
             THEN NULL
             ELSE to_timestamp($6::text, 'DD/MM/YYYY')
        END,
        $7,$8,
-       CASE WHEN $8::text IS NULL OR $8::text = '' OR split_part($8::text, ' ', 1) !~ '^\\d{2}/\\d{2}/\\d{4}$'
+       CASE WHEN $8::text IS NULL OR $8::text = '' OR split_part($8::text, ' ', 1) !~ '^\\d{1,2}/\\d{1,2}/\\d{4}$'
+            -- F6: accept single-digit day/month in created_date_raw too.
             THEN NULL
             ELSE to_timestamp($8::text, 'DD/MM/YYYY HH24:MI')
        END,

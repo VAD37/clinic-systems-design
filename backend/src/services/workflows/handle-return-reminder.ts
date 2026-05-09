@@ -34,6 +34,11 @@ export async function handleReturnReminder(
 ): Promise<void> {
   await markEventRunning(event.id);
 
+  // Outputs of the send phase, consumed by post-send scheduling below.
+  let nextExamDate:   Date | null = null;
+  let prescCreatedAt: Date | null = null;
+  let sendSucceeded = false;
+
   try {
     if (!(await isNotificationsEnabled())) {
       logger.info(SVC, `${event.id} skipped: notifications_enabled is off`);
@@ -54,9 +59,9 @@ export async function handleReturnReminder(
          COALESCE(
            created_at,
            CASE
-             WHEN NULLIF(created_date_raw, '') ~ '^\\d{2}/\\d{2}/\\d{4}\\s+\\d{2}:\\d{2}$'
+             WHEN NULLIF(created_date_raw, '') ~ '^\\d{1,2}/\\d{1,2}/\\d{4}\\s+\\d{2}:\\d{2}$'
              THEN to_timestamp(NULLIF(created_date_raw, ''), 'DD/MM/YYYY HH24:MI')
-             WHEN NULLIF(created_date_raw, '') ~ '^\\d{2}/\\d{2}/\\d{4}$'
+             WHEN NULLIF(created_date_raw, '') ~ '^\\d{1,2}/\\d{1,2}/\\d{4}$'
              THEN to_timestamp(NULLIF(created_date_raw, ''), 'DD/MM/YYYY')
              ELSE NULL
            END
@@ -67,9 +72,9 @@ export async function handleReturnReminder(
       [event.prescription_code],
     );
     const dbDate = prescRes.rows[0]?.next_exam_date_at ?? null;
-    const prescCreatedAt = prescRes.rows[0]?.effective_created_at ?? null;
+    prescCreatedAt = prescRes.rows[0]?.effective_created_at ?? null;
     const doctorName = prescRes.rows[0]?.doctor_name ?? null;
-    const nextExamDate = dbDate ?? (payload.next_exam_date_iso ? new Date(payload.next_exam_date_iso) : null);
+    nextExamDate = dbDate ?? (payload.next_exam_date_iso ? new Date(payload.next_exam_date_iso) : null);
 
     if (!nextExamDate) {
       await markEventFailed(event.id, "missing next_exam_date");
@@ -102,8 +107,22 @@ export async function handleReturnReminder(
     }
 
     await markEventDone(event.id);
+    sendSucceeded = true;
     logger.info(SVC, `${event.id} done — return reminder sent`, { msgId });
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    await markEventFailed(event.id, error);
+    logger.error(SVC, `${event.id} failed: ${error}`);
+    return;
+  }
 
+  // ── Post-send: schedule post_checkup ──────────────────────────────────────
+  // Isolated from the send try/catch (F4): once the reminder is delivered and
+  // the event is marked 'done', a downstream scheduling failure must NEVER flip
+  // the event back to 'failed' — re-driving on the next drain would duplicate-send.
+  if (!sendSucceeded || !nextExamDate) return;
+
+  try {
     // Schedule post_checkup: next_exam_date + 3 days.
     // Keep created_at clock time so sends are distributed across the day.
     const postCheckupAt = new Date(nextExamDate.getTime() + 3 * 86400_000);
@@ -128,7 +147,6 @@ export async function handleReturnReminder(
     });
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
-    await markEventFailed(event.id, error);
-    logger.error(SVC, `${event.id} failed: ${error}`);
+    logger.error(SVC, `${event.id} post_checkup scheduling failed (event remains 'done'): ${error}`);
   }
 }

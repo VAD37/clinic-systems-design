@@ -28,7 +28,7 @@ import {
   type ClientExamDateReconcileSummary,
   type SyncSummary,
 } from "../db-sync/clients";
-import { skipOrphanedPendingEvents }    from "../../shared/db/workflows";
+import { skipOrphanedPendingEvents, failOrphanedPendingEvents } from "../../shared/db/workflows";
 import { runPatientMismatchRefresh, type PatientMismatchRefreshSummary } from "./patient-mismatch-refresh";
 import {
   goToPrescriptionListPage,
@@ -343,6 +343,14 @@ export async function runDailyMaintenance(
     logger.info(SVC, `Phase 5: skipped ${orphanCount} orphaned pending event(s)`);
   } else {
     logger.info(SVC, "Phase 5: no orphaned events found");
+  }
+
+  // F5: also fail events whose clients row was deleted out from under them.
+  // Without this, the LEFT JOIN in getPendingEvents would let them sit pending
+  // forever (no recipient → handler skips → drainer keeps re-driving).
+  const orphanClientCount = await failOrphanedPendingEvents();
+  if (orphanClientCount > 0) {
+    logger.info(SVC, `Phase 5b: failed ${orphanClientCount} pending event(s) with no live client row`);
   }
 
   const summary: MaintenanceSummary = {

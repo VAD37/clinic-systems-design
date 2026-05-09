@@ -18,7 +18,7 @@ import {
   skipOrphanedPendingEvents,
 } from "../../../src/shared/db/workflows";
 import { handlePrescriptionDelivery } from "../../../src/services/workflows/handle-prescription-delivery";
-import { handleAppointmentReminder }  from "../../../src/services/workflows/handle-appointment-reminder";
+import { handleReturnReminder }  from "../../../src/services/workflows/handle-return-reminder";
 import { handlePostCheckup }          from "../../../src/services/workflows/handle-post-checkup";
 import { runWorkflowForPrescription } from "../../../src/services/workflows/run-workflow";
 
@@ -144,24 +144,24 @@ describe("workflow-cycle", () => {
     );
     expect(deliveryDone.rows[0]?.status).toBe("done");
 
-    // 1c. appointment_reminder should now exist
-    const hasReminder = await hasWorkflowEvent(workflowId, TEST_PRESC_CODE, "appointment_reminder");
+    // 1c. return_reminder should now exist
+    const hasReminder = await hasWorkflowEvent(workflowId, TEST_PRESC_CODE, "return_reminder");
     expect(hasReminder).toBe(true);
 
     // 1d. Fast-forward reminder and fire it
     const reminderRows = await query<{ id: string }>(
-      "SELECT id FROM patient_workflow_events WHERE workflow_id=$1 AND prescription_code=$2 AND event_type='appointment_reminder'",
+      "SELECT id FROM patient_workflow_events WHERE workflow_id=$1 AND prescription_code=$2 AND event_type='return_reminder'",
       [workflowId, TEST_PRESC_CODE],
     );
     const reminderId = reminderRows.rows[0]!.id;
     await setEventDue(reminderId);
 
     const sentBefore = sent.length;
-    const reminderEvents = await getPendingEvents("appointment_reminder", { byDate: new Date() });
+    const reminderEvents = await getPendingEvents("return_reminder", { byDate: new Date() });
     const reminderMine = reminderEvents.find((e) => e.prescription_code === TEST_PRESC_CODE);
     expect(reminderMine).toBeDefined();
 
-    await handleAppointmentReminder(reminderMine!, mockZalo);
+    await handleReturnReminder(reminderMine!, mockZalo);
     expect(sent.length).toBe(sentBefore + 1);
 
     const reminderDone = await query<{ status: string }>(
@@ -216,12 +216,12 @@ describe("workflow-cycle", () => {
     await createWorkflowEvent({
       workflowId,
       prescriptionCode: TEST_PRESC_CODE,
-      eventType:        "appointment_reminder",
+      eventType:        "return_reminder",
       payload:          { next_exam_date_iso: NEXT_EXAM_ISO },
       scheduledAt:      new Date(Date.now() + 86400 * 1000),
     });
 
-    const p1ReminderBefore = await hasWorkflowEvent(workflowId, TEST_PRESC_CODE, "appointment_reminder");
+    const p1ReminderBefore = await hasWorkflowEvent(workflowId, TEST_PRESC_CODE, "return_reminder");
     expect(p1ReminderBefore).toBe(true);
 
     // Supersede with P2
@@ -229,7 +229,7 @@ describe("workflow-cycle", () => {
     expect(skipped).toBeGreaterThan(0);
 
     const p1ReminderStatus = await query<{ status: string }>(
-      "SELECT status FROM patient_workflow_events WHERE workflow_id=$1 AND prescription_code=$2 AND event_type='appointment_reminder'",
+      "SELECT status FROM patient_workflow_events WHERE workflow_id=$1 AND prescription_code=$2 AND event_type='return_reminder'",
       [workflowId, TEST_PRESC_CODE],
     );
     expect(p1ReminderStatus.rows[0]?.status).toBe("skipped");
@@ -316,7 +316,7 @@ describe("workflow-cycle", () => {
     );
     expect(deliveryStatus.rows[0]?.status).toBe("done");
 
-    const hasReminder = await hasWorkflowEvent(workflowId, TEST_PRESC_CODE, "appointment_reminder");
+    const hasReminder = await hasWorkflowEvent(workflowId, TEST_PRESC_CODE, "return_reminder");
     expect(hasReminder).toBe(false);
   });
 
@@ -349,7 +349,7 @@ describe("workflow-cycle", () => {
     await createWorkflowEvent({
       workflowId,
       prescriptionCode: TEST_PRESC_CODE,
-      eventType:        "appointment_reminder",
+      eventType:        "return_reminder",
       payload:          { next_exam_date_iso: NEXT_EXAM_ISO },
       scheduledAt:      new Date(Date.now() + 86400 * 1000),
     });
@@ -358,7 +358,7 @@ describe("workflow-cycle", () => {
     expect(skipped).toBeGreaterThan(0);
 
     const status = await query<{ status: string }>(
-      "SELECT status FROM patient_workflow_events WHERE workflow_id=$1 AND prescription_code=$2 AND event_type='appointment_reminder'",
+      "SELECT status FROM patient_workflow_events WHERE workflow_id=$1 AND prescription_code=$2 AND event_type='return_reminder'",
       [workflowId, TEST_PRESC_CODE],
     );
     expect(status.rows[0]?.status).toBe("skipped");

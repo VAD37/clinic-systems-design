@@ -36,7 +36,10 @@ export async function upsertClientFromProfile(
      VALUES ($1,$2,$3,$4,'{}',NULL)
      ON CONFLICT (patient_code) DO UPDATE SET
        full_name        = EXCLUDED.full_name,
-       phone_normalized = EXCLUDED.phone_normalized,
+       -- F1: never overwrite a known-good phone with NULL or empty string.
+       -- normalizePhone returns null for any non-VN-mobile shape, so a single
+       -- garbled scrape would otherwise permanently silence the patient.
+       phone_normalized = COALESCE(NULLIF(EXCLUDED.phone_normalized, ''), clients.phone_normalized),
        updated_at       = NOW()
      RETURNING id`,
     [
@@ -75,7 +78,8 @@ export async function upsertVietmisPatient(
        gender_raw         = EXCLUDED.gender_raw,
        gender             = EXCLUDED.gender,
        phone_raw          = EXCLUDED.phone_raw,
-       phone_normalized   = EXCLUDED.phone_normalized,
+       -- F1: COALESCE guard — see upsertClientFromProfile above.
+       phone_normalized   = COALESCE(NULLIF(EXCLUDED.phone_normalized, ''), vietmis_patients.phone_normalized),
        address            = EXCLUDED.address,
        job                = EXCLUDED.job,
        notes              = EXCLUDED.notes,

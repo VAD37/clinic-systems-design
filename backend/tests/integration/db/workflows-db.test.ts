@@ -137,7 +137,7 @@ describe("workflows-db", () => {
     await createWorkflowEvent({
       workflowId,
       prescriptionCode: TEST_PRESC_OLD,
-      eventType:        "appointment_reminder",
+      eventType:        "return_reminder",
       payload:          {},
     });
 
@@ -146,7 +146,7 @@ describe("workflows-db", () => {
 
     const res = await query<{ status: string }>(
       `SELECT status FROM patient_workflow_events
-        WHERE workflow_id = $1 AND prescription_code = $2 AND event_type = 'appointment_reminder'`,
+        WHERE workflow_id = $1 AND prescription_code = $2 AND event_type = 'return_reminder'`,
       [workflowId, TEST_PRESC_OLD],
     );
     expect(res.rows[0]?.status).toBe("skipped");
@@ -183,7 +183,7 @@ describe("workflows-db", () => {
     const id = await createWorkflowEvent({
       workflowId,
       prescriptionCode: TEST_PRESC_CODE,
-      eventType:        "appointment_reminder",
+      eventType:        "return_reminder",
       payload:          { next_exam_date_unix: null },
     });
 

@@ -37,6 +37,17 @@ import type { CrawlerPrescriptionListRow } from "../../shared/schema";
 const SVC = "prescription-list";
 const PRESC_LIST_PATH = "/_a1_1-117_14-presc_2-1.html";
 
+/**
+ * Regex used inside the prescription-list cell extractor to pull the patient
+ * code from the "Mã:" anchor in the Bệnh nhân cell. Must match the rest of the
+ * codebase's patient-code shape: BN + 9-or-more digits (F11 audit).
+ *
+ * The source string is also embedded in the page.evaluate JS body below — keep
+ * the two in sync. Vitest covers PATIENT_CODE_CELL_REGEX directly; the in-page
+ * regex is checked end-to-end by integration crawler tests.
+ */
+export const PATIENT_CODE_CELL_REGEX = /Mã:\s*(BN\d{9,})/;
+
 // ── Navigation helpers ────────────────────────────────────────────────────────
 
 /**
@@ -117,7 +128,8 @@ export async function extractPrescriptionListRows(page: Page): Promise<CrawlerPr
         // 3. Patient code — extracted via the structured "Mã:" label in the HTML.
         // Format: <b>Name</b> &nbsp; − Mã: BN260225002<br>
         // The "Mã:" anchor is never part of a patient name, so this is safe.
-        var codeMatch = cellText.match(/Mã:\s*(BN\d+)/);
+        // Regex must stay in sync with PATIENT_CODE_CELL_REGEX (BN\d{9,}) — F11.
+        var codeMatch = cellText.match(/Mã:\s*(BN\d{9,})/);
         if (codeMatch) patientCode = codeMatch[1];
 
         // 4. Gender-age: last parenthesized block after <br>

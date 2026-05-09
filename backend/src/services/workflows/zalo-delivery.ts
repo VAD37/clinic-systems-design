@@ -39,8 +39,24 @@ export type ZaloSendFn = (
 ) => Promise<string | null>;
 
 /**
+ * Empty-param guard — mirrors assertAllFields in shared/zalo/templates.ts so empty
+ * strings can never reach ZBS. ZBS DATE-typed params (type 11) reject empty/null
+ * with -1124, and STRING params silently produce broken messages. Returns the
+ * names of empty fields for logging; empty array means clean.
+ */
+function findEmptyParams(params: Record<string, unknown>): string[] {
+  return Object.entries(params)
+    .filter(([, v]) => v === null || v === undefined || (typeof v === "string" && v.trim() === ""))
+    .map(([k]) => k);
+}
+
+/**
  * Default production sender — ZBS template only (paid per message).
  * Resolves templateType to a hardcoded ID; skips with WARN if ID is empty (not yet registered).
+ *
+ * F3: pre-flight guard — refuses to send if any template param is null/undefined/
+ * empty. Caller (handler) sees null and marks the event failed. This prevents
+ * empty DATE fields (type 11) from triggering Zalo -1124 silently mid-batch.
  */
 export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text, templateType, templateParams) => {
   if (!phone) {
@@ -58,7 +74,18 @@ export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text, te
     return null;
   }
 
-  return sendTemplate(phone, templateId, templateParams ?? {});
+  const params = templateParams ?? {};
+  const empty = findEmptyParams(params);
+  if (empty.length > 0) {
+    logger.warn(
+      SVC,
+      `ZBS template "${templateType}" — refusing to send: empty params [${empty.join(", ")}]`,
+      { templateId },
+    );
+    return null;
+  }
+
+  return sendTemplate(phone, templateId, params);
 };
 
 /**

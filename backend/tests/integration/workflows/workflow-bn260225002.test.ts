@@ -22,7 +22,7 @@ import {
   supersedePendingEvents,
 } from "../../../src/shared/db/workflows";
 import { handlePrescriptionDelivery } from "../../../src/services/workflows/handle-prescription-delivery";
-import { handleAppointmentReminder }  from "../../../src/services/workflows/handle-appointment-reminder";
+import { handleReturnReminder }  from "../../../src/services/workflows/handle-return-reminder";
 import { handlePostCheckup }          from "../../../src/services/workflows/handle-post-checkup";
 import type { WorkflowEventWithPatient } from "../../../src/shared/db/workflows";
 import type { ZaloSendFn }               from "../../../src/services/workflows/zalo-delivery";
@@ -334,17 +334,17 @@ describe("workflow-bn260225002", () => {
       [stage1.id],
     );
     expect(delivery.rows[0]?.status).toBe("done");
-    expect(await hasWorkflowEvent(workflowId, prescCode, "appointment_reminder")).toBe(true);
+    expect(await hasWorkflowEvent(workflowId, prescCode, "return_reminder")).toBe(true);
 
-    // ── Stage 2: appointment_reminder (fast-forward) ──────────────────────────
+    // ── Stage 2: return_reminder (fast-forward) ──────────────────────────
 
-    console.log("--- Stage 2: appointment_reminder (fast-forward) ---");
-    await setEventDue(workflowId, prescCode, "appointment_reminder");
+    console.log("--- Stage 2: return_reminder (fast-forward) ---");
+    await setEventDue(workflowId, prescCode, "return_reminder");
 
-    const stage2 = await fetchDueEvent(workflowId, prescCode, "appointment_reminder");
+    const stage2 = await fetchDueEvent(workflowId, prescCode, "return_reminder");
     expect(stage2).not.toBeNull();
     console.log(`Firing event ${stage2!.id}`);
-    await handleAppointmentReminder(stage2!, consoleSend);
+    await handleReturnReminder(stage2!, consoleSend);
 
     const reminder = await query<{ status: string }>(
       "SELECT status FROM patient_workflow_events WHERE id = $1",
