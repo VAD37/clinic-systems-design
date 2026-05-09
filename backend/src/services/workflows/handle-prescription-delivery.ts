@@ -5,8 +5,12 @@
  * when a new prescription is detected. No Vietmis re-sync or medicine list — the cron
  * job fires right away and the message is always current at detection time.
  *
- * After sending, creates the appointment_reminder event scheduled for next_exam_date - 1 day.
- * If next_exam_date is null, logs a warning and ends the cycle (no reminder created).
+ * If next_exam_date is set: sends the template, then schedules the return_reminder for
+ * next_exam_date - 1 day.
+ * If next_exam_date is null (nurse forgot to enter one): the ZBS template's `next_date`
+ * field is type 11 (DATE) and rejects non-date strings with -1124, so we substitute a
+ * +7-day fallback so the prescription notification still goes out. No return_reminder
+ * (and therefore no post_checkup) is scheduled — the fallback date is fake.
  *
  * Gated by the single `notifications_enabled` settings row — when off, the event is
  * marked skipped (not failed) and no Zalo message goes out.
@@ -92,7 +96,12 @@ export async function handlePrescriptionDelivery(
     const nextExamDate = payload.next_exam_date_iso ? new Date(payload.next_exam_date_iso) : null;
 
     // ── Send ZBS notification (template 563442 — examConfirm) ────────────────
-    const nextDateStr = nextExamDate ? formatVnDate(nextExamDate) : "chưa có lịch";
+    // ZBS `next_date` is type 11 (DATE); a non-date string returns Zalo error -1124.
+    // When the nurse didn't pick a return date, default to +7 days so the message
+    // still goes out — but skip downstream events (the fallback is fake).
+    const FALLBACK_DAYS = 7;
+    const templateNextDate = nextExamDate
+      ?? new Date(Date.now() + FALLBACK_DAYS * 86400_000);
 
     const msgId = await zaloSend(
       null,
@@ -103,7 +112,7 @@ export async function handlePrescriptionDelivery(
         customer_name: event.client_full_name ?? "Bệnh nhân",
         id:            event.prescription_code,
         doctor_name:   doctorName || "Bác sĩ phòng khám",
-        next_date:     nextDateStr,
+        next_date:     formatVnDate(templateNextDate),
       },
     );
 
@@ -117,7 +126,7 @@ export async function handlePrescriptionDelivery(
     logger.info(SVC, `${event.id} done — prescription notification sent`, { msgId });
 
     if (!nextExamDate) {
-      logger.warn(SVC, `${event.id} no next_exam_date — appointment_reminder not created`);
+      logger.warn(SVC, `${event.id} no next_exam_date — sent with +${FALLBACK_DAYS}d fallback; return_reminder + post_checkup skipped`);
       return;
     }
 

@@ -5,8 +5,10 @@ import {
   createWorkflowEvent,
   hasWorkflowEvent,
   supersedePendingEvents,
+  getPendingEvents,
 }                          from "../../shared/db/workflows";
 import { runPendingPrescriptionDeliveries } from "../workflows/run-workflow";
+import { handlePrescriptionDelivery } from "../workflows/handle-prescription-delivery";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
 import { getLoggedInPage } from "../vietmis-crawler/auth";
 import {
@@ -91,6 +93,15 @@ export async function runIncrementalPrescriptionRefresh(
   const refreshedPatients = new Set<string>();
 
   try {
+    // ── Step 0: drain any pending deliveries left over from earlier runs ─────
+    // Always runs — even when activity feed shows no change — so events that
+    // were created but not fired (e.g., process crash mid-handler) still drain.
+    // The fast path below also fires inline on detection, so this is a safety net.
+    const drainSummary = await runPendingPrescriptionDeliveries();
+    if (drainSummary.processed > 0) {
+      logger.info(SVC, "drained pending prescription_delivery events", drainSummary);
+    }
+
     // ── Step 1: check activity feed for changes ─────────────────────────────
     const { changed } = await checkActivityChanged(page);
     if (!changed) {
@@ -180,9 +191,20 @@ export async function runIncrementalPrescriptionRefresh(
               prescriptionCode,
               eventType:   "prescription_delivery",
               payload:     { next_exam_date_iso: nextExamDate?.toISOString() ?? null },
-              scheduledAt: new Date(Date.now() + 10 * 60 * 1000), // +10 min
+              scheduledAt: new Date(),
             });
             logger.info(SVC, `prescription_delivery event created for ${prescriptionCode}`);
+
+            // Fire immediately. Only return_reminder + post_checkup are scheduled —
+            // prescription_delivery sends right away on detection.
+            const [created] = await getPendingEvents("prescription_delivery", {
+              ignoreSchedule: true,
+              prescriptionCode,
+              limit: 1,
+            });
+            if (created) {
+              await handlePrescriptionDelivery(created);
+            }
           }
           logger.info(SVC, `Prescription synced: ${prescriptionCode}`);
         } catch (err) {
@@ -198,12 +220,6 @@ export async function runIncrementalPrescriptionRefresh(
         logger.info(SVC, `Page ${pageNum} fully known in DB — stopping pagination`);
         break;
       }
-    }
-
-    // ── Step 4: fire any matured delivery events from previous runs ─────────
-    const deliverySummary = await runPendingPrescriptionDeliveries();
-    if (deliverySummary.processed > 0) {
-      logger.info(SVC, "prescription deliveries fired", deliverySummary);
     }
 
     logger.info(SVC, "Incremental prescription refresh complete", summary);
