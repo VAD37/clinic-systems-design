@@ -22,6 +22,9 @@ describe("normalizePhone", () => {
   test("empty string", () => expect(normalizePhone("")).toBeNull());
   test("spaces only", () => expect(normalizePhone("   ")).toBeNull());
   test("dashes and dots in VN number", () => expect(normalizePhone("0968-945.045")).toBe("+84968945045"));
+  test("double-prefix typo +84 0xxx", () => expect(normalizePhone("+84 0900000000")).toBe("+84900000000"));
+  test("double-prefix typo +840xxx (no space)", () => expect(normalizePhone("+840900000000")).toBe("+84900000000"));
+  test("double-prefix typo + invalid mobile prefix still rejects", () => expect(normalizePhone("+84 0123456789")).toBeNull());
 });
 
 describe("parseGender", () => {

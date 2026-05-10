@@ -78,6 +78,15 @@ export function normalizePhone(raw: string): string | null {
     return null; // unrecognized format
   }
 
+  // Recover from a common data-entry typo where both the country code AND the
+  // trunk-prefix 0 were typed (e.g. "+84 0900000000"). The branches above leave
+  // this as "+840xxxxxxxxx" (13 chars). Strip the redundant 0.
+  // Real VN numbers in E.164 never have 0 right after +84 (mobiles use [3-9],
+  // landline area codes drop their leading 0 when going international).
+  if (normalized.startsWith("+840") && normalized.length === 13) {
+    normalized = "+84" + normalized.slice(4);
+  }
+
   // Final validation: +84 followed by exactly 9 digits
   if (!/^\+84[3-9]\d{8}$/.test(normalized)) return null;
 
