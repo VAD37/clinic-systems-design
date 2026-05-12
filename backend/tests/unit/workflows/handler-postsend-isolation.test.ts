@@ -21,7 +21,7 @@ import { describe, test, expect, vi, beforeEach } from "vitest";
 const dbState = {
   notificationsEnabled: true,
   prescRow: {
-    effective_created_at: new Date("2026-05-08T10:00:00Z"),
+    effective_created_at: new Date(Date.now() - 60 * 60 * 1000), // 1h ago — relative so it never trips the 24h stale-prescription guard
     doctor_name:          "BS Test",
   } as { effective_created_at: Date | null; doctor_name: string | null },
 };
@@ -91,7 +91,7 @@ beforeEach(() => {
   mockCreateEvt.mockImplementation(async () => "next-event-id");
   dbState.notificationsEnabled = true;
   dbState.prescRow = {
-    effective_created_at: new Date("2026-05-08T10:00:00Z"),
+    effective_created_at: new Date(Date.now() - 60 * 60 * 1000), // 1h ago — relative so it never trips the 24h stale-prescription guard
     doctor_name: "BS Test",
   };
 });
@@ -146,8 +146,8 @@ describe("handleReturnReminder — post-send isolation (F4)", () => {
     const { query } = await import("../../../src/db/client");
     (query as unknown as ReturnType<typeof vi.fn>).mockImplementation(async () => ({
       rows: [{
-        next_exam_date_at:    new Date("2026-05-15T00:00:00Z"),
-        effective_created_at: new Date("2026-05-08T10:00:00Z"),
+        next_exam_date_at:    new Date(Date.now() + 3 * 86400_000), // 3 days from now
+        effective_created_at: new Date(Date.now() - 60 * 60 * 1000), // 1h ago — relative so it never trips the 24h stale-prescription guard
         doctor_name:          "BS Test",
       }],
       rowCount: 1,
