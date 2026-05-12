@@ -145,10 +145,14 @@ function packMessages(lines: readonly string[]): string[] {
  * truncated with "..." so they always fit in a single message.
  */
 export function formatScheduleMessages(notice: AdminScheduleNotice): string[] {
-  const phone = notice.phone ?? "(không có)";
-  const lines: string[] = [
-    `Khách hẹn: ${notice.customer_name} - ${phone}. ${formatVnDateTime(notice.scheduled_at)}.`,
-  ];
+  // Strip whitespace so Zalo renders the phone as a tappable tel: link.
+  // Any internal spaces ("0363 913 097") break the auto-link detection.
+  const stripped = notice.phone?.replace(/\s+/g, "") ?? "";
+  const dateStr  = formatVnDateTime(notice.scheduled_at);
+  const header   = stripped !== ""
+    ? `Khách hẹn: ${notice.customer_name} - ${stripped}. ${dateStr}.`
+    : `Khách hẹn: ${notice.customer_name}. ${dateStr}.`;
+  const lines: string[] = [header];
   if (notice.symptoms.trim() !== "") {
     lines.push(`Bệnh: ${notice.symptoms.trim()}`);
   }
@@ -169,6 +173,16 @@ export function formatScheduleMessages(notice: AdminScheduleNotice): string[] {
  * Safe to call as fire-and-forget; the returned promise always resolves.
  */
 export async function notifyAdminsOfNewSchedule(notice: AdminScheduleNotice): Promise<void> {
+  // No phone → admins can't call back. Skip the notification entirely rather
+  // than spam them with an unactionable message.
+  const phoneStripped = notice.phone?.replace(/\s+/g, "") ?? "";
+  if (phoneStripped === "") {
+    logger.info(SVC, "Schedule has no phone — skipping admin notification", {
+      confirmation_id: notice.confirmation_id,
+    });
+    return;
+  }
+
   const recipients = activeAdmins();
   if (recipients.length === 0) {
     logger.info(SVC, "No active admins configured — skipping");

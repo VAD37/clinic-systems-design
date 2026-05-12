@@ -1,8 +1,22 @@
-import { describe, test, expect } from "vitest";
+import { describe, test, expect, vi, beforeEach } from "vitest";
+
+// Mock the send module BEFORE importing the SUT so notifyAdminsOfNewSchedule
+// picks up the spy. The pure formatter doesn't touch this, so the formatter
+// tests still exercise the real code path. vi.hoisted is required because
+// vi.mock is lifted to the top of the file — a plain const declaration would
+// not be initialized in time.
+const { sendTextMock } = vi.hoisted(() => ({
+  sendTextMock: vi.fn(async (_uid: string, _text: string) => "fake-message-id"),
+}));
+vi.mock("../../../src/shared/zalo/send", () => ({
+  sendText: sendTextMock,
+}));
+
 import {
   ZALO_ADMINS,
   activeAdmins,
   formatScheduleMessages,
+  notifyAdminsOfNewSchedule,
   type AdminScheduleNotice,
 } from "../../../src/shared/zalo/admin-notify";
 
@@ -73,9 +87,23 @@ describe("formatScheduleMessages", () => {
     expect(formatScheduleMessages(notice)[0]).toContain("13/05/2026 05:00");
   });
 
-  test("missing phone shows Vietnamese placeholder", () => {
+  test("missing phone omits the phone segment from the header", () => {
     const msgs = formatScheduleMessages({ ...base, phone: null });
-    expect(msgs[0]).toContain("- (không có).");
+    expect(msgs[0]).toBe("Khách hẹn: Nguyen Van A. 12/05/2026 09:30.\nBệnh: Dau lung 3 thang");
+    expect(msgs[0]).not.toContain("(không có)");
+    expect(msgs[0]).not.toContain(" - ");
+  });
+
+  test("strips whitespace from phone so Zalo auto-links it as tappable", () => {
+    const msgs = formatScheduleMessages({ ...base, phone: "0363 913 097" });
+    expect(msgs[0]).toContain("- 0900000000.");
+    expect(msgs[0]).not.toContain("0363 913 097");
+  });
+
+  test("phone of only whitespace omits the phone segment", () => {
+    const msgs = formatScheduleMessages({ ...base, phone: "   " });
+    expect(msgs[0]).toBe("Khách hẹn: Nguyen Van A. 12/05/2026 09:30.\nBệnh: Dau lung 3 thang");
+    expect(msgs[0]).not.toContain(" - ");
   });
 
   test("omits Bệnh line entirely when symptoms is whitespace", () => {
@@ -133,5 +161,43 @@ describe("formatScheduleMessages", () => {
       additional_help: "z".repeat(3000),
     });
     for (const m of msgs) expect(m.length).toBeLessThanOrEqual(ZALO_HARD_LIMIT);
+  });
+});
+
+describe("notifyAdminsOfNewSchedule", () => {
+  const base: AdminScheduleNotice = {
+    customer_name:   "Nguyen Van A",
+    phone:           "0900000000",
+    scheduled_at:    new Date("2026-05-12T09:30:00+07:00"),
+    symptoms:        "Dau lung 3 thang",
+    additional_help: null,
+    confirmation_id: 42,
+  };
+
+  beforeEach(() => {
+    sendTextMock.mockClear();
+  });
+
+  test("skips sending when phone is null", async () => {
+    await notifyAdminsOfNewSchedule({ ...base, phone: null });
+    expect(sendTextMock).not.toHaveBeenCalled();
+  });
+
+  test("skips sending when phone is empty string", async () => {
+    await notifyAdminsOfNewSchedule({ ...base, phone: "" });
+    expect(sendTextMock).not.toHaveBeenCalled();
+  });
+
+  test("skips sending when phone is only whitespace", async () => {
+    await notifyAdminsOfNewSchedule({ ...base, phone: "   " });
+    expect(sendTextMock).not.toHaveBeenCalled();
+  });
+
+  test("sends when phone is present", async () => {
+    await notifyAdminsOfNewSchedule(base);
+    expect(sendTextMock).toHaveBeenCalled();
+    // Confirm the stripped phone made it into the outbound text
+    const [, text] = sendTextMock.mock.calls[0]!;
+    expect(text).toContain("0900000000");
   });
 });
