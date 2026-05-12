@@ -34,6 +34,7 @@ import { fetchPhoneNumberFromZalo } from "./services/zalo/resolve-phone";
 import { verifyZaloToken } from "./services/zalo/verify-token";
 import { sendScheduleConfirm } from "./shared/zalo/templates";
 import type { ZaloRecipient } from "./shared/zalo/templates";
+import { notifyAdminsOfNewSchedule } from "./shared/zalo/admin-notify";
 
 // ── Postgres (read-only) ──────────────────────────────────────────────────────
 
@@ -608,6 +609,21 @@ app.post(
         logger.error("api", "Failed to send schedule confirm", {
           id: saved.id,
           zalo_user_id: zaloUserId,
+          message: String(err),
+        });
+      });
+
+      // Fire-and-forget: notify configured OA admins via chat (free-text CS message)
+      void notifyAdminsOfNewSchedule({
+        customer_name:   row.name,
+        phone:           row.phone,
+        scheduled_at:    vnScheduled,
+        symptoms:        row.symptoms,
+        confirmation_id: saved.confirmation_id,
+      }).catch((err: unknown) => {
+        logger.error("api", "Failed to notify admins of new schedule", {
+          id: saved.id,
+          confirmation_id: saved.confirmation_id,
           message: String(err),
         });
       });

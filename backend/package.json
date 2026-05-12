@@ -30,6 +30,7 @@
     "explore:sort": "tsx src/scripts/explore-sort.ts",
     "zalo:auth": "tsx src/scripts/zalo-auth.ts",
     "zalo:lookup": "tsx src/scripts/zalo-lookup.ts",
+    "zalo:test-admin-notify": "tsx src/scripts/zalo-test-admin-notify.ts",
     "zbs:template": "tsx src/scripts/zalo-zbs-template.ts",
     "test": "vitest run --project=unit",
     "test:integration": "vitest run --project=integration",
