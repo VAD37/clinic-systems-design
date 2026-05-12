@@ -619,6 +619,7 @@ app.post(
         phone:           row.phone,
         scheduled_at:    vnScheduled,
         symptoms:        row.symptoms,
+        additional_help: row.additional_help,
         confirmation_id: saved.confirmation_id,
       }).catch((err: unknown) => {
         logger.error("api", "Failed to notify admins of new schedule", {

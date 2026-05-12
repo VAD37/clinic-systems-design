@@ -2,9 +2,11 @@ import { describe, test, expect } from "vitest";
 import {
   ZALO_ADMINS,
   activeAdmins,
-  formatScheduleMessage,
+  formatScheduleMessages,
   type AdminScheduleNotice,
 } from "../../../src/shared/zalo/admin-notify";
+
+const ZALO_HARD_LIMIT = 2000;
 
 describe("admin allowlist", () => {
   test("contains at least one active admin", () => {
@@ -34,18 +36,31 @@ describe("admin allowlist", () => {
   });
 });
 
-describe("formatScheduleMessage", () => {
+describe("formatScheduleMessages", () => {
   const base: AdminScheduleNotice = {
     customer_name:   "Nguyen Van A",
     phone:           "0900000000",
     scheduled_at:    new Date("2026-05-12T09:30:00+07:00"),
     symptoms:        "Dau lung 3 thang",
+    additional_help: null,
     confirmation_id: 42,
   };
 
-  test("matches the exact 2-line shape: '<name> - <phone> . <datetime>.\\n<symptoms>'", () => {
-    expect(formatScheduleMessage(base)).toBe(
-      "Nguyen Van A - 0900000000 . 12/05/2026 09:30.\nDau lung 3 thang",
+  test("single message when everything fits — header + Bệnh only", () => {
+    const msgs = formatScheduleMessages(base);
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]).toBe(
+      "Khách hẹn: Nguyen Van A - 0900000000. 12/05/2026 09:30.\nBệnh: Dau lung 3 thang",
+    );
+  });
+
+  test("single message with note when additional_help is present and fits", () => {
+    const msgs = formatScheduleMessages({ ...base, additional_help: "Mang theo nguoi than" });
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]).toBe(
+      "Khách hẹn: Nguyen Van A - 0900000000. 12/05/2026 09:30.\n" +
+      "Bệnh: Dau lung 3 thang\n" +
+      "note: Mang theo nguoi than",
     );
   });
 
@@ -55,33 +70,68 @@ describe("formatScheduleMessage", () => {
       ...base,
       scheduled_at: new Date("2026-05-12T22:00:00Z"),
     };
-    expect(formatScheduleMessage(notice)).toContain("13/05/2026 05:00");
+    expect(formatScheduleMessages(notice)[0]).toContain("13/05/2026 05:00");
   });
 
-  test("renders missing phone as placeholder", () => {
-    const notice: AdminScheduleNotice = { ...base, phone: null };
-    expect(formatScheduleMessage(notice)).toBe(
-      "Nguyen Van A - (khong co) . 12/05/2026 09:30.\nDau lung 3 thang",
-    );
+  test("missing phone shows Vietnamese placeholder", () => {
+    const msgs = formatScheduleMessages({ ...base, phone: null });
+    expect(msgs[0]).toContain("- (không có).");
   });
 
-  test("truncates long symptoms with ellipsis", () => {
-    const longSymptoms = "x".repeat(800);
-    const msg = formatScheduleMessage({ ...base, symptoms: longSymptoms });
-    expect(msg).toContain("...");
-    expect(msg.length).toBeLessThan(700);
+  test("omits Bệnh line entirely when symptoms is whitespace", () => {
+    const msgs = formatScheduleMessages({ ...base, symptoms: "   " });
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]).not.toContain("Bệnh:");
   });
 
-  test("stays well under Zalo's 2000-char message limit", () => {
-    const msg = formatScheduleMessage({
+  test("omits note line when additional_help is null", () => {
+    expect(formatScheduleMessages(base)[0]).not.toContain("note:");
+  });
+
+  test("omits note line when additional_help is whitespace", () => {
+    const msgs = formatScheduleMessages({ ...base, additional_help: "   " });
+    expect(msgs[0]).not.toContain("note:");
+  });
+
+  test("splits Bệnh into a separate message when it overflows the first", () => {
+    const longSymptoms = "x".repeat(1750);
+    const msgs = formatScheduleMessages({ ...base, symptoms: longSymptoms });
+    expect(msgs.length).toBeGreaterThanOrEqual(2);
+    expect(msgs[0]).toMatch(/^Khách hẹn:/);
+    expect(msgs[0]).not.toContain("Bệnh:");
+    expect(msgs[1]).toMatch(/^Bệnh:/);
+    for (const m of msgs) expect(m.length).toBeLessThanOrEqual(ZALO_HARD_LIMIT);
+  });
+
+  test("splits note into its own message when both Bệnh and note can't share", () => {
+    const longSymptoms = "x".repeat(1900);
+    const msgs = formatScheduleMessages({
       ...base,
-      customer_name: "x".repeat(200),
-      symptoms:      "y".repeat(2000),
+      symptoms:        longSymptoms,
+      additional_help: "Mang theo BHYT",
     });
-    expect(msg.length).toBeLessThan(2000);
+    expect(msgs).toHaveLength(3);
+    expect(msgs[0]).toMatch(/^Khách hẹn:/);
+    expect(msgs[1]).toMatch(/^Bệnh:/);
+    expect(msgs[2]).toBe("note: Mang theo BHYT");
   });
 
-  test("contains exactly 2 lines", () => {
-    expect(formatScheduleMessage(base).split("\n").length).toBe(2);
+  test("truncates a single line that exceeds the per-message limit", () => {
+    const absurdSymptoms = "y".repeat(5000);
+    const msgs = formatScheduleMessages({ ...base, symptoms: absurdSymptoms });
+    const benhMsg = msgs.find((m) => m.startsWith("Bệnh:"));
+    expect(benhMsg).toBeDefined();
+    expect(benhMsg!).toMatch(/\.\.\.$/);
+    expect(benhMsg!.length).toBeLessThanOrEqual(ZALO_HARD_LIMIT);
+  });
+
+  test("every message stays within Zalo's 2000-char hard limit", () => {
+    const msgs = formatScheduleMessages({
+      ...base,
+      customer_name:   "x".repeat(200),
+      symptoms:        "y".repeat(3000),
+      additional_help: "z".repeat(3000),
+    });
+    for (const m of msgs) expect(m.length).toBeLessThanOrEqual(ZALO_HARD_LIMIT);
   });
 });

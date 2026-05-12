@@ -37,19 +37,21 @@ export interface ZaloAdmin {
 }
 
 export const ZALO_ADMINS: readonly ZaloAdmin[] = [
-  // Dev account — used for end-to-end smoke tests (npm run zalo:test-admin-notify)
+  // Dev account — used for end-to-end smoke tests (npm run zalo:test-admin-notify).
+  // Kept in the allowlist so the CLI can still target it explicitly via --name=,
+  // but no longer receives production notifications.
   {
     name:                  "Admin (dev)",
     uid:                   "0000000000000000000",
     oaId:                  "1341741548753187671",
-    receivesNotifications: true,
+    receivesNotifications: false,
   },
   // BS Xuan — production OA admin for "ph co xuong khop" clinic
   {
     name:                  "Clinic Admin",
     uid:                   "0000000000000000000",
     oaId:                  "1341741548753187671",
-    receivesNotifications: false,
+    receivesNotifications: true,
   },
 ];
 
@@ -65,6 +67,7 @@ export interface AdminScheduleNotice {
   phone:           string | null;
   scheduled_at:    Date;
   symptoms:        string;
+  additional_help: string | null;
   confirmation_id: number;
 }
 
@@ -81,24 +84,87 @@ function formatVnDateTime(d: Date): string {
   return `${dd}/${mm}/${yy} ${hh}:${min}`;
 }
 
-const MAX_SYMPTOMS_LEN = 500;
+/**
+ * Per-message hard ceiling. Zalo's documented limit is 2000 chars, but we leave
+ * headroom for UTF-8 byte expansion (Vietnamese diacritics can push a char to
+ * 3 bytes) and for the rare edge case where Zalo counts bytes not codepoints.
+ */
+const MAX_MESSAGE_LEN = 1800;
 
-export function formatScheduleMessage(notice: AdminScheduleNotice): string {
-  const phone = notice.phone ?? "(khong co)";
-  const symptoms = notice.symptoms.length > MAX_SYMPTOMS_LEN
-    ? notice.symptoms.slice(0, MAX_SYMPTOMS_LEN) + "..."
-    : notice.symptoms;
+/**
+ * If a single line on its own exceeds MAX_MESSAGE_LEN, truncate it to fit with
+ * a trailing "..." marker. Used as a last resort — the booking flow caps name
+ * at 200 and symptoms at 2000 upstream, so the overflow path mostly kicks in
+ * for absurdly long symptoms only.
+ */
+function truncateLine(line: string): string {
+  if (line.length <= MAX_MESSAGE_LEN) return line;
+  return line.slice(0, MAX_MESSAGE_LEN - 3) + "...";
+}
 
-  return [
-    `${notice.customer_name} - ${phone} . ${formatVnDateTime(notice.scheduled_at)}.`,
-    symptoms,
-  ].join("\n");
+/**
+ * Pack a list of label-lines into as few Zalo messages as possible. The first
+ * line (header) is always sent. Subsequent lines (Bệnh, note) are appended to
+ * the current message if they fit, otherwise they start a new message.
+ *
+ * Returns an array of strings, each ≤ MAX_MESSAGE_LEN.
+ */
+function packMessages(lines: readonly string[]): string[] {
+  const messages: string[] = [];
+  let current = "";
+
+  for (const raw of lines) {
+    const line = truncateLine(raw);
+    if (current === "") {
+      current = line;
+      continue;
+    }
+    const candidate = current + "\n" + line;
+    if (candidate.length <= MAX_MESSAGE_LEN) {
+      current = candidate;
+    } else {
+      messages.push(current);
+      current = line;
+    }
+  }
+
+  if (current !== "") messages.push(current);
+  return messages;
+}
+
+/**
+ * Build the messages to send for a new-schedule notice.
+ *
+ * Layout (single message when everything fits):
+ *   Khách hẹn: <name> - <phone>. <DD/MM/YYYY HH:MM>.
+ *   Bệnh: <symptoms>
+ *   note: <additional_help>
+ *
+ * When the body doesn't fit in one message, the Bệnh and/or note lines split
+ * into their own follow-up message. Symptoms longer than MAX_MESSAGE_LEN are
+ * truncated with "..." so they always fit in a single message.
+ */
+export function formatScheduleMessages(notice: AdminScheduleNotice): string[] {
+  const phone = notice.phone ?? "(không có)";
+  const lines: string[] = [
+    `Khách hẹn: ${notice.customer_name} - ${phone}. ${formatVnDateTime(notice.scheduled_at)}.`,
+  ];
+  if (notice.symptoms.trim() !== "") {
+    lines.push(`Bệnh: ${notice.symptoms.trim()}`);
+  }
+  if (notice.additional_help && notice.additional_help.trim() !== "") {
+    lines.push(`note: ${notice.additional_help.trim()}`);
+  }
+  return packMessages(lines);
 }
 
 // ── Public API ──────────────────────────────────────────────────────────────
 
 /**
- * Fan-out a new-schedule chat message to every admin in the active allowlist.
+ * Fan-out new-schedule chat messages to every admin in the active allowlist.
+ * Messages within an admin go out sequentially (to preserve order in the chat
+ * thread); admins are notified in parallel.
+ *
  * Internal failures are caught per-recipient and logged — never thrown.
  * Safe to call as fire-and-forget; the returned promise always resolves.
  */
@@ -109,22 +175,26 @@ export async function notifyAdminsOfNewSchedule(notice: AdminScheduleNotice): Pr
     return;
   }
 
-  const text = formatScheduleMessage(notice);
+  const messages = formatScheduleMessages(notice);
 
   await Promise.all(recipients.map(async (admin) => {
-    try {
-      const messageId = await sendText(admin.uid, text);
-      logger.info(SVC, `Notified ${admin.name}`, {
-        uid:             admin.uid,
-        confirmation_id: notice.confirmation_id,
-        message_id:      messageId,
-      });
-    } catch (err) {
-      logger.error(SVC, `Failed to notify ${admin.name}`, {
-        uid:             admin.uid,
-        confirmation_id: notice.confirmation_id,
-        message:         err instanceof Error ? err.message : String(err),
-      });
+    for (let i = 0; i < messages.length; i++) {
+      const text = messages[i]!;
+      try {
+        const messageId = await sendText(admin.uid, text);
+        logger.info(SVC, `Notified ${admin.name} (${i + 1}/${messages.length})`, {
+          uid:             admin.uid,
+          confirmation_id: notice.confirmation_id,
+          message_id:      messageId,
+        });
+      } catch (err) {
+        logger.error(SVC, `Failed to notify ${admin.name} (${i + 1}/${messages.length})`, {
+          uid:             admin.uid,
+          confirmation_id: notice.confirmation_id,
+          message:         err instanceof Error ? err.message : String(err),
+        });
+        // continue to the next message — partial delivery is better than silence
+      }
     }
   }));
 }
