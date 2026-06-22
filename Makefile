@@ -59,10 +59,12 @@ prod-setup:
 	@echo "  NocoDB    → https://pk.bsxuanctch.com"
 	@echo "  MinIO S3  → https://pks3.bsxuanctch.com"
 
-# Rebuild and restart backend containers (after git pull / code change)
+# Rebuild and restart backend containers (after git pull / code change).
+# autoheal is a pulled image (no build) — listed in `up` so new deploys create
+# it; it watches backend-scheduler's healthcheck and restarts it when wedged.
 prod-deploy:
 	$(COMPOSE_PROD) build backend-zalo backend-scheduler backend-api
-	$(COMPOSE_PROD) up -d --no-deps backend-zalo backend-scheduler backend-api
+	$(COMPOSE_PROD) up -d --no-deps backend-zalo backend-scheduler backend-api autoheal
 
 # Deploy only the API container
 prod-deploy-api:
