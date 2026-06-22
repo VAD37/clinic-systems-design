@@ -88,11 +88,14 @@ export async function runIncrementalPrescriptionRefresh(
 
   logger.info(SVC, "Starting incremental prescription refresh", { limits });
 
-  const context = await getBrowserContext();
-  const page = await getLoggedInPage(context);
   const refreshedPatients = new Set<string>();
 
   try {
+    // Browser acquisition lives INSIDE the try so the finally always tears it
+    // down — previously these sat outside, leaking Chromium on any error/hang.
+    const context = await getBrowserContext();
+    const page = await getLoggedInPage(context);
+
     // ── Step 0: drain any pending deliveries left over from earlier runs ─────
     // Always runs — even when activity feed shows no change — so events that
     // were created but not fired (e.g., process crash mid-handler) still drain.

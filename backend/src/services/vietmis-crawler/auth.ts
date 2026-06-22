@@ -2,8 +2,16 @@ import fs from "fs/promises";
 import path from "path";
 import type { BrowserContext, Page } from "playwright";
 import { config } from "../../shared/config";
+import { withTimeout } from "../../shared/timeout";
 
 const SESSION_PATH = path.resolve(config.vietmis.sessionFile);
+
+// `locator.count()` is a one-shot protocol query with NO implicit timeout: on
+// an unresponsive page (e.g. after a session expired and vietmis served an odd
+// login/redirect page) it can hang forever. This bound is what turned a routine
+// cookie expiry into a 33-day outage — keep it small so we fall through to the
+// re-login path quickly instead of hanging.
+const LOGIN_CHECK_TIMEOUT_MS = 15 * 1000;
 
 /**
  * Attempts to restore a saved session, otherwise does a full login.
@@ -39,8 +47,19 @@ export async function getLoggedInPage(context: BrowserContext): Promise<Page> {
 }
 
 async function checkLoggedIn(page: Page): Promise<boolean> {
-  // #mmenu_profile_link is only present when logged in
-  return page.locator("#mmenu_profile_link").count().then((n) => n > 0);
+  // #mmenu_profile_link is only present when logged in.
+  // Bounded: a hung count() on an unresponsive page must not block forever —
+  // on timeout we treat the session as invalid so getLoggedInPage re-logs in.
+  try {
+    return await withTimeout(
+      "checkLoggedIn",
+      LOGIN_CHECK_TIMEOUT_MS,
+      () => page.locator("#mmenu_profile_link").count().then((n) => n > 0),
+    );
+  } catch (e) {
+    console.log("[crawler] checkLoggedIn timed out/failed — treating as not logged in:", (e as Error).message);
+    return false;
+  }
 }
 
 /** Returns true if the current page looks like the login page. */

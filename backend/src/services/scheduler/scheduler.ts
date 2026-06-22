@@ -39,10 +39,41 @@ import {
   getStaleJobs,
 }                                        from "../../shared/db/scheduler-log";
 import type { JobName }                  from "../../shared/schema";
+import { runCrawlerGuarded as guardCrawlerJob } from "./crawler-guard";
 
 const SVC = "cron";
 
 const lockState = createSchedulerLockState();
+
+// ── Crawler hang guard ────────────────────────────────────────────────────────
+// A hung Playwright call once pinned the in-memory crawler lock for 33 days: the
+// job promise never settled, so the `.finally(releaseJob)` never ran. Each
+// crawler job now runs under a wall-clock timeout sized well above its observed
+// max duration (incremental ~35s, medicines ~1.3m, daily ~17m). On timeout the
+// job promise rejects → the lock releases → and we force-close the browser so
+// the next run starts clean. Redeploy to change.
+const CRAWLER_TIMEOUT_MS: Partial<Record<JobName, number>> = {
+  "cron-incremental-prescription-refresh": 10 * 60 * 1000,    // 10 min
+  "cron-medicines-sync":                   30 * 60 * 1000,    // 30 min
+  "cron-daily-maintenance":            5 * 60 * 60 * 1000,    // 5 h
+};
+const DEFAULT_CRAWLER_TIMEOUT_MS = 10 * 60 * 1000;
+const CLOSE_BROWSER_TIMEOUT_MS   = 30 * 1000;
+
+/**
+ * Run a crawler job body under a wall-clock timeout and always force-close the
+ * browser afterward. Guarantees the job promise settles within the timeout so
+ * the caller's `.finally(releaseJob)` runs — a hang can never pin the crawler
+ * lock longer than the job's limit again.
+ */
+function runCrawlerGuarded(job: JobName, fn: () => Promise<void>): Promise<void> {
+  return guardCrawlerJob(job, fn, {
+    timeoutMs:      CRAWLER_TIMEOUT_MS[job] ?? DEFAULT_CRAWLER_TIMEOUT_MS,
+    closeTimeoutMs: CLOSE_BROWSER_TIMEOUT_MS,
+    closeBrowser,
+    onCloseError:   (err) => logger.warn(SVC, "force closeBrowser after crawler job failed/timed out", { job, err: String(err) }),
+  });
+}
 
 // ── Schedule constants ───────────────────────────────────────────────────────
 // All times below are UTC. VN = UTC+7.
@@ -110,8 +141,10 @@ async function checkAndRecoverOnStartup(): Promise<void> {
         const startedAt = new Date();
         let capturedSummary: Record<string, unknown> | undefined;
         runService("cron:incremental-prescription-refresh (recovery)", async () => {
-          capturedSummary = (await runIncrementalPrescriptionRefresh()) as unknown as Record<string, unknown>;
-          logger.info(SVC, "startup recovery: incremental-prescription-refresh complete", capturedSummary);
+          await runCrawlerGuarded("cron-incremental-prescription-refresh", async () => {
+            capturedSummary = (await runIncrementalPrescriptionRefresh()) as unknown as Record<string, unknown>;
+            logger.info(SVC, "startup recovery: incremental-prescription-refresh complete", capturedSummary);
+          });
         }).then((result) => {
           void insertSchedulerRun({
             job_name:    job,
@@ -151,15 +184,17 @@ async function checkAndRecoverOnStartup(): Promise<void> {
         const startedAt = new Date();
         let capturedSummary: Record<string, unknown> | undefined;
         runService("cron:daily-maintenance (recovery)", async () => {
-          const ctx  = await getBrowserContext();
-          const page = await getLoggedInPage(ctx);
-          try {
-            const result = await runDailyMaintenance(page, ctx);
-            capturedSummary = result as unknown as Record<string, unknown>;
-            logger.info(SVC, "startup recovery: daily-maintenance complete", result);
-          } finally {
-            await closeBrowser();
-          }
+          await runCrawlerGuarded("cron-daily-maintenance", async () => {
+            const ctx  = await getBrowserContext();
+            const page = await getLoggedInPage(ctx);
+            try {
+              const result = await runDailyMaintenance(page, ctx);
+              capturedSummary = result as unknown as Record<string, unknown>;
+              logger.info(SVC, "startup recovery: daily-maintenance complete", result);
+            } finally {
+              await closeBrowser();
+            }
+          });
         }).then((result) => {
           void insertSchedulerRun({
             job_name:    job,
@@ -188,15 +223,17 @@ export async function startCronScheduler(): Promise<void> {
     const startedAt = new Date();
     let capturedSummary: Record<string, unknown> | undefined;
     runService("cron:daily-maintenance", async () => {
-      const ctx  = await getBrowserContext();
-      const page = await getLoggedInPage(ctx);
-      try {
-        const result = await runDailyMaintenance(page, ctx);
-        logger.info(SVC, "daily-maintenance complete", result);
-        capturedSummary = result as unknown as Record<string, unknown>;
-      } finally {
-        await closeBrowser();
-      }
+      await runCrawlerGuarded("cron-daily-maintenance", async () => {
+        const ctx  = await getBrowserContext();
+        const page = await getLoggedInPage(ctx);
+        try {
+          const result = await runDailyMaintenance(page, ctx);
+          logger.info(SVC, "daily-maintenance complete", result);
+          capturedSummary = result as unknown as Record<string, unknown>;
+        } finally {
+          await closeBrowser();
+        }
+      });
     }).then((result) => {
       void insertSchedulerRun({
         job_name:    job,
@@ -217,15 +254,17 @@ export async function startCronScheduler(): Promise<void> {
     const startedAt = new Date();
     let capturedSummary: Record<string, unknown> | undefined;
     runService("cron:medicines-sync", async () => {
-      const ctx  = await getBrowserContext();
-      const page = await getLoggedInPage(ctx);
-      try {
-        const result = await syncMedicinesFromList(page);
-        logger.info(SVC, "medicines-sync complete", result);
-        capturedSummary = result as unknown as Record<string, unknown>;
-      } finally {
-        await closeBrowser();
-      }
+      await runCrawlerGuarded("cron-medicines-sync", async () => {
+        const ctx  = await getBrowserContext();
+        const page = await getLoggedInPage(ctx);
+        try {
+          const result = await syncMedicinesFromList(page);
+          logger.info(SVC, "medicines-sync complete", result);
+          capturedSummary = result as unknown as Record<string, unknown>;
+        } finally {
+          await closeBrowser();
+        }
+      });
     }).then((result) => {
       void insertSchedulerRun({
         job_name:    job,
@@ -246,9 +285,11 @@ export async function startCronScheduler(): Promise<void> {
     const startedAt = new Date();
     let capturedSummary: Record<string, unknown> | undefined;
     runService("cron:incremental-prescription-refresh", async () => {
-      const summary = await runIncrementalPrescriptionRefresh();
-      logger.info(SVC, "incremental-prescription-refresh complete", summary);
-      capturedSummary = summary as unknown as Record<string, unknown>;
+      await runCrawlerGuarded("cron-incremental-prescription-refresh", async () => {
+        const summary = await runIncrementalPrescriptionRefresh();
+        logger.info(SVC, "incremental-prescription-refresh complete", summary);
+        capturedSummary = summary as unknown as Record<string, unknown>;
+      });
     }).then((result) => {
       void insertSchedulerRun({
         job_name:    job,

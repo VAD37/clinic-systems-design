@@ -341,6 +341,36 @@ services:
     networks:
       - prodnet
     # Not exposed via Traefik — internal only
+    # Liveness probe: 503 when the crawler is wedged (incremental refresh stale)
+    # or during the nightly hygiene-restart window. autoheal acts on this.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:'+(process.env.PORT||3001)+'/health/liveness').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 300s
+    labels:
+      - "autoheal=true"
+
+  # ── Autoheal — restart containers that report Docker-unhealthy ───────────────
+  # Watches containers labelled `autoheal=true` (currently only
+  # backend-scheduler) and restarts any that flip to unhealthy. Hard backstop for
+  # a crawler wedge the in-process timeout cannot clear, and it drives the nightly
+  # hygiene restart (see backend/src/index-scheduler.ts → /health/liveness).
+  # Requires the Docker socket to issue restarts.
+  autoheal:
+    container_name: clinic_autoheal
+    image: willfarrell/autoheal:1.2.0
+    restart: unless-stopped
+    environment:
+      AUTOHEAL_CONTAINER_LABEL: autoheal
+      AUTOHEAL_INTERVAL: "30"       # poll container health every 30s
+      AUTOHEAL_START_PERIOD: "300"  # ignore health during a container's first 5 min
+      DOCKER_SOCK: /var/run/docker.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - prodnet
 
 networks:
   prodnet:

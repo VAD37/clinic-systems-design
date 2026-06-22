@@ -2,7 +2,8 @@ import express, { Request, Response } from "express";
 import { startCronScheduler } from "./services/scheduler/scheduler";
 import { config } from "./shared/config";
 import { getTokenExpiry, refreshTokens } from "./shared/zalo/auth";
-import { insertSchedulerRun } from "./shared/db/scheduler-log";
+import { insertSchedulerRun, getStaleJobs } from "./shared/db/scheduler-log";
+import { evaluateSchedulerLiveness } from "./services/scheduler/liveness";
 import { ensureBucket } from "./services/db-sync/minio";
 import { logger } from "./shared/logger";
 
@@ -34,6 +35,37 @@ app.get("/health/zalo-token", async (_req: Request, res: Response) => {
     expiresAt: expiresAt.toISOString(),
     remainingSeconds: Math.floor(remainingMs / 1000),
   });
+});
+
+// Liveness probe for the Docker healthcheck + autoheal backstop. Returns 503
+// (→ autoheal restarts the container) when the every-5-min incremental refresh
+// has gone stale (crawler wedged beyond what the in-process timeout cleared) OR
+// during the nightly hygiene-restart window. Decision logic + rationale live in
+// services/scheduler/liveness.ts.
+const REFRESH_STALE_MS                = 45 * 60 * 1000;       // > worst-case nightly-maintenance lock gap
+const DAILY_RESTART_VN_HOUR           = 0;                    // 00:00 Vietnam time
+const MIN_UPTIME_FOR_DAILY_RESTART_MS = 12 * 60 * 60 * 1000; // self-throttle: skip if recently restarted
+
+app.get("/health/liveness", async (_req: Request, res: Response) => {
+  let refreshStale = false;
+  try {
+    const stale = await getStaleJobs({ "cron-incremental-prescription-refresh": REFRESH_STALE_MS });
+    refreshStale = stale.length > 0;
+  } catch (err) {
+    // A DB hiccup must not trigger a restart loop — assume fresh and move on.
+    logger.warn("scheduler", "liveness staleness query failed; assuming fresh", { err: String(err) });
+  }
+
+  const vnHour = new Date(Date.now() + 7 * 3_600_000).getUTCHours();
+  const result = evaluateSchedulerLiveness({
+    refreshStale,
+    uptimeMs:                   process.uptime() * 1000,
+    vnHour,
+    dailyRestartHour:           DAILY_RESTART_VN_HOUR,
+    minUptimeMsForDailyRestart: MIN_UPTIME_FOR_DAILY_RESTART_MS,
+  });
+
+  res.status(result.healthy ? 200 : 503).json(result);
 });
 
 app.listen(port, () => {

@@ -4,6 +4,15 @@ import { config } from "../../shared/config";
 let browser: Browser | null = null;
 let context: BrowserContext | null = null;
 
+// Default ceilings for Playwright's auto-waiting actions and navigations. These
+// catch most hangs at the source with a clean TimeoutError. NOTE: one-shot
+// queries like `locator.count()` and `page.evaluate()` do NOT honour these —
+// they have no implicit timeout — so callers of those must bound them
+// explicitly (see auth.ts) and the scheduler wraps each whole crawler job in a
+// wall-clock timeout as the final backstop.
+const NAV_TIMEOUT_MS    = 60 * 1000;  // page.goto / waitForNavigation
+const ACTION_TIMEOUT_MS = 30 * 1000;  // click / fill / waitForSelector
+
 export async function getBrowserContext(): Promise<BrowserContext> {
   if (context) return context;
 
@@ -21,12 +30,20 @@ export async function getBrowserContext(): Promise<BrowserContext> {
     viewport: { width: 1280, height: 800 },
   });
 
+  context.setDefaultNavigationTimeout(NAV_TIMEOUT_MS);
+  context.setDefaultTimeout(ACTION_TIMEOUT_MS);
+
   return context;
 }
 
 export async function closeBrowser(): Promise<void> {
-  await context?.close();
-  await browser?.close();
+  // Null the singletons FIRST so that even if teardown hangs on a wedged
+  // Chromium, the next getBrowserContext() launches a fresh browser instead of
+  // handing back a dead one.
+  const c = context;
+  const b = browser;
   context = null;
   browser = null;
+  await c?.close();
+  await b?.close();
 }
