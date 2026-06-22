@@ -79,4 +79,10 @@ prod-cache-bust:
 prod-backup-now:
 	docker exec clinic_backup /backup.sh
 
-.PHONY: secrets-encrypt secrets-decrypt secrets-edit prod-setup prod-deploy prod-deploy-api prod-cache-bust prod-backup-now
+# Run the daily health report once now (instead of waiting for the 07:00 VN cron).
+# Prints the board and emails only if something is down. Append --force-email to
+# the node command to force an email even when healthy (SMTP smoke test).
+prod-healthcheck-now:
+	docker exec clinic_backend_api node dist/scripts/run-health-report.js
+
+.PHONY: secrets-encrypt secrets-decrypt secrets-edit prod-setup prod-deploy prod-deploy-api prod-cache-bust prod-backup-now prod-healthcheck-now

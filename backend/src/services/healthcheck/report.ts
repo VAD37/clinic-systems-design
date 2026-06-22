@@ -1,0 +1,177 @@
+/**
+ * services/healthcheck/report.ts — Pure decision logic for the daily health
+ * report (GET /health/report + the 07:00 VN alert job in index-api.ts).
+ *
+ * Given an already-collected snapshot (services probed, crawler age, 24h Zalo
+ * counts, scheduler uptime), classify each dimension and decide whether to email.
+ *
+ * Severity ladder:
+ *   ok   — healthy.
+ *   warn — worth knowing, NOT worth an email (e.g. token 36h out). Shown in the
+ *          /health/report JSON, never alerted on. Keeps the inbox quiet.
+ *   down — serious, needs a human. These (and only these) become `alerts` and
+ *          trigger the email. This is the "only alert when seriously broke" rule.
+ *
+ * Keep this pure — collectors in probes.ts supply the live values so this stays
+ * unit-testable, exactly like services/scheduler/liveness.ts.
+ */
+
+export type Severity = "ok" | "warn" | "down";
+
+export interface HealthCheck {
+  name: string;
+  severity: Severity;
+  detail: string;
+}
+
+export interface HealthReport {
+  /** True when nothing is `down`. */
+  healthy: boolean;
+  /** One human-readable line per `down` check — the email body. */
+  alerts: string[];
+  /** Every check, including `ok`/`warn` — the /health/report JSON board. */
+  checks: HealthCheck[];
+}
+
+export interface ServiceProbe {
+  name: string;
+  up: boolean;
+}
+
+export interface HealthInput {
+  nowMs: number;
+  /** One per container/service probed over the internal network. */
+  services: ServiceProbe[];
+  /** Last incremental-refresh run start (any status) from scheduler_run_log; null = never ran. */
+  crawler: { lastRunStartedAtMs: number | null };
+  zalo: {
+    delivered24h: number;
+    failed24h: number;
+    /** Zalo token expiry epoch ms; null = no token file. */
+    tokenExpiresAtMs: number | null;
+  };
+  /** backend-scheduler process uptime; null = couldn't reach it (service probe covers that). */
+  schedulerUptimeSeconds: number | null;
+}
+
+export interface HealthThresholds {
+  /** Incremental refresh older than this = crawler wedged. Matches scheduler liveness. */
+  crawlerStaleMs: number;
+  /** Below this many total sends in 24h, fail-rate is too noisy to judge. */
+  zaloMinVolume: number;
+  /** Fraction of 24h sends failing that counts as systemic. */
+  zaloFailRateDown: number;
+  /** Token closer than this to expiry = serious (refresh is failing). */
+  tokenDownMs: number;
+  /** Token closer than this (but beyond tokenDownMs) = warning only. */
+  tokenWarnMs: number;
+  /** Scheduler uptime beyond this = the nightly liveness→autoheal reset never fired. */
+  resetMaxUptimeSeconds: number;
+}
+
+const MIN = 60 * 1000;
+const HOUR = 60 * MIN;
+
+export const DEFAULT_THRESHOLDS: HealthThresholds = {
+  crawlerStaleMs: 45 * MIN, // same window as services/scheduler/liveness.ts REFRESH_STALE_MS
+  zaloMinVolume: 3,
+  zaloFailRateDown: 0.5,
+  tokenDownMs: 24 * HOUR,
+  tokenWarnMs: 48 * HOUR,
+  resetMaxUptimeSeconds: 26 * 3600, // a day's restart + slack
+};
+
+function classifyServices(services: ServiceProbe[]): HealthCheck[] {
+  return services.map((s) => ({
+    name: `service:${s.name}`,
+    severity: s.up ? "ok" : "down",
+    detail: s.up ? `${s.name} is up` : `${s.name} is DOWN — container not responding`,
+  }));
+}
+
+function classifyCrawler(lastRunStartedAtMs: number | null, nowMs: number, staleMs: number): HealthCheck {
+  // Mirrors isRefreshWedged in services/scheduler/liveness.ts: a hung run writes
+  // no row, so "no recent completed run" is the wedge signal. No history = boot,
+  // covered by the container start_period — treat as ok.
+  if (lastRunStartedAtMs === null) {
+    return { name: "crawler", severity: "ok", detail: "no refresh history yet (just started)" };
+  }
+  const ageMin = Math.round((nowMs - lastRunStartedAtMs) / MIN);
+  if (nowMs - lastRunStartedAtMs > staleMs) {
+    return {
+      name: "crawler",
+      severity: "down",
+      detail: `crawler likely wedged — last incremental refresh completed ${ageMin} min ago`,
+    };
+  }
+  return { name: "crawler", severity: "ok", detail: `crawler refreshed ${ageMin} min ago` };
+}
+
+function classifyZaloToken(tokenExpiresAtMs: number | null, nowMs: number, t: HealthThresholds): HealthCheck {
+  if (tokenExpiresAtMs === null) {
+    return { name: "zalo-token", severity: "down", detail: "Zalo token missing — sends will fail" };
+  }
+  const remainingMs = tokenExpiresAtMs - nowMs;
+  const remainingH = Math.round(remainingMs / HOUR);
+  if (remainingMs <= t.tokenDownMs) {
+    return { name: "zalo-token", severity: "down", detail: `Zalo token expires in ${remainingH}h — refresh is failing` };
+  }
+  if (remainingMs <= t.tokenWarnMs) {
+    return { name: "zalo-token", severity: "warn", detail: `Zalo token expires in ${remainingH}h` };
+  }
+  return { name: "zalo-token", severity: "ok", detail: `Zalo token valid for ${remainingH}h` };
+}
+
+function classifyZaloDelivery(delivered: number, failed: number, t: HealthThresholds): HealthCheck {
+  const total = delivered + failed;
+  if (total < t.zaloMinVolume) {
+    return { name: "zalo-delivery", severity: "ok", detail: `only ${total} sends in 24h — too few to judge` };
+  }
+  const failRate = failed / total;
+  if (failRate >= t.zaloFailRateDown) {
+    const pct = Math.round(failRate * 100);
+    return {
+      name: "zalo-delivery",
+      severity: "down",
+      detail: `${pct}% of Zalo sends failing (${failed}/${total} in 24h) — check billing/topup or token`,
+    };
+  }
+  return { name: "zalo-delivery", severity: "ok", detail: `${delivered}/${total} Zalo sends delivered in 24h` };
+}
+
+function classifyDailyReset(uptimeSeconds: number, maxSeconds: number): HealthCheck {
+  const uptimeH = Math.round(uptimeSeconds / 3600);
+  if (uptimeSeconds > maxSeconds) {
+    return {
+      name: "daily-reset",
+      severity: "down",
+      detail: `scheduler up ${uptimeH}h — nightly hard reset (liveness→autoheal) not firing`,
+    };
+  }
+  return { name: "daily-reset", severity: "ok", detail: `scheduler up ${uptimeH}h` };
+}
+
+export function buildHealthReport(
+  input: HealthInput,
+  t: HealthThresholds = DEFAULT_THRESHOLDS,
+): HealthReport {
+  const checks: HealthCheck[] = [
+    ...classifyServices(input.services),
+    classifyCrawler(input.crawler.lastRunStartedAtMs, input.nowMs, t.crawlerStaleMs),
+    classifyZaloToken(input.zalo.tokenExpiresAtMs, input.nowMs, t),
+    classifyZaloDelivery(input.zalo.delivered24h, input.zalo.failed24h, t),
+  ];
+
+  // Only meaningful when we could read the scheduler's uptime; if not, the
+  // service:scheduler probe already reports it down.
+  if (input.schedulerUptimeSeconds !== null) {
+    checks.push(classifyDailyReset(input.schedulerUptimeSeconds, t.resetMaxUptimeSeconds));
+  }
+
+  const alerts = checks.filter((c) => c.severity === "down").map((c) => c.detail);
+  return { healthy: alerts.length === 0, alerts, checks };
+}
+
+export function shouldAlert(report: HealthReport): boolean {
+  return report.checks.some((c) => c.severity === "down");
+}

@@ -13,7 +13,10 @@ const port = config.app.port;
 app.use(express.json());
 
 app.get("/health", (_req: Request, res: Response) => {
-  res.json({ status: "ok", mode: "scheduler" });
+  // uptimeSeconds lets the api's daily health report detect a stuck nightly
+  // reset: under normal operation the liveness→autoheal chain restarts this
+  // process every midnight VN, so uptime should never exceed ~24h.
+  res.json({ status: "ok", mode: "scheduler", uptimeSeconds: Math.floor(process.uptime()) });
 });
 
 // Freshness probe for external uptime monitors (e.g. Uptime Kuma).

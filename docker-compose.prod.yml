@@ -292,6 +292,14 @@ services:
       DB_PASSWORD: ${DB_API_PASSWORD}
       REDIS_URL: redis://redis:6379
       ZALO_SECRETS_DIR: /data/secrets
+      # Daily health report (services/healthcheck) — the api probes every container
+      # + the scheduler/crawler/zalo state once a day (07:00 VN) and emails the
+      # operator only when something is seriously broken, pinging a Healthchecks.io
+      # dead-man's-switch on every run. SMTP creds (NC_SMTP_*) arrive via env_file.
+      # Set HEALTHCHECK_ENABLED=true in .env.production to turn the cron on.
+      HEALTHCHECK_ENABLED: ${HEALTHCHECK_ENABLED:-false}
+      HEALTHCHECK_ALERT_EMAIL: ${HEALTHCHECK_ALERT_EMAIL:-}
+      HEALTHCHECK_PING_URL: ${HEALTHCHECK_PING_URL:-}
     volumes:
       - ./.secrets:/data/secrets:ro
     networks:

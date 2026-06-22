@@ -102,4 +102,27 @@ export const config = {
     // successful OAuth call burns it permanently. Other services read-only.
     canRefreshTokens: optional("ZALO_CAN_REFRESH_TOKENS", "false") === "true",
   },
+
+  // Reuses the Gmail SMTP already configured for NocoDB invite emails
+  // (NC_SMTP_*). Used by the daily health-report alert (services/healthcheck).
+  smtp: {
+    host: optional("NC_SMTP_HOST", ""),
+    port: Number(optional("NC_SMTP_PORT", "465")),
+    user: optional("NC_SMTP_USERNAME", ""),
+    pass: () => optional("NC_SMTP_PASSWORD", ""),  // lazy — only read when sending
+    from: optional("NC_SMTP_FROM", ""),
+  },
+
+  // Daily health report + alert email, run inside backend-api (services/healthcheck).
+  // Off unless explicitly enabled so dev/test never schedule it or send mail.
+  healthcheck: {
+    enabled:             optional("HEALTHCHECK_ENABLED", "false") === "true",
+    alertEmail:          optional("HEALTHCHECK_ALERT_EMAIL", ""),
+    // Healthchecks.io dead-man's-switch — pinged on every completed run. Empty = disabled.
+    pingUrl:             optional("HEALTHCHECK_PING_URL", ""),
+    // Internal probe targets (container DNS on prodnet). Defaults match docker-compose.prod.yml.
+    schedulerHealthUrl:  optional("HEALTHCHECK_SCHEDULER_URL", "http://backend-scheduler:3001/health"),
+    minioHealthUrl:      optional("HEALTHCHECK_MINIO_URL", "http://minio:9000/minio/health/live"),
+    nocodbHealthUrl:     optional("HEALTHCHECK_NOCODB_URL", "http://nocodb:8080/api/health"),
+  },
 } as const;

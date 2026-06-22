@@ -1,0 +1,194 @@
+/**
+ * services/healthcheck/probes.ts — Impure collectors for the daily health report.
+ *
+ * Gathers the live snapshot that report.ts classifies:
+ *   - service liveness  (probe each container over the internal Docker network)
+ *   - crawler freshness (last incremental-refresh run from scheduler_run_log)
+ *   - Zalo 24h outcome  (done vs failed messaging events) + token expiry
+ *   - scheduler uptime  (from its /health — feeds the daily-reset check)
+ *
+ * Only imports shared/ helpers — never services/scheduler or services/workflows —
+ * so backend-api stays decoupled from the scheduler it observes.
+ */
+
+import Redis from "ioredis";
+import { query } from "../../db/client";
+import { getLastJobRun } from "../../shared/db/scheduler-log";
+import { getTokenExpiry } from "../../shared/zalo/auth";
+import type { HealthInput, ServiceProbe } from "./report";
+
+const PROBE_TIMEOUT_MS = 5_000;
+
+// The three messaging event types that actually carry outbound Zalo sends.
+// NOTE: the schema.sql / schema.ts comments say "appointment_reminder" — that is
+// stale; the live code emits "return_reminder" (see handle-return-reminder.ts).
+const MESSAGING_EVENT_TYPES = ["prescription_delivery", "return_reminder", "post_checkup"] as const;
+
+// ── Low-level probes ────────────────────────────────────────────────────────
+
+/** GET a health URL; up = reachable with a 2xx response within the timeout. */
+export async function probeHttp(url: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Postgres up = a trivial SELECT succeeds. */
+export async function probePostgres(): Promise<boolean> {
+  try {
+    await query("SELECT 1");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Redis up = a fresh short-lived connection answers PING with PONG. */
+export async function probeRedis(url: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
+  const client = new Redis(url, {
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+    enableOfflineQueue: false,
+    connectTimeout: timeoutMs,
+  });
+  // Swallow connection errors here (we report them as `up: false`); without this
+  // ioredis logs "Unhandled error event" — noisy during the very redis-down case
+  // we're probing for.
+  client.on("error", () => {});
+  try {
+    await client.connect();
+    const pong = await client.ping();
+    return pong === "PONG";
+  } catch {
+    return false;
+  } finally {
+    client.disconnect();
+  }
+}
+
+function numberProp(obj: unknown, key: string): number | null {
+  if (typeof obj !== "object" || obj === null) return null;
+  const v = (obj as Record<string, unknown>)[key];
+  return typeof v === "number" ? v : null;
+}
+
+/**
+ * Probe the scheduler's /health once and read both liveness and uptime from the
+ * single response. `uptimeSeconds` feeds the daily-reset check; null when the
+ * scheduler is unreachable (the service:scheduler probe then reports it down).
+ */
+export async function probeScheduler(
+  healthUrl: string,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<{ up: boolean; uptimeSeconds: number | null }> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(healthUrl, { signal: ctrl.signal });
+    if (!res.ok) return { up: false, uptimeSeconds: null };
+    const body: unknown = await res.json();
+    return { up: true, uptimeSeconds: numberProp(body, "uptimeSeconds") };
+  } catch {
+    return { up: false, uptimeSeconds: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ── SQL collectors ──────────────────────────────────────────────────────────
+
+/** Start time (ms) of the most recent incremental-refresh run, any status; null = never ran. */
+export async function getCrawlerLastRunMs(): Promise<number | null> {
+  const last = await getLastJobRun("cron-incremental-prescription-refresh");
+  return last ? last.started_at.getTime() : null;
+}
+
+export interface Zalo24hCounts {
+  delivered: number;
+  failed: number;
+}
+
+/** Count messaging-event outcomes created in the last 24h: done vs failed. */
+export async function getZalo24hCounts(): Promise<Zalo24hCounts> {
+  const res = await query<{ status: string; count: number }>(
+    `SELECT status, COUNT(*)::int AS count
+       FROM patient_workflow_events
+      WHERE event_type = ANY($1)
+        AND created_at > NOW() - INTERVAL '24 hours'
+      GROUP BY status`,
+    [MESSAGING_EVENT_TYPES],
+  );
+  let delivered = 0;
+  let failed = 0;
+  for (const row of res.rows) {
+    if (row.status === "done") delivered = Number(row.count);
+    else if (row.status === "failed") failed = Number(row.count);
+  }
+  return { delivered, failed };
+}
+
+/** Zalo token expiry epoch ms, or null when no token file exists. */
+export async function getTokenExpiryMs(): Promise<number | null> {
+  const expiry = await getTokenExpiry();
+  return expiry ? expiry.getTime() : null;
+}
+
+// ── Orchestration ───────────────────────────────────────────────────────────
+
+export interface ProbeTargets {
+  schedulerHealthUrl: string; // http://backend-scheduler:3001/health
+  minioHealthUrl: string;     // http://minio:9000/minio/health/live
+  nocodbHealthUrl: string;    // http://nocodb:8080/api/health
+  apiHealthUrl: string;       // http://localhost:<port>/health (self)
+  redisUrl: string;
+}
+
+/**
+ * Assemble the full HealthInput. Every collector is defensive: a probe failure
+ * degrades to "down"/null rather than throwing, so one dead dependency can't
+ * abort the whole report (which would itself look like a total outage).
+ */
+export async function collectHealthInput(targets: ProbeTargets): Promise<HealthInput> {
+  const [dbUp, redisUp, minioUp, nocodbUp, apiUp, scheduler] = await Promise.all([
+    probePostgres(),
+    probeRedis(targets.redisUrl),
+    probeHttp(targets.minioHealthUrl),
+    probeHttp(targets.nocodbHealthUrl),
+    probeHttp(targets.apiHealthUrl),
+    probeScheduler(targets.schedulerHealthUrl),
+  ]);
+
+  const [lastRunStartedAtMs, zalo, tokenExpiresAtMs] = await Promise.all([
+    getCrawlerLastRunMs().catch(() => null),
+    getZalo24hCounts().catch((): Zalo24hCounts => ({ delivered: 0, failed: 0 })),
+    getTokenExpiryMs().catch(() => null),
+  ]);
+
+  const services: ServiceProbe[] = [
+    { name: "db", up: dbUp },
+    { name: "redis", up: redisUp },
+    { name: "minio", up: minioUp },
+    { name: "nocodb", up: nocodbUp },
+    { name: "api", up: apiUp },
+    { name: "scheduler", up: scheduler.up },
+  ];
+
+  return {
+    nowMs: Date.now(),
+    services,
+    crawler: { lastRunStartedAtMs },
+    zalo: {
+      delivered24h: zalo.delivered,
+      failed24h: zalo.failed,
+      tokenExpiresAtMs,
+    },
+    schedulerUptimeSeconds: scheduler.uptimeSeconds,
+  };
+}

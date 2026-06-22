@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 import express, { Request, Response, NextFunction } from "express";
 import rateLimit from "express-rate-limit";
+import cron from "node-cron";
 import Redis from "ioredis";
 import { Pool } from "pg";
 import { v7 as uuidv7 } from "uuid";
@@ -35,6 +36,7 @@ import { verifyZaloToken } from "./services/zalo/verify-token";
 import { sendScheduleConfirm } from "./shared/zalo/templates";
 import type { ZaloRecipient } from "./shared/zalo/templates";
 import { notifyAdminsOfNewSchedule } from "./shared/zalo/admin-notify";
+import { getHealthReportSnapshot, runHealthReportJob } from "./services/healthcheck/run";
 
 // ── Postgres (read-only) ──────────────────────────────────────────────────────
 
@@ -391,6 +393,21 @@ app.get("/health", (_req: Request, res: Response) => {
   res.json({ ok: true, mode: "api" });
 });
 
+// Internal-only consolidated health board (no auth, not routed via Traefik —
+// only reachable on prodnet / the VM). One call shows every container's liveness
+// plus crawler/zalo/daily-reset status. 200 when healthy, 503 when anything is
+// `down`. Inspect on the VM:
+//   docker exec clinic_backend_api node -e "fetch('http://localhost:'+(process.env.PORT||3002)+'/health/report').then(r=>r.text()).then(console.log)"
+app.get("/health/report", async (_req: Request, res: Response) => {
+  try {
+    const report = await getHealthReportSnapshot();
+    res.status(report.healthy ? 200 : 503).json(report);
+  } catch (err) {
+    logger.error("api", "health report failed", { message: String(err) });
+    res.status(500).json({ ok: false, error: "health report failed" });
+  }
+});
+
 app.get("/api/v1/clinic", async (_req: Request, res: Response) => {
   try {
     const data = await getClinicData();
@@ -641,3 +658,19 @@ const port = config.app.port;
 app.listen(port, () => {
   logger.info("api", `Clinic public API running on port ${port}`);
 });
+
+// ── Daily health report ───────────────────────────────────────────────────────
+// 00:00 UTC = 07:00 VN — well clear of the scheduler's midnight-VN hygiene
+// restart, so a transient restart never looks like a wedge. Emails the operator
+// only when something is `down`, and pings the Healthchecks.io dead-man's-switch
+// on every run (so a healthy run still proves the monitor is alive). Schedule is
+// code-baked (redeploy to change) and the container runs UTC like the scheduler.
+const HEALTHCHECK_CRON = "0 0 * * *";
+if (config.healthcheck.enabled) {
+  cron.schedule(HEALTHCHECK_CRON, () => {
+    void runHealthReportJob().catch((err: unknown) => {
+      logger.error("api", "daily health report job failed", { message: String(err) });
+    });
+  });
+  logger.info("api", "daily health report scheduled", { cron: HEALTHCHECK_CRON });
+}
