@@ -1,5 +1,8 @@
 import { describe, test, expect } from "vitest";
-import { evaluateSchedulerLiveness } from "../../../src/services/scheduler/liveness";
+import {
+  evaluateSchedulerLiveness,
+  isRefreshWedged,
+} from "../../../src/services/scheduler/liveness";
 
 const HOURS = 60 * 60 * 1000;
 
@@ -65,5 +68,22 @@ describe("evaluateSchedulerLiveness", () => {
       uptimeMs: base.minUptimeMsForDailyRestart,
     });
     expect(result.healthy).toBe(true);
+  });
+});
+
+describe("isRefreshWedged", () => {
+  const NOW = 1_700_000_000_000;
+  const WINDOW = 45 * 60 * 1000;
+
+  test("not wedged when the last run completed recently (even a FAILED run records a row)", () => {
+    expect(isRefreshWedged(NOW - 5 * 60 * 1000, NOW, WINDOW)).toBe(false);
+  });
+
+  test("wedged when no run has completed within the window (a hang records nothing)", () => {
+    expect(isRefreshWedged(NOW - 60 * 60 * 1000, NOW, WINDOW)).toBe(true);
+  });
+
+  test("no run history yet is treated as not wedged (boot is covered by start_period)", () => {
+    expect(isRefreshWedged(null, NOW, WINDOW)).toBe(false);
   });
 });

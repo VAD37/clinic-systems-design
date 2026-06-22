@@ -2,8 +2,8 @@ import express, { Request, Response } from "express";
 import { startCronScheduler } from "./services/scheduler/scheduler";
 import { config } from "./shared/config";
 import { getTokenExpiry, refreshTokens } from "./shared/zalo/auth";
-import { insertSchedulerRun, getStaleJobs } from "./shared/db/scheduler-log";
-import { evaluateSchedulerLiveness } from "./services/scheduler/liveness";
+import { insertSchedulerRun, getLastJobRun } from "./shared/db/scheduler-log";
+import { evaluateSchedulerLiveness, isRefreshWedged } from "./services/scheduler/liveness";
 import { ensureBucket } from "./services/db-sync/minio";
 import { logger } from "./shared/logger";
 
@@ -49,8 +49,11 @@ const MIN_UPTIME_FOR_DAILY_RESTART_MS = 12 * 60 * 60 * 1000; // self-throttle: s
 app.get("/health/liveness", async (_req: Request, res: Response) => {
   let refreshStale = false;
   try {
-    const stale = await getStaleJobs({ "cron-incremental-prescription-refresh": REFRESH_STALE_MS });
-    refreshStale = stale.length > 0;
+    // Use the most recent run REGARDLESS of ok: a hang records nothing (wedged),
+    // whereas a complete-but-failed run records a row (not wedged — a restart
+    // won't fix it and would loop).
+    const lastRun = await getLastJobRun("cron-incremental-prescription-refresh");
+    refreshStale = isRefreshWedged(lastRun?.started_at.getTime() ?? null, Date.now(), REFRESH_STALE_MS);
   } catch (err) {
     // A DB hiccup must not trigger a restart loop — assume fresh and move on.
     logger.warn("scheduler", "liveness staleness query failed; assuming fresh", { err: String(err) });

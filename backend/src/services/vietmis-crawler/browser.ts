@@ -44,6 +44,18 @@ export async function closeBrowser(): Promise<void> {
   const b = browser;
   context = null;
   browser = null;
-  await c?.close();
-  await b?.close();
+  // Closing an already-closed/crashed context or browser is a no-op, not a
+  // failure — swallow it. Otherwise a benign teardown hiccup fails the whole
+  // job, leaving scheduler_run_log without a fresh row and tripping the
+  // liveness healthcheck (and it's also called twice: inner finally + guard).
+  try {
+    await c?.close();
+  } catch {
+    /* already closed / crashed */
+  }
+  try {
+    await b?.close();
+  } catch {
+    /* already closed / crashed */
+  }
 }

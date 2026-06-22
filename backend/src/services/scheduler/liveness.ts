@@ -38,6 +38,23 @@ export interface LivenessResult {
   reason: string;
 }
 
+/**
+ * Wedge detection: the crawler is wedged only when no incremental refresh has
+ * even COMPLETED within the window. A hung run never settles, so it never writes
+ * a scheduler_run_log row — that's the true "wedged" signal. A run that
+ * completes-but-fails DOES write a row, so it is NOT wedged (a restart wouldn't
+ * fix a failing-but-running crawler, and restarting on it would loop). The
+ * caller passes the most recent run's start time regardless of ok.
+ */
+export function isRefreshWedged(
+  lastRunStartedAtMs: number | null,
+  nowMs: number,
+  windowMs: number,
+): boolean {
+  if (lastRunStartedAtMs === null) return false; // no history — boot is covered by start_period
+  return nowMs - lastRunStartedAtMs > windowMs;
+}
+
 export function evaluateSchedulerLiveness(input: LivenessInput): LivenessResult {
   // Wedge detection takes priority — it's the failure we actually fear.
   if (input.refreshStale) {
