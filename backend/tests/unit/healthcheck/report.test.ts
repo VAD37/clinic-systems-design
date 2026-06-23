@@ -24,7 +24,12 @@ const healthy: HealthInput = {
   zalo: {
     delivered24h: 20,
     failed24h: 0,
-    tokenExpiresAtMs: NOW + 5 * 24 * HOUR, // 5 days out
+    tokenExpiresAtMs: NOW + 22 * HOUR, // mid-life: a 25h token refreshed ~3h ago
+    refresh: {
+      lastSuccessAtMs: NOW - 1 * HOUR, // last 4h-cron rotation succeeded an hour ago
+      latestRunFailed: false,
+      latestError: null,
+    },
   },
   schedulerUptimeSeconds: 6 * 3600, // 6h — well under the daily-reset ceiling
 };
@@ -99,7 +104,7 @@ describe("crawler wedge (Playwright stuck)", () => {
   });
 });
 
-describe("zalo systemic failure (billing / token)", () => {
+describe("zalo delivery (billing / systemic send failures)", () => {
   test("most sends failing over 24h is a serious alert", () => {
     const report = buildHealthReport({
       ...healthy,
@@ -125,19 +130,79 @@ describe("zalo systemic failure (billing / token)", () => {
     });
     expect(report.checks.find((c) => c.name === "zalo-delivery")?.severity).toBe("ok");
   });
+});
 
-  test("token within 24h of expiry is a serious alert (refresh failing)", () => {
+describe("zalo token refresh", () => {
+  // The access token lives ~25h and is refreshed every 4h, so a HEALTHY token is
+  // always ~21–25h from expiry. The down signal must therefore come from the
+  // refresh job's own success/failure — never from expiry alone.
+
+  test("an observed refresh failure is a serious alert (and emails), even with a far-out token", () => {
     const report = buildHealthReport({
       ...healthy,
-      zalo: { ...healthy.zalo, tokenExpiresAtMs: NOW + 12 * HOUR },
+      zalo: {
+        ...healthy.zalo,
+        tokenExpiresAtMs: NOW + 60 * HOUR, // expiry looks fine — old threshold logic would say ok
+        refresh: { lastSuccessAtMs: NOW - 5 * HOUR, latestRunFailed: true, latestError: "-14014 invalid refresh_token" },
+      },
     });
-    expect(report.checks.find((c) => c.name === "zalo-token")?.severity).toBe("down");
+    const tok = report.checks.find((c) => c.name === "zalo-token");
+    expect(tok?.severity).toBe("down");
+    expect(shouldAlert(report)).toBe(true);
+    expect(tok?.detail.toLowerCase()).toContain("refresh");
+    expect(tok?.detail).toContain("14014");
   });
 
-  test("token 36h out is a warning, not an alert", () => {
+  test("a refresh that has gone stale (cron stopped writing successes) is a serious alert", () => {
     const report = buildHealthReport({
       ...healthy,
-      zalo: { ...healthy.zalo, tokenExpiresAtMs: NOW + 36 * HOUR },
+      zalo: {
+        ...healthy.zalo,
+        tokenExpiresAtMs: NOW + 60 * HOUR,
+        refresh: { lastSuccessAtMs: NOW - 10 * HOUR, latestRunFailed: false, latestError: null },
+      },
+    });
+    expect(report.checks.find((c) => c.name === "zalo-token")?.severity).toBe("down");
+    expect(report.alerts.join(" ").toLowerCase()).toContain("refresh");
+  });
+
+  test("a mid-life token with a recent successful refresh is ok (no false alarm)", () => {
+    // Regression: the prod report flagged a 22h-out token as down even though
+    // the 4h refresh cron was succeeding. It must be ok.
+    const report = buildHealthReport({
+      ...healthy,
+      zalo: {
+        ...healthy.zalo,
+        tokenExpiresAtMs: NOW + 22 * HOUR,
+        refresh: { lastSuccessAtMs: NOW - 1 * HOUR, latestRunFailed: false, latestError: null },
+      },
+    });
+    expect(report.checks.find((c) => c.name === "zalo-token")?.severity).toBe("ok");
+    expect(shouldAlert(report)).toBe(false);
+  });
+
+  test("a token genuinely near expiry is a serious alert even if the last refresh looked ok (backstop)", () => {
+    const report = buildHealthReport({
+      ...healthy,
+      zalo: {
+        ...healthy.zalo,
+        tokenExpiresAtMs: NOW + 2 * HOUR, // below the down backstop
+        refresh: { lastSuccessAtMs: NOW - 1 * HOUR, latestRunFailed: false, latestError: null },
+      },
+    });
+    const tok = report.checks.find((c) => c.name === "zalo-token");
+    expect(tok?.severity).toBe("down");
+    expect(tok?.detail.toLowerCase()).toContain("expires");
+  });
+
+  test("a token in the warn band (refresh ok) warns without paging", () => {
+    const report = buildHealthReport({
+      ...healthy,
+      zalo: {
+        ...healthy.zalo,
+        tokenExpiresAtMs: NOW + 5 * HOUR, // between down backstop and warn ceiling
+        refresh: { lastSuccessAtMs: NOW - 1 * HOUR, latestRunFailed: false, latestError: null },
+      },
     });
     expect(report.checks.find((c) => c.name === "zalo-token")?.severity).toBe("warn");
     expect(shouldAlert(report)).toBe(false);
@@ -149,6 +214,18 @@ describe("zalo systemic failure (billing / token)", () => {
       zalo: { ...healthy.zalo, tokenExpiresAtMs: null },
     });
     expect(report.checks.find((c) => c.name === "zalo-token")?.severity).toBe("down");
+  });
+
+  test("no refresh history yet (fresh boot) is treated as ok, not a false alarm", () => {
+    const report = buildHealthReport({
+      ...healthy,
+      zalo: {
+        ...healthy.zalo,
+        tokenExpiresAtMs: NOW + 5 * 24 * HOUR,
+        refresh: { lastSuccessAtMs: null, latestRunFailed: false, latestError: null },
+      },
+    });
+    expect(report.checks.find((c) => c.name === "zalo-token")?.severity).toBe("ok");
   });
 });
 
@@ -169,7 +246,7 @@ describe("shouldAlert / warn semantics", () => {
   test("warnings alone never trigger an alert (alerts-only on serious)", () => {
     const report = buildHealthReport({
       ...healthy,
-      zalo: { ...healthy.zalo, tokenExpiresAtMs: NOW + 36 * HOUR }, // warn band
+      zalo: { ...healthy.zalo, tokenExpiresAtMs: NOW + 5 * HOUR }, // warn band
     });
     expect(report.checks.some((c) => c.severity === "warn")).toBe(true);
     expect(shouldAlert(report)).toBe(false);
@@ -180,7 +257,12 @@ describe("shouldAlert / warn semantics", () => {
       ...healthy,
       services: [{ name: "db", up: false }],
       crawler: { lastRunStartedAtMs: NOW - 60 * MIN },
-      zalo: { delivered24h: 1, failed24h: 19, tokenExpiresAtMs: null },
+      zalo: {
+        delivered24h: 1,
+        failed24h: 19,
+        tokenExpiresAtMs: null,
+        refresh: { lastSuccessAtMs: NOW - 1 * HOUR, latestRunFailed: false, latestError: null },
+      },
       schedulerUptimeSeconds: 30 * 3600,
     });
     // db down + crawler + zalo-delivery + zalo-token + daily-reset = 5
@@ -192,7 +274,8 @@ describe("shouldAlert / warn semantics", () => {
 describe("DEFAULT_THRESHOLDS", () => {
   test("exposes the documented ceilings", () => {
     expect(DEFAULT_THRESHOLDS.crawlerStaleMs).toBe(45 * MIN);
-    expect(DEFAULT_THRESHOLDS.tokenDownMs).toBe(24 * HOUR);
+    expect(DEFAULT_THRESHOLDS.tokenRefreshStaleDownMs).toBe(9 * HOUR);
+    expect(DEFAULT_THRESHOLDS.tokenDownMs).toBe(3 * HOUR);
     expect(DEFAULT_THRESHOLDS.resetMaxUptimeSeconds).toBe(26 * 3600);
   });
 });

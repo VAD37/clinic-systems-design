@@ -20,7 +20,7 @@ import {
   markEventSkipped,
 } from "../../../src/shared/db/workflows";
 import { insertSchedulerRun } from "../../../src/shared/db/scheduler-log";
-import { getZalo24hCounts, getCrawlerLastRunMs } from "../../../src/services/healthcheck/probes";
+import { getZalo24hCounts, getCrawlerLastRunMs, getZaloRefreshStatus } from "../../../src/services/healthcheck/probes";
 
 const CLIENT_ID = "01960000-0000-7000-0000-0000990b0001";
 const PATIENT_CODE = "BN990b01001";
@@ -101,5 +101,54 @@ describe("healthcheck collectors", () => {
     expect(ms).not.toBeNull();
     // The row we just inserted is the newest, so the latest start is ~now.
     expect(Date.now() - (ms as number)).toBeLessThan(10_000);
+  });
+
+  test("getZaloRefreshStatus reports a healthy recent success", async () => {
+    await insertSchedulerRun({
+      job_name: "cron-zalo-token-refresh",
+      started_at: new Date(),
+      finished_at: new Date(),
+      ok: true,
+      duration_ms: 300,
+      summary: null,
+      error_msg: null,
+    });
+
+    const status = await getZaloRefreshStatus();
+    expect(status.latestRunFailed).toBe(false);
+    expect(status.latestError).toBeNull();
+    expect(status.lastSuccessAtMs).not.toBeNull();
+    expect(Date.now() - (status.lastSuccessAtMs as number)).toBeLessThan(10_000);
+  });
+
+  test("getZaloRefreshStatus surfaces the latest failure while preserving the last success time", async () => {
+    // an earlier success, then a newer failed run on top of it
+    const okAt = new Date(Date.now() - 60_000);
+    await insertSchedulerRun({
+      job_name: "cron-zalo-token-refresh",
+      started_at: okAt,
+      finished_at: okAt,
+      ok: true,
+      duration_ms: 300,
+      summary: null,
+      error_msg: null,
+    });
+    const failAt = new Date();
+    await insertSchedulerRun({
+      job_name: "cron-zalo-token-refresh",
+      started_at: failAt,
+      finished_at: failAt,
+      ok: false,
+      duration_ms: 300,
+      summary: null,
+      error_msg: "-14014 invalid refresh_token",
+    });
+
+    const status = await getZaloRefreshStatus();
+    expect(status.latestRunFailed).toBe(true);
+    expect(status.latestError).toContain("14014");
+    // the last *success* is older than the failed run — a failure must not erase it
+    expect(status.lastSuccessAtMs).not.toBeNull();
+    expect(status.lastSuccessAtMs as number).toBeLessThan(failAt.getTime());
   });
 });

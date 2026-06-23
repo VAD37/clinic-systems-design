@@ -38,6 +38,16 @@ export interface ServiceProbe {
   up: boolean;
 }
 
+/** Health of the every-4h `cron-zalo-token-refresh` job (from scheduler_run_log). */
+export interface ZaloRefreshInput {
+  /** Start (ms) of the most recent *successful* refresh; null = never succeeded / no history. */
+  lastSuccessAtMs: number | null;
+  /** True when the most recent refresh run errored (ok = false). */
+  latestRunFailed: boolean;
+  /** error_msg of that most recent failed run, for the alert body; null otherwise. */
+  latestError: string | null;
+}
+
 export interface HealthInput {
   nowMs: number;
   /** One per container/service probed over the internal network. */
@@ -49,6 +59,8 @@ export interface HealthInput {
     failed24h: number;
     /** Zalo token expiry epoch ms; null = no token file. */
     tokenExpiresAtMs: number | null;
+    /** Health of the every-4h token-refresh cron — the real "refresh failing" signal. */
+    refresh: ZaloRefreshInput;
   };
   /** backend-scheduler process uptime; null = couldn't reach it (service probe covers that). */
   schedulerUptimeSeconds: number | null;
@@ -61,7 +73,9 @@ export interface HealthThresholds {
   zaloMinVolume: number;
   /** Fraction of 24h sends failing that counts as systemic. */
   zaloFailRateDown: number;
-  /** Token closer than this to expiry = serious (refresh is failing). */
+  /** No *successful* token refresh within this window = the every-4h cron is failing. */
+  tokenRefreshStaleDownMs: number;
+  /** Backstop: token closer than this to expiry = serious, regardless of cron state. */
   tokenDownMs: number;
   /** Token closer than this (but beyond tokenDownMs) = warning only. */
   tokenWarnMs: number;
@@ -76,8 +90,12 @@ export const DEFAULT_THRESHOLDS: HealthThresholds = {
   crawlerStaleMs: 45 * MIN, // same window as services/scheduler/liveness.ts REFRESH_STALE_MS
   zaloMinVolume: 3,
   zaloFailRateDown: 0.5,
-  tokenDownMs: 24 * HOUR,
-  tokenWarnMs: 48 * HOUR,
+  // The access token lives ~25h and is refreshed every 4h, so a HEALTHY token is
+  // always ~21–25h out — expiry alone can't distinguish healthy from failing.
+  // Key the "refresh is failing" signal off the cron instead: ~2 missed 4h cycles.
+  tokenRefreshStaleDownMs: 9 * HOUR,
+  tokenDownMs: 3 * HOUR,  // backstop only: just above the scheduler's 2h "sends break" line
+  tokenWarnMs: 6 * HOUR,
   resetMaxUptimeSeconds: 26 * 3600, // a day's restart + slack
 };
 
@@ -107,14 +125,42 @@ function classifyCrawler(lastRunStartedAtMs: number | null, nowMs: number, stale
   return { name: "crawler", severity: "ok", detail: `crawler refreshed ${ageMin} min ago` };
 }
 
-function classifyZaloToken(tokenExpiresAtMs: number | null, nowMs: number, t: HealthThresholds): HealthCheck {
+function classifyZaloToken(
+  tokenExpiresAtMs: number | null,
+  refresh: ZaloRefreshInput,
+  nowMs: number,
+  t: HealthThresholds,
+): HealthCheck {
   if (tokenExpiresAtMs === null) {
     return { name: "zalo-token", severity: "down", detail: "Zalo token missing — sends will fail" };
   }
   const remainingMs = tokenExpiresAtMs - nowMs;
   const remainingH = Math.round(remainingMs / HOUR);
+
+  // Primary signal: is the every-4h refresh cron actually succeeding? An observed
+  // failure (latest run errored) or a stale last-success both mean refresh is
+  // broken — alert now, while the 25h access token still has runway. These become
+  // `down`, which is what triggers the alert email (see run.ts / shouldAlert).
+  if (refresh.latestRunFailed) {
+    const why = refresh.latestError ? `: ${refresh.latestError}` : "";
+    return {
+      name: "zalo-token",
+      severity: "down",
+      detail: `Zalo token refresh failing${why} — token expires in ${remainingH}h`,
+    };
+  }
+  if (refresh.lastSuccessAtMs !== null && nowMs - refresh.lastSuccessAtMs > t.tokenRefreshStaleDownMs) {
+    const ageH = Math.round((nowMs - refresh.lastSuccessAtMs) / HOUR);
+    return {
+      name: "zalo-token",
+      severity: "down",
+      detail: `Zalo token refresh stale — last success ${ageH}h ago; token expires in ${remainingH}h`,
+    };
+  }
+
+  // Backstop: token genuinely near expiry even though the cron looks fine.
   if (remainingMs <= t.tokenDownMs) {
-    return { name: "zalo-token", severity: "down", detail: `Zalo token expires in ${remainingH}h — refresh is failing` };
+    return { name: "zalo-token", severity: "down", detail: `Zalo token expires in ${remainingH}h — sends will fail soon` };
   }
   if (remainingMs <= t.tokenWarnMs) {
     return { name: "zalo-token", severity: "warn", detail: `Zalo token expires in ${remainingH}h` };
@@ -158,7 +204,7 @@ export function buildHealthReport(
   const checks: HealthCheck[] = [
     ...classifyServices(input.services),
     classifyCrawler(input.crawler.lastRunStartedAtMs, input.nowMs, t.crawlerStaleMs),
-    classifyZaloToken(input.zalo.tokenExpiresAtMs, input.nowMs, t),
+    classifyZaloToken(input.zalo.tokenExpiresAtMs, input.zalo.refresh, input.nowMs, t),
     classifyZaloDelivery(input.zalo.delivered24h, input.zalo.failed24h, t),
   ];
 

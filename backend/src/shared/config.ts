@@ -123,6 +123,6 @@ export const config = {
     // Internal probe targets (container DNS on prodnet). Defaults match docker-compose.prod.yml.
     schedulerHealthUrl:  optional("HEALTHCHECK_SCHEDULER_URL", "http://backend-scheduler:3001/health"),
     minioHealthUrl:      optional("HEALTHCHECK_MINIO_URL", "http://minio:9000/minio/health/live"),
-    nocodbHealthUrl:     optional("HEALTHCHECK_NOCODB_URL", "http://nocodb:8080/api/health"),
+    nocodbHealthUrl:     optional("HEALTHCHECK_NOCODB_URL", "http://nocodb:8080/api/v1/health"),
   },
 } as const;

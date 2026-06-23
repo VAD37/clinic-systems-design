@@ -15,7 +15,7 @@ import Redis from "ioredis";
 import { query } from "../../db/client";
 import { getLastJobRun } from "../../shared/db/scheduler-log";
 import { getTokenExpiry } from "../../shared/zalo/auth";
-import type { HealthInput, ServiceProbe } from "./report";
+import type { HealthInput, ServiceProbe, ZaloRefreshInput } from "./report";
 
 const PROBE_TIMEOUT_MS = 5_000;
 
@@ -140,12 +140,44 @@ export async function getTokenExpiryMs(): Promise<number | null> {
   return expiry ? expiry.getTime() : null;
 }
 
+/**
+ * Health of the every-4h `cron-zalo-token-refresh` job from scheduler_run_log:
+ * the last *successful* run and whether the most recent run errored. Drives the
+ * zalo-token check — expiry alone can't tell a healthy 25h token from a failing
+ * refresh (a healthy token is always ~21–25h out). See report.ts.
+ */
+export async function getZaloRefreshStatus(): Promise<ZaloRefreshInput> {
+  const res = await query<{
+    last_success_at: Date | null;
+    latest_ok: boolean | null;
+    latest_error: string | null;
+  }>(
+    `SELECT
+        MAX(started_at) FILTER (WHERE ok)                   AS last_success_at,
+        (ARRAY_AGG(ok        ORDER BY started_at DESC))[1]  AS latest_ok,
+        (ARRAY_AGG(error_msg ORDER BY started_at DESC))[1]  AS latest_error
+       FROM scheduler_run_log
+      WHERE job_name = $1`,
+    ["cron-zalo-token-refresh"],
+  );
+  const row = res.rows[0];
+  // Aggregating over zero rows still returns a single all-null row → no history yet.
+  if (!row || row.latest_ok === null) {
+    return { lastSuccessAtMs: null, latestRunFailed: false, latestError: null };
+  }
+  return {
+    lastSuccessAtMs: row.last_success_at ? row.last_success_at.getTime() : null,
+    latestRunFailed: row.latest_ok === false,
+    latestError: row.latest_ok === false ? row.latest_error : null,
+  };
+}
+
 // ── Orchestration ───────────────────────────────────────────────────────────
 
 export interface ProbeTargets {
   schedulerHealthUrl: string; // http://backend-scheduler:3001/health
   minioHealthUrl: string;     // http://minio:9000/minio/health/live
-  nocodbHealthUrl: string;    // http://nocodb:8080/api/health
+  nocodbHealthUrl: string;    // http://nocodb:8080/api/v1/health
   apiHealthUrl: string;       // http://localhost:<port>/health (self)
   redisUrl: string;
 }
@@ -165,10 +197,13 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
     probeScheduler(targets.schedulerHealthUrl),
   ]);
 
-  const [lastRunStartedAtMs, zalo, tokenExpiresAtMs] = await Promise.all([
+  const [lastRunStartedAtMs, zalo, tokenExpiresAtMs, refresh] = await Promise.all([
     getCrawlerLastRunMs().catch(() => null),
     getZalo24hCounts().catch((): Zalo24hCounts => ({ delivered: 0, failed: 0 })),
     getTokenExpiryMs().catch(() => null),
+    getZaloRefreshStatus().catch(
+      (): ZaloRefreshInput => ({ lastSuccessAtMs: null, latestRunFailed: false, latestError: null }),
+    ),
   ]);
 
   const services: ServiceProbe[] = [
@@ -188,6 +223,7 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
       delivered24h: zalo.delivered,
       failed24h: zalo.failed,
       tokenExpiresAtMs,
+      refresh,
     },
     schedulerUptimeSeconds: scheduler.uptimeSeconds,
   };
