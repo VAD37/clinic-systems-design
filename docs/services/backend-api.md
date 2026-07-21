@@ -5,6 +5,8 @@ description: Service contract for the public read-only API serving the Zalo mini
 
 # Backend API Service
 
+> Status: CURRENT — verified 2026-07-21 against `backend/src/index-api.ts`
+
 Public HTTP API for the Zalo mini app. Runs as `backend-api` Docker container (`production-api` target).
 Served at `pk.DOMAIN/miniapp/*` — shares hostname with NocoDB via Traefik PathPrefix routing.
 
@@ -12,7 +14,9 @@ Served at `pk.DOMAIN/miniapp/*` — shares hostname with NocoDB via Traefik Path
 
 ## Role
 
-Serve clinic data and accept appointment submissions from the Zalo mini app. This is the only internet-facing backend service (via `pkapi.DOMAIN`).
+Serve clinic data and accept appointment submissions from the Zalo mini app. This is the only internet-facing backend service — at `pk.DOMAIN/miniapp/*` (there is no `pkapi.DOMAIN`; that route never shipped).
+
+This container also hosts the **daily healthcheck cron** (07:00 VN, `0 0 * * *` UTC) — see [Healthcheck](#healthcheck-runs-inside-this-container).
 
 ---
 
@@ -27,10 +31,11 @@ Serve clinic data and accept appointment submissions from the Zalo mini app. Thi
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | `GET` | `/health` | None | `{ ok: true, mode: "api" }` |
+| `GET` | `/health/report` | None (internal — not routed via Traefik, reachable only on `prodnet`/the host) | Consolidated health board: every container's liveness + crawler/zalo/daily-report status. 200 healthy / 503 when anything is `down` |
 | `GET` | `/api/v1/clinic` | None | Public clinic config (name, address, phone, hours) |
 | `GET` | `/api/v1/clinic/hours` | None | Parsed weekly schedule + date-range overrides ([contract](#clinic-hours-contract)) |
-| `POST` | `/api/v1/zalo/profile` | Zalo Bearer token | Returns user profile (id, name, phone, avatarUrl); resolves + caches phone if `phoneToken` provided |
-| `POST` | `/api/v1/appointments` | Zalo Bearer token | Submit appointment from mini app |
+| `POST` | `/api/v1/zalo/profile` | Zalo Bearer token (`requireZaloAuth`) | Returns user profile (id, name, phone, avatarUrl); resolves + caches phone if `phoneToken` provided |
+| `POST` | `/api/v1/appointments` | **Soft-auth** (`softZaloIdentify` — never 401s, never calls Graph) | Submit appointment from mini app |
 
 ---
 
@@ -41,17 +46,27 @@ Applied in order:
 1. **CORS** — allows `*` origin, `GET/POST/OPTIONS`, `Content-Type` + `Authorization` headers
 2. **Preflight** — `OPTIONS *` returns 204 immediately
 3. **JSON parser** — `express.json({ limit: "16kb" })`
-4. **Rate limiter (appointments)** — `express-rate-limit`, 15 req / 15 min per IP
+4. **Rate limiter (appointments)** — `express-rate-limit`, **5 req / 15 min per IP** (`appointmentLimiter`)
 5. **Rate limiter (zalo/profile)** — `express-rate-limit`, 60 req / 15 min per IP
-6. **Zalo auth** (zalo/profile + appointments) — `requireZaloAuth` middleware validates Bearer token against Zalo Graph API
+6. **Zalo auth** (zalo/profile only) — `requireZaloAuth` middleware validates Bearer token against Zalo Graph API. `/api/v1/appointments` deliberately uses `softZaloIdentify` instead — see below
 
 ---
 
 ## Authentication — Zalo token verification
 
-Both `POST /api/v1/zalo/profile` and `POST /api/v1/appointments` require a valid Zalo access token.
+`POST /api/v1/zalo/profile` requires a valid Zalo access token (`requireZaloAuth`).
 
-Flow:
+`POST /api/v1/appointments` does **not** — it runs in **soft-auth mode** (`softZaloIdentify`):
+never calls `graph.zalo.me`, never returns 401. A Bearer token present yields
+`zalo_user_id = "unverified:<sha256(token)/24>"` (stable per session, used as the upsert
+dedup key); token absent yields `"anon:<uuidv7>"` (per-request). This is a **deliberate
+operator decision** (2026-05-08, made under the GCP-era `-501` geo-block) — do not "fix"
+it back to strict auth. Guards that remain on the endpoint: the 5/15-min IP limiter, body
+validation, and a per-UID daily cap. Full rationale:
+[`../operations/troubleshooting.md`](../operations/troubleshooting.md)
+§ "`/api/v1/appointments` runs in soft-auth mode".
+
+`requireZaloAuth` flow:
 1. Mini app calls Zalo SDK `getAccessToken()` → gets short-lived token
 2. Mini app sends `Authorization: Bearer <token>` in the request header
 3. `requireZaloAuth` middleware calls `verifyZaloToken()` → hits `https://graph.zalo.me/v2.0/me`
@@ -131,6 +146,36 @@ Optional — degrades gracefully if Redis is unavailable.
 - TTL: 300 seconds (5 minutes)
 - On Redis error: logs warning, continues serving from Postgres
 - Library: `ioredis` with `lazyConnect: false`, `maxRetriesPerRequest: 1`
+
+---
+
+## Healthcheck runs inside this container
+
+The daily health report (`backend/src/services/healthcheck/`) is wired in
+`index-api.ts` — **not** in the scheduler — so it can observe the scheduler/crawler from
+outside (the 33-day wedge failure mode the scheduler could not self-report):
+
+- Cron `0 0 * * *` UTC (= 07:00 VN), gated by `HEALTHCHECK_ENABLED` — **defaults `false`**
+  in `docker-compose.prod.yml`; set it in `.env.production` to turn the cron on.
+- `GET /health/report` serves the same snapshot on demand (200 healthy / 503 down).
+- Manual run: `make prod-healthcheck-now` (append `--force-email` to smoke-test SMTP).
+- Full contract: [healthcheck.md](healthcheck.md).
+
+---
+
+## Testing
+
+No dedicated vitest project and no endpoint-level tests today — the API surface is
+covered indirectly:
+
+- `npm test` (project `unit`) — shared helpers the API uses (`tests/unit/shared/`:
+  phone normalization, admin-notify, timeouts).
+- `npm run test:integration` (project `integration`) — DB paths against `clinic_test`
+  (global setup `tests/setup/setup-db.ts`).
+- Healthcheck module tests live in `tests/unit/healthcheck/` + `tests/integration/healthcheck/`;
+  see [healthcheck.md](healthcheck.md).
+- Prod smoke: `curl https://pk.<domain>/miniapp/health` → 200, then `/health/report` from
+  the host.
 
 ---
 
