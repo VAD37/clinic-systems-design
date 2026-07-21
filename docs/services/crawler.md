@@ -147,6 +147,47 @@ Actions without an npm shortcut (e.g. `integrity-check`) run directly:
 
 ---
 
+## Healthy run looks like
+
+**Production path (5-min incremental refresh, most ticks):** the vietmis activity feed
+shows no change and the run short-circuits in ~5–15 s —
+`Starting incremental prescription refresh` → `No activity change detected — skipping
+prescription scan` — with a `scheduler_run_log` row `ok = t`,
+`summary = {"skipped":true,...}`. A tick with new data adds
+`Page 1/N: X row(s), Y new`, `Patient refreshed: BN…`, `Prescription synced: DT…`
+lines (~35 s observed) and touches `vietmis_patients`, `vietmis_prescriptions`,
+`vietmis_prescription_medicines`, `vietmis_patient_files` + MinIO objects.
+
+**CLI actions:** per-patient progress lines from `single.ts`, one summary object at the
+end. Durations: single patient seconds; `refresh:*` minutes; `migrate:*` hours (full
+Playwright crawl). ⚠ CLI actions currently **exit 0 even on failure** (discarded
+`runService` results — audit ERR-1): read the printed summary/log, don't trust `$?`.
+
+⚠ A run that scrapes **zero rows is still a healthy-looking run** — selector drift
+produces silence, not failure (audit DATA-2, must-fix G4). See
+[../operations/runbook.md](../operations/runbook.md) § vietmis DOM drift.
+
+## Validate
+
+Dev — the `crawler` vitest project (long timeouts; needs a browser + Postgres +
+`clinic_test`; uses the `BN2602…`/`DT2602…` scratch records):
+
+```bash
+cd backend && npm run test:crawler          # tests/crawler/*.test.ts
+```
+
+Prod — the incremental refresh IS the production consumer; check its run-log
+([../operations/verification.md](../operations/verification.md) step 9):
+
+```bash
+docker exec clinic_db_prod psql -U "$DB_USER" -d clinic -c \
+  "SELECT ok, started_at, summary FROM scheduler_run_log
+    WHERE job_name='cron-incremental-prescription-refresh'
+    ORDER BY started_at DESC LIMIT 3;"
+```
+
+---
+
 ## Test scratch space
 
 Use `BN260225002` and `DT260225004` for integration tests.
