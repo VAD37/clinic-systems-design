@@ -21,6 +21,7 @@ const healthy: HealthInput = {
     { name: "scheduler", up: true },
   ],
   crawler: { lastSuccessStartedAtMs: NOW - 4 * MIN }, // last SUCCESSFUL refresh 4 min ago
+  prescriptions: { lastInsertAtMs: NOW - 2 * HOUR }, // a new prescription row landed 2h ago
   zalo: {
     delivered24h: 20,
     failed24h: 0,
@@ -54,6 +55,9 @@ describe("buildHealthReport — healthy baseline", () => {
     expect(names).toContain("zalo-delivery");
     expect(names).toContain("notify-activity");
     expect(names).toContain("daily-reset");
+    expect(names).toContain("prescription-inflow");
+    expect(names).toContain("crawler-crash-loop");
+    expect(names).toContain("vietmis-login");
   });
 });
 
@@ -199,6 +203,122 @@ describe("zalo payment (billing / -137 charge failures)", () => {
     });
     expect(report.checks.find((c) => c.name === "zalo-payment")?.severity).toBe("ok");
     expect(shouldAlert(report)).toBe(false);
+  });
+});
+
+describe("prescription inflow (silent-empty crawl — crawler runs green but returns empty)", () => {
+  const DAY = 24 * HOUR;
+
+  test("a recent new-prescription insert is ok", () => {
+    const report = buildHealthReport({ ...healthy, prescriptions: { lastInsertAtMs: NOW - 6 * HOUR } });
+    expect(report.checks.find((c) => c.name === "prescription-inflow")?.severity).toBe("ok");
+    expect(shouldAlert(report)).toBe(false);
+  });
+
+  test("no new prescription within the silence window is a serious alert (crawler may be silently empty)", () => {
+    const report = buildHealthReport({ ...healthy, prescriptions: { lastInsertAtMs: NOW - 5 * DAY } });
+    const chk = report.checks.find((c) => c.name === "prescription-inflow");
+    expect(chk?.severity).toBe("down");
+    expect(shouldAlert(report)).toBe(true);
+    expect(chk?.detail.toLowerCase()).toContain("prescription");
+  });
+
+  test("no prescriptions on record yet warns but does not page (fresh deploy / empty DB)", () => {
+    const report = buildHealthReport({ ...healthy, prescriptions: { lastInsertAtMs: null } });
+    expect(report.checks.find((c) => c.name === "prescription-inflow")?.severity).toBe("warn");
+    expect(shouldAlert(report)).toBe(false);
+  });
+
+  test("a gap just inside the window stays ok (no false page across a normal weekend)", () => {
+    // Default window is 72h. The clinic's real longest legit gap (Sat noon → Mon reopen
+    // ~52h; a quiet Saturday stretches it to ~70h) must NOT page.
+    const report = buildHealthReport({ ...healthy, prescriptions: { lastInsertAtMs: NOW - 71 * HOUR } });
+    expect(report.checks.find((c) => c.name === "prescription-inflow")?.severity).toBe("ok");
+  });
+
+  test("the silence window is configurable via thresholds", () => {
+    const t = { ...DEFAULT_THRESHOLDS, prescriptionSilenceDownMs: 12 * HOUR };
+    const report = buildHealthReport({ ...healthy, prescriptions: { lastInsertAtMs: NOW - 18 * HOUR } }, t);
+    expect(report.checks.find((c) => c.name === "prescription-inflow")?.severity).toBe("down");
+  });
+
+  test("a future insert timestamp (clock skew) stays ok without a negative age in the message", () => {
+    const report = buildHealthReport({ ...healthy, prescriptions: { lastInsertAtMs: NOW + 2 * HOUR } });
+    const chk = report.checks.find((c) => c.name === "prescription-inflow");
+    expect(chk?.severity).toBe("ok");
+    expect(chk?.detail).not.toContain("-"); // no "-2h ago"
+  });
+});
+
+describe("crawler crash-loop (repeated Playwright/Chromium crashes — distinct from staleness)", () => {
+  test("no consecutive failures is ok (absent field defaults to none)", () => {
+    const report = buildHealthReport(healthy);
+    expect(report.checks.find((c) => c.name === "crawler-crash-loop")?.severity).toBe("ok");
+  });
+
+  test("isolated failures below the threshold do not page", () => {
+    const report = buildHealthReport({
+      ...healthy,
+      crawler: { lastSuccessStartedAtMs: NOW - 4 * MIN, consecutiveFailures: 3 },
+    });
+    expect(report.checks.find((c) => c.name === "crawler-crash-loop")?.severity).toBe("ok");
+    expect(shouldAlert(report)).toBe(false);
+  });
+
+  test("N consecutive failures at the threshold is a serious alert (failing every run)", () => {
+    const report = buildHealthReport({
+      ...healthy,
+      crawler: { lastSuccessStartedAtMs: NOW - 40 * MIN, consecutiveFailures: 6 },
+    });
+    const chk = report.checks.find((c) => c.name === "crawler-crash-loop");
+    expect(chk?.severity).toBe("down");
+    expect(shouldAlert(report)).toBe(true);
+    expect(chk?.detail).toContain("6");
+  });
+
+  test("the crash-loop threshold is configurable via thresholds", () => {
+    const t = { ...DEFAULT_THRESHOLDS, crawlerCrashLoopDown: 3 };
+    const report = buildHealthReport(
+      { ...healthy, crawler: { lastSuccessStartedAtMs: NOW - 20 * MIN, consecutiveFailures: 3 } },
+      t,
+    );
+    expect(report.checks.find((c) => c.name === "crawler-crash-loop")?.severity).toBe("down");
+  });
+});
+
+describe("vietmis login failure (own check_name so the alert says 'login broken', not 'crawl broken')", () => {
+  test("no login failures is ok (absent field defaults to none)", () => {
+    const report = buildHealthReport(healthy);
+    expect(report.checks.find((c) => c.name === "vietmis-login")?.severity).toBe("ok");
+  });
+
+  test("a single login failure does not page (could be a one-off / transient)", () => {
+    const report = buildHealthReport({
+      ...healthy,
+      vietmisLogin: { consecutiveLoginFailures: 1, lastDetail: "login rejected — credentials or form fields invalid" },
+    });
+    expect(report.checks.find((c) => c.name === "vietmis-login")?.severity).toBe("ok");
+    expect(shouldAlert(report)).toBe(false);
+  });
+
+  test("2 consecutive login failures is a serious alert naming login (not crawl)", () => {
+    const report = buildHealthReport({
+      ...healthy,
+      vietmisLogin: { consecutiveLoginFailures: 2, lastDetail: "login rejected — credentials or form fields invalid" },
+    });
+    const chk = report.checks.find((c) => c.name === "vietmis-login");
+    expect(chk?.severity).toBe("down");
+    expect(shouldAlert(report)).toBe(true);
+    expect(chk?.detail.toLowerCase()).toContain("login");
+  });
+
+  test("the login-failure threshold is configurable via thresholds", () => {
+    const t = { ...DEFAULT_THRESHOLDS, vietmisLoginFailuresDown: 3 };
+    const report = buildHealthReport(
+      { ...healthy, vietmisLogin: { consecutiveLoginFailures: 2, lastDetail: "login form not found" } },
+      t,
+    );
+    expect(report.checks.find((c) => c.name === "vietmis-login")?.severity).toBe("ok");
   });
 });
 
@@ -349,5 +469,8 @@ describe("DEFAULT_THRESHOLDS", () => {
     expect(DEFAULT_THRESHOLDS.tokenDownMs).toBe(3 * HOUR);
     expect(DEFAULT_THRESHOLDS.notifySilenceDownMs).toBe(2 * 24 * HOUR);
     expect(DEFAULT_THRESHOLDS.resetMaxUptimeSeconds).toBe(26 * 3600);
+    expect(DEFAULT_THRESHOLDS.prescriptionSilenceDownMs).toBe(72 * HOUR);
+    expect(DEFAULT_THRESHOLDS.crawlerCrashLoopDown).toBe(6);
+    expect(DEFAULT_THRESHOLDS.vietmisLoginFailuresDown).toBe(2);
   });
 });

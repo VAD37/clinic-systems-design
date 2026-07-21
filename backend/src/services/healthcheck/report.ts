@@ -48,6 +48,19 @@ export interface ZaloRefreshInput {
   latestError: string | null;
 }
 
+/** vietmis login health — consecutive login-distinct crawler failures (from scheduler_run_log). */
+export interface VietmisLoginInput {
+  /**
+   * How many of the most-recent `cron-incremental-prescription-refresh` runs failed
+   * consecutively with a *login-distinct* error_msg, counting back from the newest run
+   * and stopping at the first run that is NOT a login failure (a success OR a non-login
+   * failure resets it). 0 = login is not the current problem.
+   */
+  consecutiveLoginFailures: number;
+  /** error_msg of the most recent login-tagged failure, for the alert body; null otherwise. */
+  lastDetail: string | null;
+}
+
 export interface HealthInput {
   nowMs: number;
   /** One per container/service probed over the internal network. */
@@ -55,9 +68,30 @@ export interface HealthInput {
   /** Start (ms) of the last *successful* incremental refresh; null = never succeeded.
    *  Keyed off success (not any run) so a crawler that runs but fails every time —
    *  the headed-browser incident — can't read as fresh. */
-  crawler: { lastSuccessStartedAtMs: number | null };
+  crawler: {
+    lastSuccessStartedAtMs: number | null;
+    /**
+     * Consecutive most-recent `cron-incremental-prescription-refresh` runs that failed
+     * (counting back from the newest, stopping at the first `ok`). Drives the
+     * crawler-crash-loop check. Optional so older callers/fixtures still compile —
+     * absent = 0 (no crash loop observed).
+     */
+    consecutiveFailures?: number;
+  };
+  /**
+   * New-prescription inflow: epoch ms of the most recently *inserted* prescription row
+   * (`vietmis_prescriptions.first_synced_at`, which is fixed at insert and never touched by
+   * the upsert's ON CONFLICT branch); null = no prescriptions in the DB yet. Detects a
+   * crawler that runs "green" but returns an empty/selector-drifted list — today a GREEN run.
+   */
+  prescriptions: { lastInsertAtMs: number | null };
   /** Patient-notification activity: start (ms) of the last *successful* send. */
   notify: { lastSuccessfulSendAtMs: number | null };
+  /**
+   * vietmis login health — consecutive login-distinct crawler failures. Optional so older
+   * callers/fixtures still compile — absent = no login failures observed (ok).
+   */
+  vietmisLogin?: VietmisLoginInput;
   zalo: {
     delivered24h: number;
     failed24h: number;
@@ -86,6 +120,13 @@ export interface HealthThresholds {
   tokenRefreshStaleDownMs: number;
   /** No *successful* patient notification within this window = send pipeline starved. */
   notifySilenceDownMs: number;
+  /** No *newly inserted* prescription row within this window = crawler may be silently
+   *  returning empty (selector drift). Conservative fixed window (see DEFAULT_THRESHOLDS). */
+  prescriptionSilenceDownMs: number;
+  /** This many consecutive failed incremental-refresh runs = crawler crash-looping. */
+  crawlerCrashLoopDown: number;
+  /** This many consecutive login-distinct crawler failures = vietmis login broken. */
+  vietmisLoginFailuresDown: number;
   /** Backstop: token closer than this to expiry = serious, regardless of cron state. */
   tokenDownMs: number;
   /** Token closer than this (but beyond tokenDownMs) = warning only. */
@@ -110,6 +151,24 @@ export const DEFAULT_THRESHOLDS: HealthThresholds = {
   // starved pipeline fast); a quiet weekend can trip it, so it's env-tunable via
   // HEALTHCHECK_NOTIFY_SILENCE_DAYS.
   notifySilenceDownMs: 2 * DAY,
+  // Silent-empty-crawl floor. 72h (not the roadmap's suggested 48h) because THIS
+  // clinic's real schedule (working_hours in clinic_config: Mon–Fri 16:30–19:00,
+  // Sat 09:00–12:00, Sun closed) makes 48h false-page across a normal weekend: the
+  // last Saturday exam (~12:00) → Monday reopen (16:30) is ~52h with zero new rows,
+  // and a quiet Saturday stretches the legit gap to ~70h (Fri 19:00 → Mon 16:30).
+  // A clean working-days signal is NOT available in the backend (working_hours is
+  // only served as passthrough JSON to the miniapp; no is-open-on-date helper +
+  // holiday-override math exists), so per the task we use a conservative fixed
+  // window rather than inventing one. Env-tunable via HEALTHCHECK_PRESCRIPTION_SILENCE_HOURS
+  // (raise during multi-day closures like Tet). This complements — not replaces —
+  // the 45-min crawler-freshness + crash-loop probes; it's the slow backstop for
+  // "runs green, returns empty".
+  prescriptionSilenceDownMs: 72 * HOUR,
+  // 6 consecutive failed incremental refreshes ≈ 30 min at the 5-min cadence.
+  crawlerCrashLoopDown: 6,
+  // 2 consecutive login-distinct failures = login broken (its own check so the
+  // alert says "login broken", not "crawl broken").
+  vietmisLoginFailuresDown: 2,
   tokenDownMs: 3 * HOUR,  // backstop only: just above the scheduler's 2h "sends break" line
   tokenWarnMs: 6 * HOUR,
   resetMaxUptimeSeconds: 26 * 3600, // a day's restart + slack
@@ -242,6 +301,76 @@ function classifyZaloPayment(
   return { name: "zalo-payment", severity: "ok", detail: "no Zalo billing failures in 24h" };
 }
 
+function classifyPrescriptionInflow(
+  lastInsertAtMs: number | null,
+  nowMs: number,
+  silenceMs: number,
+): HealthCheck {
+  // No prescriptions at all = a fresh deploy / empty DB, not a proven outage — warn
+  // (visible on the board), don't page. Same "no-history is warn" rule as
+  // classifyNotificationSilence. Once anything has been inserted, a gap longer than
+  // the (conservative, weekend-safe) window means the crawler is likely running
+  // "green" but returning an empty / selector-drifted list — the exact failure that
+  // every other probe (freshness, crash-loop) reads as healthy.
+  if (lastInsertAtMs === null) {
+    return {
+      name: "prescription-inflow",
+      severity: "warn",
+      detail: "no prescriptions in the database yet (fresh deploy / empty DB)",
+    };
+  }
+  const age = nowMs - lastInsertAtMs;
+  if (age > silenceMs) {
+    const ageH = Math.floor(age / HOUR);
+    return {
+      name: "prescription-inflow",
+      severity: "down",
+      detail: `no new prescriptions in ${ageH}h — the crawler may be silently returning an empty list (selector drift)`,
+    };
+  }
+  // Clamp so clock skew / a future DB timestamp can't print "-2h ago".
+  const ageH = Math.max(0, Math.round(age / HOUR));
+  return { name: "prescription-inflow", severity: "ok", detail: `last new prescription ${ageH}h ago` };
+}
+
+function classifyCrawlerCrashLoop(consecutiveFailures: number, downThreshold: number): HealthCheck {
+  // Distinct from classifyCrawler (staleness): this fires on *repeated crashes*, not
+  // on age. At the 5-min cadence, `downThreshold` (default 6) consecutive failures ≈
+  // 30 min of the crawler failing on every single tick.
+  if (consecutiveFailures >= downThreshold) {
+    const approxMin = consecutiveFailures * 5; // 5-min incremental-refresh cadence
+    return {
+      name: "crawler-crash-loop",
+      severity: "down",
+      detail: `crawler failing every run — ${consecutiveFailures} consecutive failures (~${approxMin} min)`,
+    };
+  }
+  return {
+    name: "crawler-crash-loop",
+    severity: "ok",
+    detail:
+      consecutiveFailures > 0
+        ? `${consecutiveFailures} recent crawler failure(s) — below the crash-loop threshold`
+        : "no consecutive crawler failures",
+  };
+}
+
+function classifyVietmisLogin(login: VietmisLoginInput, downThreshold: number): HealthCheck {
+  // Its own check_name so the alert reads "login broken", not "crawl broken": a login
+  // outage and a scrape/selector outage need different first responses (rotate creds
+  // vs fix a selector). `downThreshold` (default 2) consecutive login-distinct failures
+  // rules out a one-off transient before paging.
+  if (login.consecutiveLoginFailures >= downThreshold) {
+    const why = login.lastDetail ? `: ${login.lastDetail}` : "";
+    return {
+      name: "vietmis-login",
+      severity: "down",
+      detail: `vietmis login broken — ${login.consecutiveLoginFailures} consecutive login failures${why}`,
+    };
+  }
+  return { name: "vietmis-login", severity: "ok", detail: "vietmis login ok" };
+}
+
 function classifyDailyReset(uptimeSeconds: number, maxSeconds: number): HealthCheck {
   const uptimeH = Math.round(uptimeSeconds / 3600);
   if (uptimeSeconds > maxSeconds) {
@@ -265,6 +394,12 @@ export function buildHealthReport(
     classifyZaloDelivery(input.zalo.delivered24h, input.zalo.failed24h, t),
     classifyNotificationSilence(input.notify.lastSuccessfulSendAtMs, input.nowMs, t.notifySilenceDownMs),
     classifyZaloPayment(input.zalo.payment),
+    classifyPrescriptionInflow(input.prescriptions.lastInsertAtMs, input.nowMs, t.prescriptionSilenceDownMs),
+    classifyCrawlerCrashLoop(input.crawler.consecutiveFailures ?? 0, t.crawlerCrashLoopDown),
+    classifyVietmisLogin(
+      input.vietmisLogin ?? { consecutiveLoginFailures: 0, lastDetail: null },
+      t.vietmisLoginFailuresDown,
+    ),
   ];
 
   // Only meaningful when we could read the scheduler's uptime; if not, the

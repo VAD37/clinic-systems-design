@@ -49,6 +49,16 @@ const _notifySilenceDays = ((): number => {
   return Number.isFinite(n) && n > 0 ? n : 2;
 })();
 
+// Silent-empty-crawl window (hours): alert if no NEW prescription row has been
+// inserted in this long. Default 72h is conservative on purpose — this clinic's real
+// schedule (working_hours: Mon–Fri 16:30–19:00, Sat 09:00–12:00, Sun closed) makes a
+// shorter window false-page across a normal weekend (Sat noon → Mon reopen is ~52h with
+// zero new rows; a quiet Saturday ~70h). Same NaN/0/negative guard as above.
+const _prescriptionSilenceHours = ((): number => {
+  const n = Number(optional("HEALTHCHECK_PRESCRIPTION_SILENCE_HOURS", "72"));
+  return Number.isFinite(n) && n > 0 ? n : 72;
+})();
+
 export const config = {
   app: {
     port: Number(optional("PORT", "3000")),
@@ -146,6 +156,11 @@ export const config = {
     // starved send pipeline. Default 2 is aggressive: a quiet weekend or a
     // genuinely low-volume stretch can trip it. Raise it if the alert is noisy.
     notifySilenceDays:   _notifySilenceDays,
+    // Silent-empty-crawl floor (hours): alert if no NEW prescription row inserted in
+    // this window — catches a crawler that runs "green" but returns an empty/drifted
+    // list. Env-tunable via HEALTHCHECK_PRESCRIPTION_SILENCE_HOURS; raise during
+    // multi-day clinic closures (e.g. Tet) to avoid a (deduped) false page.
+    prescriptionSilenceHours: _prescriptionSilenceHours,
     // How often the health job runs. Was daily; now near-real-time so critical
     // conditions (Zalo billing down, token refresh failing/stale, a service down)
     // page within one interval. Deduped via the alert_state table so an ongoing

@@ -15,7 +15,8 @@ import Redis from "ioredis";
 import { query } from "../../db/client";
 import { getLastSuccessfulJobRun } from "../../shared/db/scheduler-log";
 import { getTokenExpiry } from "../../shared/zalo/auth";
-import type { HealthInput, ServiceProbe, ZaloRefreshInput } from "./report";
+import type { JobName } from "../../shared/schema";
+import type { HealthInput, ServiceProbe, VietmisLoginInput, ZaloRefreshInput } from "./report";
 
 const PROBE_TIMEOUT_MS = 5_000;
 
@@ -226,6 +227,110 @@ export async function getZaloRefreshStatus(): Promise<ZaloRefreshInput> {
   };
 }
 
+// The 5-min crawler heartbeat — the job the crash-loop + login probes read from.
+const CRAWLER_INCREMENTAL_JOB: JobName = "cron-incremental-prescription-refresh";
+// Cap how many recent rows the streak probes scan: this job writes ~288 run-log
+// rows/day, so bound the read with a subquery LIMIT (srl_job_started_idx makes it
+// cheap). Well above any consecutive-failure threshold we'd ever check.
+const RECENT_RUN_SCAN_LIMIT = 50;
+
+/**
+ * Epoch ms of the most recently *inserted* prescription row
+ * (`vietmis_prescriptions.first_synced_at`). first_synced_at is set to NOW() on INSERT and is
+ * NOT in the upsert's ON CONFLICT DO UPDATE set (only last_synced_at is), so it advances only
+ * when a brand-new prescription lands — exactly the "did any NEW prescription arrive?" signal.
+ * null = the table is empty (fresh deploy). Drives the silent-empty-crawl (prescription-inflow)
+ * check.
+ */
+export async function getPrescriptionLastInsertMs(): Promise<number | null> {
+  // EXTRACT(EPOCH …) comes back as number (float8) or string (numeric) across pg versions;
+  // Number() normalises both. MAX over zero rows is NULL → no prescriptions yet.
+  const res = await query<{ last_ms: string | number | null }>(
+    `SELECT EXTRACT(EPOCH FROM MAX(first_synced_at)) * 1000 AS last_ms
+       FROM vietmis_prescriptions`,
+  );
+  const raw = res.rows[0]?.last_ms;
+  return raw !== null && raw !== undefined ? Number(raw) : null;
+}
+
+/**
+ * Count consecutive most-recent `cron-incremental-prescription-refresh` runs that failed,
+ * counting back from the newest and stopping at the first `ok = true`. Drives the
+ * crawler-crash-loop check (repeated crashes, distinct from the staleness/freshness check).
+ */
+export async function getCrawlerConsecutiveFailures(): Promise<number> {
+  const res = await query<{ oks: boolean[] | null }>(
+    `SELECT ARRAY_AGG(ok ORDER BY started_at DESC) AS oks
+       FROM (
+         SELECT ok, started_at
+           FROM scheduler_run_log
+          WHERE job_name = $1
+          ORDER BY started_at DESC
+          LIMIT $2
+       ) recent`,
+    [CRAWLER_INCREMENTAL_JOB, RECENT_RUN_SCAN_LIMIT],
+  );
+  const oks = res.rows[0]?.oks ?? [];
+  let count = 0;
+  for (const ok of oks) {
+    if (ok === false) count++;
+    else break; // first success ends the failure streak
+  }
+  return count;
+}
+
+// error_msg substrings that mark a *login-distinct* crawler failure (vs a generic
+// scrape/selector/network failure). Both login paths already produce these:
+//   - Playwright   (vietmis-crawler/auth.ts): "could not find login page".
+//   - vietmis-http (errors.ts / http-login.ts / session.ts / http-client.ts): the typed
+//     VietmisAuthError messages — "login rejected", "login form not found",
+//     "headless login …", "login page returned …".
+// DOCUMENTED GAP: the Playwright credential-rejection path currently only console.warn()s
+// and continues (vietmis-crawler/auth.ts:118) instead of throwing, so that specific failure
+// still surfaces as a generic downstream selector error rather than a login marker. The
+// minimal follow-up (make that path throw a "vietmis login failed" error — already listed
+// below so the probe is ready) is called out in the PR body / healthcheck.md.
+const LOGIN_FAILURE_MARKERS = [
+  "login rejected",
+  "login form not found",
+  "could not find login page",
+  "headless login",
+  "login page returned",
+  "vietmis login failed",
+] as const;
+
+function isLoginFailureMessage(msg: string | null): boolean {
+  if (!msg) return false;
+  const lower = msg.toLowerCase();
+  return LOGIN_FAILURE_MARKERS.some((m) => lower.includes(m));
+}
+
+/**
+ * Count consecutive most-recent incremental-refresh runs that failed with a login-distinct
+ * error, counting back from the newest and stopping at the first run that is a success OR a
+ * non-login failure (either resets the streak). Drives the vietmis-login check — its own
+ * check_name so the alert says "login broken", not "crawl broken".
+ */
+export async function getVietmisLoginStatus(): Promise<VietmisLoginInput> {
+  const res = await query<{ ok: boolean; error_msg: string | null }>(
+    `SELECT ok, error_msg
+       FROM scheduler_run_log
+      WHERE job_name = $1
+      ORDER BY started_at DESC
+      LIMIT $2`,
+    [CRAWLER_INCREMENTAL_JOB, RECENT_RUN_SCAN_LIMIT],
+  );
+  let consecutive = 0;
+  let lastDetail: string | null = null;
+  for (const row of res.rows) {
+    const isLoginFail = row.ok === false && isLoginFailureMessage(row.error_msg);
+    if (!isLoginFail) break; // a success or a non-login failure ends the login streak
+    if (lastDetail === null) lastDetail = row.error_msg;
+    consecutive++;
+  }
+  return { consecutiveLoginFailures: consecutive, lastDetail };
+}
+
 // ── Orchestration ───────────────────────────────────────────────────────────
 
 export interface ProbeTargets {
@@ -257,18 +362,32 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
     probeScheduler(targets.schedulerHealthUrl),
   ]);
 
-  const [lastSuccessStartedAtMs, notifyLastSuccessMs, zalo, tokenExpiresAtMs, refresh, payment] =
-    await Promise.all([
-      // ── SQL collectors (each isolated with .catch → fallback) ──
-      getCrawlerLastSuccessMs().catch(() => null),
-      getLastNotificationSuccessMs().catch(() => null),
-      getZalo24hCounts().catch((): Zalo24hCounts => ({ delivered: 0, failed: 0 })),
-      getTokenExpiryMs().catch(() => null),
-      getZaloRefreshStatus().catch(
-        (): ZaloRefreshInput => ({ lastSuccessAtMs: null, latestRunFailed: false, latestError: null }),
-      ),
-      getZaloPaymentFailures24h().catch((): ZaloPaymentInput => ({ count: 0, lastDetail: null })),
-    ]);
+  const [
+    lastSuccessStartedAtMs,
+    notifyLastSuccessMs,
+    zalo,
+    tokenExpiresAtMs,
+    refresh,
+    payment,
+    prescriptionLastInsertMs,
+    crawlerConsecutiveFailures,
+    vietmisLogin,
+  ] = await Promise.all([
+    // ── SQL collectors (each isolated with .catch → fallback) ──
+    getCrawlerLastSuccessMs().catch(() => null),
+    getLastNotificationSuccessMs().catch(() => null),
+    getZalo24hCounts().catch((): Zalo24hCounts => ({ delivered: 0, failed: 0 })),
+    getTokenExpiryMs().catch(() => null),
+    getZaloRefreshStatus().catch(
+      (): ZaloRefreshInput => ({ lastSuccessAtMs: null, latestRunFailed: false, latestError: null }),
+    ),
+    getZaloPaymentFailures24h().catch((): ZaloPaymentInput => ({ count: 0, lastDetail: null })),
+    getPrescriptionLastInsertMs().catch(() => null),
+    getCrawlerConsecutiveFailures().catch(() => 0),
+    getVietmisLoginStatus().catch(
+      (): VietmisLoginInput => ({ consecutiveLoginFailures: 0, lastDetail: null }),
+    ),
+  ]);
 
   const services: ServiceProbe[] = [
     { name: "db", up: dbUp },
@@ -282,7 +401,8 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
   return {
     nowMs,
     services,
-    crawler: { lastSuccessStartedAtMs },
+    crawler: { lastSuccessStartedAtMs, consecutiveFailures: crawlerConsecutiveFailures },
+    prescriptions: { lastInsertAtMs: prescriptionLastInsertMs },
     notify: { lastSuccessfulSendAtMs: notifyLastSuccessMs },
     zalo: {
       delivered24h: zalo.delivered,
@@ -291,6 +411,7 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
       refresh,
       payment,
     },
+    vietmisLogin,
     schedulerUptimeSeconds: scheduler.uptimeSeconds,
   };
 }
