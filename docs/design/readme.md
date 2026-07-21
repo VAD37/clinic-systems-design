@@ -139,7 +139,10 @@ Postgres, one Redis, one MinIO.
 
 1. **Ingestion** scrapes vietmis every 5 min, upserts new prescriptions (idempotent).
 2. **Workflow reconciler** finds prescriptions with no `prescription_delivery` event and
-   creates one — *derived from DB state* (fixes DEL-4), not from scrape-time "new."
+   creates one — *derived from DB state* (fixes DEL-4), not from scrape-time "new." Bounded
+   by the persisted `reconcile_watermark` (initialized to the deploy timestamp) so the first
+   pass cannot backfill every historical prescription — see
+   [`workflow-orchestration.md`](workflow-orchestration.md).
 3. **Workflow** advances the state machine: on due `scheduled_at`, it checks
    `notifications_enabled`, and if on, **enqueues an `outbox_messages` row in the same
    transaction that advances the event** (fixes DEL-1/3/5). If off, it still schedules the
