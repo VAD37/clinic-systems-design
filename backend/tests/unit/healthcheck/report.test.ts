@@ -165,6 +165,13 @@ describe("notification silence (no successful patient sends in the weekday windo
     const report = buildHealthReport({ ...healthy, notify: { lastSuccessfulSendAtMs: NOW - 3 * DAY } }, t);
     expect(report.checks.find((c) => c.name === "notify-activity")?.severity).toBe("down");
   });
+
+  test("a future send timestamp (clock skew) stays ok without a negative age in the message", () => {
+    const report = buildHealthReport({ ...healthy, notify: { lastSuccessfulSendAtMs: NOW + 2 * HOUR } });
+    const chk = report.checks.find((c) => c.name === "notify-activity");
+    expect(chk?.severity).toBe("ok");
+    expect(chk?.detail).not.toContain("-"); // no "-2h ago"
+  });
 });
 
 describe("zalo token refresh", () => {
@@ -312,7 +319,7 @@ describe("DEFAULT_THRESHOLDS", () => {
     expect(DEFAULT_THRESHOLDS.crawlerStaleMs).toBe(45 * MIN);
     expect(DEFAULT_THRESHOLDS.tokenRefreshStaleDownMs).toBe(9 * HOUR);
     expect(DEFAULT_THRESHOLDS.tokenDownMs).toBe(3 * HOUR);
-    expect(DEFAULT_THRESHOLDS.notifySilenceDownMs).toBe(7 * 24 * HOUR);
+    expect(DEFAULT_THRESHOLDS.notifySilenceDownMs).toBe(2 * 24 * HOUR);
     expect(DEFAULT_THRESHOLDS.resetMaxUptimeSeconds).toBe(26 * 3600);
   });
 });

@@ -41,6 +41,14 @@ const nodeEnv = optional("NODE_ENV", "development");
 // DISPLAY, else force headless. See shared/headless.ts for the incident context.
 const _headless = resolveHeadless(process.env["CRAWLER_HEADLESS"], process.env["DISPLAY"]);
 
+// Notification-silence window (days). Guarded: garbage / 0 / negative would
+// otherwise silently disable the alert (NaN comparisons are always false), so
+// fall back to the default rather than let a typo mute the monitor.
+const _notifySilenceDays = ((): number => {
+  const n = Number(optional("HEALTHCHECK_NOTIFY_SILENCE_DAYS", "2"));
+  return Number.isFinite(n) && n > 0 ? n : 2;
+})();
+
 export const config = {
   app: {
     port: Number(optional("PORT", "3000")),
@@ -129,9 +137,9 @@ export const config = {
     alertEmail:          optional("HEALTHCHECK_ALERT_EMAIL", ""),
     // Alert if NOT a single patient notification (prescription / return-reminder /
     // post-checkup) has sent successfully in this many days — catches a silently
-    // starved send pipeline. A trailing 7d window always spans a full work week,
-    // so weekend quiet doesn't false-alarm. Tune up for genuinely low-volume weeks.
-    notifySilenceDays:   Number(optional("HEALTHCHECK_NOTIFY_SILENCE_DAYS", "7")),
+    // starved send pipeline. Default 2 is aggressive: a quiet weekend or a
+    // genuinely low-volume stretch can trip it. Raise it if the alert is noisy.
+    notifySilenceDays:   _notifySilenceDays,
     // Healthchecks.io dead-man's-switch — pinged on every completed run. Empty = disabled.
     pingUrl:             optional("HEALTHCHECK_PING_URL", ""),
     // Internal probe targets (container DNS on prodnet). Defaults match docker-compose.prod.yml.

@@ -115,7 +115,10 @@ export async function getCrawlerLastSuccessMs(): Promise<number | null> {
 /** Epoch ms of the last *successful* patient notification (any messaging event type);
  *  null = none ever sent. Drives the notification-silence alert. */
 export async function getLastNotificationSuccessMs(): Promise<number | null> {
-  const res = await query<{ last_ms: string | null }>(
+  // EXTRACT(EPOCH …) comes back as a JS number (float8) or a string (numeric)
+  // depending on the pg version; Number() normalises both. MAX over zero rows is
+  // NULL → no successful send yet.
+  const res = await query<{ last_ms: string | number | null }>(
     `SELECT EXTRACT(EPOCH FROM MAX(COALESCE(executed_at, created_at))) * 1000 AS last_ms
        FROM patient_workflow_events
       WHERE event_type = ANY($1)

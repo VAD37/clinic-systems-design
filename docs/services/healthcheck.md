@@ -14,7 +14,7 @@ Source: `backend/src/services/healthcheck/`. Wired in `backend/src/index-api.ts`
 |---|---|---|
 | Container liveness | probe each service over `prodnet` | a container is **down** |
 | Crawler / Playwright | last **successful** incremental refresh age (`scheduler_run_log`, `ok = true`) | refresh older than 45 min = **wedged or failing every run** |
-| Notification activity | last **successful** patient send (`patient_workflow_events`, `status = done`) | no successful send in `HEALTHCHECK_NOTIFY_SILENCE_DAYS` (default 7) = **pipeline starved** |
+| Notification activity | last **successful** patient send (`patient_workflow_events`, `status = done`) | no successful send in `HEALTHCHECK_NOTIFY_SILENCE_DAYS` (default 2) = **pipeline starved** |
 | Zalo systemic | 24h `done` vs `failed` rate on messaging events | ≥50% of ≥3 sends failing (billing/topup, token) |
 | Zalo token | `getTokenExpiry()` | token <24h to expiry (refresh failing) |
 | Daily reset | scheduler `process.uptime()` via its `/health` | uptime >26h = nightly liveness→autoheal reset stuck |
@@ -64,7 +64,7 @@ change. Gated by `HEALTHCHECK_ENABLED`; off in dev/test.
 | `HEALTHCHECK_ENABLED` | `true` turns the daily cron on (default false) |
 | `HEALTHCHECK_ALERT_EMAIL` | recipient (`you@example.com`) |
 | `HEALTHCHECK_PING_URL` | Healthchecks.io ping URL (dead-man's-switch); empty = disabled |
-| `HEALTHCHECK_NOTIFY_SILENCE_DAYS` | days with zero successful patient sends before `notify-activity` goes `down` (default 7) |
+| `HEALTHCHECK_NOTIFY_SILENCE_DAYS` | days with zero successful patient sends before `notify-activity` goes `down` (default 2; aggressive — raise if weekends/low volume make it noisy) |
 | `NC_SMTP_*` | reused from NocoDB; the SMTP transport |
 | `HEALTHCHECK_SCHEDULER_URL` / `_MINIO_URL` / `_NOCODB_URL` | probe targets; defaults match compose service DNS |
 

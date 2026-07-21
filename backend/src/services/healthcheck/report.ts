@@ -101,9 +101,10 @@ export const DEFAULT_THRESHOLDS: HealthThresholds = {
   // always ~21–25h out — expiry alone can't distinguish healthy from failing.
   // Key the "refresh is failing" signal off the cron instead: ~2 missed 4h cycles.
   tokenRefreshStaleDownMs: 9 * HOUR,
-  // A trailing 7d window always spans a full work week, so genuinely quiet
-  // weekends don't false-alarm. Operators tune via HEALTHCHECK_NOTIFY_SILENCE_DAYS.
-  notifySilenceDownMs: 7 * DAY,
+  // 2 days of zero successful sends → alert. Aggressive on purpose (catches a
+  // starved pipeline fast); a quiet weekend can trip it, so it's env-tunable via
+  // HEALTHCHECK_NOTIFY_SILENCE_DAYS.
+  notifySilenceDownMs: 2 * DAY,
   tokenDownMs: 3 * HOUR,  // backstop only: just above the scheduler's 2h "sends break" line
   tokenWarnMs: 6 * HOUR,
   resetMaxUptimeSeconds: 26 * 3600, // a day's restart + slack
@@ -156,7 +157,8 @@ function classifyNotificationSilence(
       detail: `no patient notification sent in ${ageDays}d — the send pipeline (crawler → workflow → Zalo) may be broken`,
     };
   }
-  const ageH = Math.round(age / HOUR);
+  // Clamp so clock skew / a future DB timestamp can't print "-2h ago".
+  const ageH = Math.max(0, Math.round(age / HOUR));
   return { name: "notify-activity", severity: "ok", detail: `last patient notification ${ageH}h ago` };
 }
 
