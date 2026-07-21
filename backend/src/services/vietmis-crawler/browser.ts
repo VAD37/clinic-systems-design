@@ -1,5 +1,6 @@
 import { chromium, type Browser, type BrowserContext } from "playwright";
 import { config } from "../../shared/config";
+import { logger } from "../../shared/logger";
 
 let browser: Browser | null = null;
 let context: BrowserContext | null = null;
@@ -15,6 +16,16 @@ const ACTION_TIMEOUT_MS = 30 * 1000;  // click / fill / waitForSelector
 
 export async function getBrowserContext(): Promise<BrowserContext> {
   if (context) return context;
+
+  // CRAWLER_HEADLESS=false but no X server: a headed launch would abort with
+  // "Missing X server or $DISPLAY" and kill every crawler job. config already
+  // overrode to headless; surface why so the stale flag gets noticed and fixed.
+  if (config.vietmis.headlessForced) {
+    logger.warn(
+      "crawler",
+      "CRAWLER_HEADLESS=false but no DISPLAY — forcing headless (headed Chromium needs an X server)",
+    );
+  }
 
   browser = await chromium.launch({
     headless: config.vietmis.headless,

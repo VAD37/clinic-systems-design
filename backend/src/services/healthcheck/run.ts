@@ -11,9 +11,19 @@
 import { config } from "../../shared/config";
 import { logger } from "../../shared/logger";
 import { collectHealthInput, type ProbeTargets } from "./probes";
-import { buildHealthReport, shouldAlert, type HealthReport } from "./report";
+import { buildHealthReport, shouldAlert, DEFAULT_THRESHOLDS, type HealthReport, type HealthThresholds } from "./report";
 import { renderAlertEmail } from "./render";
 import { sendAlertEmail, pingHealthchecks } from "./notify";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Defaults, with only the operator-tunable knobs overridden from env (config). */
+function thresholds(): HealthThresholds {
+  return {
+    ...DEFAULT_THRESHOLDS,
+    notifySilenceDownMs: config.healthcheck.notifySilenceDays * DAY_MS,
+  };
+}
 
 function probeTargets(): ProbeTargets {
   return {
@@ -28,7 +38,7 @@ function probeTargets(): ProbeTargets {
 /** Collect + classify the current health snapshot. Used by GET /health/report. */
 export async function getHealthReportSnapshot(): Promise<HealthReport> {
   const input = await collectHealthInput(probeTargets());
-  return buildHealthReport(input);
+  return buildHealthReport(input, thresholds());
 }
 
 /**
@@ -38,7 +48,7 @@ export async function getHealthReportSnapshot(): Promise<HealthReport> {
  */
 export async function runHealthReportJob(opts: { forceEmail?: boolean } = {}): Promise<HealthReport> {
   const input = await collectHealthInput(probeTargets());
-  const report = buildHealthReport(input);
+  const report = buildHealthReport(input, thresholds());
   const checkedAt = new Date(input.nowMs);
 
   if (shouldAlert(report) || opts.forceEmail) {
