@@ -56,6 +56,7 @@ compose overrides some per-container — noted).
 | `HEALTHCHECK_ENABLED` | **`false`** | api | gates the daily 07:00 VN report cron (must-fix G1 — flipping the default is roadmap Phase C, a code/compose PR) |
 | `HEALTHCHECK_ALERT_EMAIL` | `""` | api | alert recipient |
 | `HEALTHCHECK_NOTIFY_SILENCE_DAYS` | `2` (garbage-guarded) | api | notify-silence window; raise if quiet weekends page you |
+| `HEALTHCHECK_PRESCRIPTION_SILENCE_HOURS` | `72` (garbage-guarded) | api | silent-empty-crawl window: hours with no new prescription row before `prescription-inflow` pages; raise during multi-day closures (Tet) |
 | `HEALTHCHECK_PING_URL` | `""` (disabled) | api | Healthchecks.io dead-man's-switch |
 | `HEALTHCHECK_SCHEDULER_URL` / `HEALTHCHECK_MINIO_URL` / `HEALTHCHECK_NOCODB_URL` | compose-DNS defaults | api | probe targets |
 
