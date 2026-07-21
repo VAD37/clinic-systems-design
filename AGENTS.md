@@ -49,10 +49,12 @@ See `docs/services/backend-api.md` for full contract.
 | What you need | Where to find it |
 |---|---|
 | Service contract (role, API, file map, testing) | `docs/services/<service>.md` |
-| System architecture, cron jobs, workflow state | `docs/dev/architecture.md` |
+| System architecture, cron jobs, workflow state | `CLAUDE.md` "Architecture map" (`docs/dev/architecture.md` is STALE — do not trust) |
 | TypeScript rules, TDD mandate | `docs/dev/standards.md` |
-| Local dev setup, Docker targets | `docs/dev/backend-overview.md` |
-| Production deploy guide | `docs/dev/production-deploy.md` |
+| Local dev setup, commands | `CLAUDE.md` "Commands" section (`docs/archive/backend-overview.md` is dead) |
+| Production deploy guide | `docs/operations/deploy.md` |
+| Prod gotchas / "is this a bug?" | `docs/operations/troubleshooting.md` |
+| Doc status index + precedence | `docs/README.md` |
 | Clinic operational content | `docs/clinic/` |
 | Vietmis site research (crawler reference) | `docs/research/` |
 

@@ -2,7 +2,7 @@
 
 Open items for future agents. Keep this list short; close items by deleting them or moving the context into `docs/`.
 
-Read order before touching anything here: `CLAUDE.md` → `AGENTS.md` → `docs/dev/troubleshooting.md`.
+Read order before touching anything here: `CLAUDE.md` → `AGENTS.md` → `docs/operations/troubleshooting.md`.
 
 ---
 
@@ -21,7 +21,7 @@ Read order before touching anything here: `CLAUDE.md` → `AGENTS.md` → `docs/
 
 **Don't:**
 - Restore `requireZaloAuth` on `/api/v1/appointments` — the relaxation was deliberate (operator decision, 2026-05-08).
-- Debug -501 as a token, app-secret, or `appsecret_proof` problem. It is the IP. Full signature is in `docs/dev/troubleshooting.md` § "Zalo Graph API returns -501".
+- Debug -501 as a token, app-secret, or `appsecret_proof` problem. It is the IP. Full signature is in `docs/operations/troubleshooting.md` § "Zalo Graph API returns -501".
 - Treat `unverified:` / `anon:` rows in `miniapp_appointments` as a bug.
 
 **If/when this gets fixed:**

@@ -8,9 +8,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 1. This file
 2. `AGENTS.md` (canonical AI contract — note the stale items called out below)
-3. `docs/dev/troubleshooting.md` — known prod gotchas + deliberate trust trade-offs ("is this a bug?" FAQ)
-4. `docs/dev/architecture.md` for service boundaries
+3. `docs/operations/troubleshooting.md` — known prod gotchas + deliberate trust trade-offs ("is this a bug?" FAQ)
+4. The "Architecture map" section below for service boundaries (`docs/dev/architecture.md` is STALE — do not trust it; a current-state rewrite lands in `docs/architecture/`)
 5. `docs/services/<name>.md` for any service you're touching, then source
+
+**Doc precedence:** on infra facts, `docs/operations/` (`deploy.md`) wins; on failure
+behavior, `docs/operations/troubleshooting.md` wins; `docs/design/` is target-state,
+never current-state. Full per-doc status index: `docs/README.md`.
 
 When entering any service or package directory, read all `*.md` files there before reading source code.
 
@@ -148,8 +152,12 @@ There are no per-job DB toggles. The crawler jobs always run. Outbound Zalo mess
 
 - `backend/` — TypeScript service (the product).
 - `miniapp/` — Vite frontend for the Zalo mini app (separate `package.json`, separate install).
+- `docs/README.md` — index of every doc with status badge (CURRENT / TARGET-DESIGN / HISTORICAL / STALE / ARCHIVE).
 - `docs/services/` — service contracts (role, API, file map, testing).
-- `docs/dev/` — architecture, standards, local + prod dev guides.
+- `docs/operations/` — operator-facing current truth: `deploy.md` (prod stack, backups, deploy model), `troubleshooting.md`.
+- `docs/architecture/` — current-state architecture (placeholder; rewrite pending).
+- `docs/design/` — target-state system design (9 files). Never read as current state.
+- `docs/dev/` — standards, audit register, must-fix register, historical runbooks.
 - `docs/clinic/`, `docs/research/` — operational and crawler reference content.
 - `infra/` — db init SQL, backup container (cron + rclone → Cloudflare R2), docker-proxy.
 - `.env.dev`, `.env.production` — gitignored. Templates: `.env.example`, `.env.example.prod`.

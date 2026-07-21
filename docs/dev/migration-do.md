@@ -10,7 +10,7 @@ DigitalOcean droplet. It is a **lift-and-shift**: same `docker-compose.prod.yml`
 same images, same Cloudflare Tunnel token and hostnames, same SOPS/git-pull deploy.
 Only the host and its IP change.
 
-> Read `production-deploy.md` first for the steady-state stack + boot procedures.
+> Read `../operations/deploy.md` first for the steady-state stack + boot procedures.
 > This file is the migration overlay on top of that.
 
 > **Actual outcome (2026-07-21):** the live migration went to the **home clinic-0** server

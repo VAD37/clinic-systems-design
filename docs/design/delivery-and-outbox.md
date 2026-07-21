@@ -139,7 +139,7 @@ the raw-fault source of truth.
   it verbatim in `last_error` — no flatten-to-`.message` (fixes ERR-4). Non-retryable categories
   (`quota`, `template`, `permission`, `payment`, `client`, most `delivery`) dead-letter on first
   occurrence; there is nothing to gain by resending an out-of-quota or bad-template message.
-- **Geo note.** Per [`../dev/troubleshooting.md`](../dev/troubleshooting.md), Zalo Graph
+- **Geo note.** Per [`../operations/troubleshooting.md`](../operations/troubleshooting.md), Zalo Graph
   user-info lookups are geo-blocked (`-501`) from the GCP host, but **ZNS/OA send and token
   refresh are not** — so delivery itself works fine from production; only identity lookup is
   degraded, which is System 5's concern, not this one.

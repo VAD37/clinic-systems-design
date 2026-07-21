@@ -6,7 +6,7 @@ description: Production stack reference for clinic-backend — where backups liv
 # Production Deployment
 
 Steady-state reference for the clinic-backend production stack. For the one-time
-GCP → DigitalOcean move see `migration-do.md`.
+GCP → DigitalOcean move see `docs/dev/migration-do.md`.
 
 The stack is **host-agnostic**: any Debian 12 host (GCP VM, DigitalOcean droplet, bare
 metal, Raspberry Pi) runs it identically. Sizing floor is **4 GB RAM** — the scheduler is
@@ -25,7 +25,7 @@ capped at 1.28 GB (Playwright/Chromium crawl) and NocoDB at 512 MB; 2 GB OOM-kil
 > until `compose up --force-recreate`.
 
 > **Current production host (2026-07-21): clinic-0** (home server, `clinic-0` / `clinic-0`,
-> aarch64, 4 GB + 6 GB swap, Vietnam egress). Migrated off the GCP VM — see `migration-do.md`.
+> aarch64, 4 GB + 6 GB swap, Vietnam egress). Migrated off the GCP VM — see `docs/dev/migration-do.md`.
 > clinic-0 **auto-deploys from master** via the `clinic-deploy.timer` (every 2 min → pull →
 > `make secrets-decrypt` → `make prod-deploy`; log at `~/clinic-backend/logs/auto-deploy.log`).
 > Caveat: `make prod-deploy` rebuilds only `backend-{api,scheduler,zalo}` + `autoheal`. Changes to
@@ -88,7 +88,7 @@ re-scrapable from vietmis and are *not* in the backup job.
 
 > ⚠ **Known issue (2026-07-21): the R2 upload leg is failing with `AccessDenied 403` and
 > has never succeeded** — every nightly run writes the local copy fine, then errors on R2.
-> Until the R2 API token is fixed (see `migration-do.md` → *Fix R2 off-site backup*),
+> Until the R2 API token is fixed (see `docs/dev/migration-do.md` → *Fix R2 off-site backup*),
 > **the only off-site copy is whatever you `scp` off the host manually.** Fix before relying
 > on R2 for disaster recovery.
 

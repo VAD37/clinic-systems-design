@@ -14,8 +14,8 @@ stack, reached from the internet through a Cloudflare Tunnel, deployed by pullin
 It owns no domain logic. Its job is to make the rest **reproducible, reachable, and
 recoverable** — every byte of config in Git, every secret encrypted in Git, every night's
 data copied off-box — while staying deliberately small (readme §1 goal 5, §2 principle 7).
-This doc is the target reference; [`../dev/production-deploy.md`](../dev/production-deploy.md)
-and [`../dev/troubleshooting.md`](../dev/troubleshooting.md) are the operational companions
+This doc is the target reference; [`../operations/deploy.md`](../operations/deploy.md)
+and [`../operations/troubleshooting.md`](../operations/troubleshooting.md) are the operational companions
 (step-by-step bring-up, prod gotchas).
 
 ## Topology (the container/service map)
@@ -186,5 +186,5 @@ stepping stone (readme §1 goal 5, non-goals).
 metrics port this system provides) · [`data-and-contracts.md`](data-and-contracts.md) (the
 Postgres/MinIO/Redis stores this platform hosts) · [`../dev/audit.md`](../dev/audit.md)
 (defects addressed: OBS-3, OBS-4, CRAWL-4, DEL-7). Operational companions:
-[`../dev/production-deploy.md`](../dev/production-deploy.md),
-[`../dev/troubleshooting.md`](../dev/troubleshooting.md).
+[`../operations/deploy.md`](../operations/deploy.md),
+[`../operations/troubleshooting.md`](../operations/troubleshooting.md).
