@@ -44,7 +44,7 @@ Cross-cutting facts:
 - **Retention is "indefinite by default" everywhere except backup rotation.** Nothing
   prunes `zalo_messages`, `scheduler_run_log`, `patient_workflow_events`, or NocoDB
   audit data.
-- Data subjects are patients of a Vietnamese clinic; no consent/처리 records or legal-basis
+- Data subjects are patients of a Vietnamese clinic; no consent records or legal-basis
   documentation exist in this repo.
 
 ## Decisions needed (operator)
