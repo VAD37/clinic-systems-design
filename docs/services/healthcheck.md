@@ -13,7 +13,8 @@ Source: `backend/src/services/healthcheck/`. Wired in `backend/src/index-api.ts`
 | Dimension | Signal | Alerts when |
 |---|---|---|
 | Container liveness | probe each service over `prodnet` | a container is **down** |
-| Crawler / Playwright | last *completed* incremental refresh age (`scheduler_run_log`) | refresh older than 45 min = **wedged** |
+| Crawler / Playwright | last **successful** incremental refresh age (`scheduler_run_log`, `ok = true`) | refresh older than 45 min = **wedged or failing every run** |
+| Notification activity | last **successful** patient send (`patient_workflow_events`, `status = done`) | no successful send in `HEALTHCHECK_NOTIFY_SILENCE_DAYS` (default 2) = **pipeline starved** |
 | Zalo systemic | 24h `done` vs `failed` rate on messaging events | ≥50% of ≥3 sends failing (billing/topup, token) |
 | Zalo token | `getTokenExpiry()` | token <24h to expiry (refresh failing) |
 | Daily reset | scheduler `process.uptime()` via its `/health` | uptime >26h = nightly liveness→autoheal reset stuck |
@@ -21,6 +22,14 @@ Source: `backend/src/services/healthcheck/`. Wired in `backend/src/index-api.ts`
 
 Severity ladder: `ok` / `warn` (shown, never emailed) / `down` (emailed). One
 failure among many successes is **not** systemic and does not alert.
+
+> **Why keyed off *success*, not *last run*:** a crawler that runs every 5 min but
+> fails instantly (e.g. `CRAWLER_HEADLESS=false` in a container with no X server)
+> keeps writing a fresh `scheduler_run_log` row every tick. The old "last run of
+> any status < 45 min" probe read that as healthy and stayed silent through a
+> 29-day outage. Both the crawler and notification checks now measure the last
+> **successful** event, so a fast-failing job can no longer masquerade as fresh.
+> `notify-activity` with no history yet is `warn` (fresh deploy), not a false page.
 
 ## File map
 
@@ -55,6 +64,7 @@ change. Gated by `HEALTHCHECK_ENABLED`; off in dev/test.
 | `HEALTHCHECK_ENABLED` | `true` turns the daily cron on (default false) |
 | `HEALTHCHECK_ALERT_EMAIL` | recipient (`you@example.com`) |
 | `HEALTHCHECK_PING_URL` | Healthchecks.io ping URL (dead-man's-switch); empty = disabled |
+| `HEALTHCHECK_NOTIFY_SILENCE_DAYS` | days with zero successful patient sends before `notify-activity` goes `down` (default 2; aggressive — raise if weekends/low volume make it noisy) |
 | `NC_SMTP_*` | reused from NocoDB; the SMTP transport |
 | `HEALTHCHECK_SCHEDULER_URL` / `_MINIO_URL` / `_NOCODB_URL` | probe targets; defaults match compose service DNS |
 

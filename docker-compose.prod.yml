@@ -12,7 +12,10 @@
 #   pk.DOMAIN/miniapp  — Backend API    (Zalo mini app — clinic data + appointments)
 #   pks3.DOMAIN        — MinIO S3 API   (S3 client endpoint)
 #
-# Also accessible via Tailscale direct ports (same services, bypass Traefik):
+# Admin ports (Postgres 5432, NocoDB 8010, MinIO 9000/9001) publish on
+# ${LAN_BIND_ADDR} — default 127.0.0.1 (loopback only). Set LAN_BIND_ADDR to the
+# host's Tailscale IP (100.x.x.x) for direct LAN admin; NEVER 0.0.0.0 on a
+# public-IP VM (that exposes DB/console to the internet). Bypass Traefik:
 #   :8010              — NocoDB
 #   :9001              — MinIO console
 #   :9000              — MinIO S3 API
@@ -35,9 +38,13 @@ services:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
     ports:
-      # Bound to all interfaces so Tailscale (100.x.x.x) can reach Postgres directly.
-      # Not reachable from the internet; Cloudflare tunnel only forwards HTTP.
-      - "0.0.0.0:5432:5432"
+      # Published for direct admin access (psql / Tailscale). Bind address is
+      # LAN_BIND_ADDR, default 127.0.0.1 (loopback only — safe on a public-IP host).
+      # Set LAN_BIND_ADDR to the host's Tailscale IP (100.x.x.x) for LAN admin.
+      # NEVER 0.0.0.0 on a public-IP VM: that exposes Postgres to the internet,
+      # relying solely on the cloud firewall. Internal containers use db:5432 over
+      # prodnet regardless — this publish is admin-only.
+      - "${LAN_BIND_ADDR:-127.0.0.1}:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./infra/db/init-prod-dbs.sql:/docker-entrypoint-initdb.d/10-init-prod-dbs.sql:ro
@@ -100,7 +107,9 @@ services:
       NC_S3_ACCESS_SECRET: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
       NC_S3_FORCE_PATH_STYLE: "true"
     ports:
-      - "0.0.0.0:8010:8080"
+      # Admin/Tailscale only — public access is via pk.DOMAIN (Traefik). Default
+      # loopback; set LAN_BIND_ADDR to the Tailscale IP for LAN. Never 0.0.0.0.
+      - "${LAN_BIND_ADDR:-127.0.0.1}:8010:8080"
     volumes:
       - nocodb_data:/usr/app/data
     networks:
@@ -128,8 +137,11 @@ services:
       # # Browser requests against S3 API are redirected to console URL.
       # MINIO_BROWSER_REDIRECT_URL: https://pkobj.${DOMAIN}
     ports:
-      - "0.0.0.0:9000:9000" # S3 API  (Tailscale direct)
-      - "0.0.0.0:9001:9001" # Console (Tailscale direct)
+      # Admin/Tailscale only — S3 API is public via pks3.DOMAIN (Traefik); the
+      # console is not public. Default loopback; set LAN_BIND_ADDR to the Tailscale
+      # IP for LAN admin. Never 0.0.0.0 on a public-IP host.
+      - "${LAN_BIND_ADDR:-127.0.0.1}:9000:9000" # S3 API
+      - "${LAN_BIND_ADDR:-127.0.0.1}:9001:9001" # Console
     volumes:
       # Host bind mount — data lives at <repo>/minio-data on the host so it
       # survives `docker compose down -v` and is easy to inspect/back up.

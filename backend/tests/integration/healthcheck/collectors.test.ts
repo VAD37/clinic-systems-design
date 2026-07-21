@@ -1,10 +1,10 @@
 /**
  * Integration tests for the healthcheck SQL collectors (probes.ts).
  *
- * Covers the two queries whose correctness can't be unit-tested (real SQL,
- * real columns/status values): the 24h Zalo done/failed counts and the
- * crawler last-run lookup. HTTP probes need live services and are exercised
- * by the --once smoke test, not here.
+ * Covers the queries whose correctness can't be unit-tested (real SQL, real
+ * columns/status values): the 24h Zalo done/failed counts, the crawler
+ * last-SUCCESS lookup, and the last-successful-notification lookup. HTTP probes
+ * need live services and are exercised by the --once smoke test, not here.
  *
  * Uses a delta approach (count before/after seeding) so pre-existing rows in
  * the shared clinic_test DB don't make the assertions brittle.
@@ -20,7 +20,12 @@ import {
   markEventSkipped,
 } from "../../../src/shared/db/workflows";
 import { insertSchedulerRun } from "../../../src/shared/db/scheduler-log";
-import { getZalo24hCounts, getCrawlerLastRunMs, getZaloRefreshStatus } from "../../../src/services/healthcheck/probes";
+import {
+  getZalo24hCounts,
+  getCrawlerLastSuccessMs,
+  getLastNotificationSuccessMs,
+  getZaloRefreshStatus,
+} from "../../../src/services/healthcheck/probes";
 
 const CLIENT_ID = "01960000-0000-7000-0000-0000990b0001";
 const PATIENT_CODE = "BN990b01001";
@@ -86,21 +91,49 @@ describe("healthcheck collectors", () => {
     expect(after.failed - before.failed).toBe(3);
   });
 
-  test("getCrawlerLastRunMs returns the most recent incremental-refresh start", async () => {
+  test("getCrawlerLastSuccessMs returns the last OK run, ignoring newer failures", async () => {
+    // Regression for the 29-day headed-browser outage: the job ran every 5 min but
+    // failed instantly, so a newest-row-any-status probe read it as fresh forever.
+    const okAt = new Date(Date.now() - 60_000); // last good run, 1 min ago
     await insertSchedulerRun({
       job_name: "cron-incremental-prescription-refresh",
-      started_at: new Date(),
-      finished_at: new Date(),
-      ok: true,
-      duration_ms: 1234,
-      summary: null,
-      error_msg: null,
+      started_at: okAt, finished_at: okAt, ok: true, duration_ms: 1234, summary: null, error_msg: null,
+    });
+    const failAt = new Date(); // a newer FAILED run on top
+    await insertSchedulerRun({
+      job_name: "cron-incremental-prescription-refresh",
+      started_at: failAt, finished_at: failAt, ok: false, duration_ms: 200, summary: null,
+      error_msg: "browserType.launch: Missing X server or $DISPLAY",
     });
 
-    const ms = await getCrawlerLastRunMs();
+    const ms = await getCrawlerLastSuccessMs();
     expect(ms).not.toBeNull();
-    // The row we just inserted is the newest, so the latest start is ~now.
-    expect(Date.now() - (ms as number)).toBeLessThan(10_000);
+    // The newer failure must NOT advance the freshness clock — we get the OK run's time.
+    expect(ms as number).toBe(okAt.getTime());
+  });
+
+  test("getLastNotificationSuccessMs tracks only successful (done) sends, not skipped/failed", async () => {
+    const doneId = await createWorkflowEvent({
+      workflowId, prescriptionCode: "DT990b0100", eventType: "prescription_delivery", payload: {},
+    });
+    await markEventDone(doneId);
+
+    const afterDone = await getLastNotificationSuccessMs();
+    expect(afterDone).not.toBeNull();
+    expect(Date.now() - (afterDone as number)).toBeLessThan(10_000);
+
+    // Newer skipped + failed events must NOT advance the last-success time.
+    const skipId = await createWorkflowEvent({
+      workflowId, prescriptionCode: "DT990b0101", eventType: "return_reminder", payload: {},
+    });
+    await markEventSkipped(skipId);
+    const failId = await createWorkflowEvent({
+      workflowId, prescriptionCode: "DT990b0102", eventType: "post_checkup", payload: {},
+    });
+    await markEventFailed(failId, "Zalo send failed: -137 out of balance");
+
+    const afterNonSuccess = await getLastNotificationSuccessMs();
+    expect(afterNonSuccess).toBe(afterDone); // unchanged — only 'done' counts
   });
 
   test("getZaloRefreshStatus reports a healthy recent success", async () => {
