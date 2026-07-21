@@ -26,8 +26,9 @@ a **public mini-app** for self-service booking.
 **Product goals (the "original vision"):**
 
 1. **Never miss a patient message.** Every prescription notification, return reminder, and
-   post-checkup follow-up that *should* go out, *does* — exactly once, or is visibly flagged
-   if it can't.
+   post-checkup follow-up that *should* go out, *does* — **at least once**, with layered
+   dedup making a duplicate rare (never guaranteed-impossible; see
+   [`delivery-and-outbox.md`](delivery-and-outbox.md)) — or is visibly flagged if it can't.
 2. **Never lose a booking.** A patient who books through the mini app always lands in the
    system, even when upstream identity/verification is degraded.
 3. **Nurses stay in control.** A single, live switch mutes all outbound messages; work-hours

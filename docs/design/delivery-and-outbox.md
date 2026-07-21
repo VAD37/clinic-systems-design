@@ -11,8 +11,8 @@ description: System 4 — the transactional outbox and durable worker that deliv
 
 System 4 is the *only* path from an intent to send a message to an actual Zalo API call. It
 owns the guarantee the product was built for (goal 1 in [`readme.md` §1](readme.md#1-vision--goals)):
-every notification that *should* go out *does* — exactly once from the patient's point of view,
-or is visibly dead-lettered when it can't. It has two halves: a **transactional outbox table**
+every notification that *should* go out *does* — **at least once**, deduplicated hard enough
+that a patient-visible duplicate is rare — or is visibly dead-lettered when it can't. It has two halves: a **transactional outbox table**
 that producers write in the same transaction as their state change, and a **durable worker**
 that claims rows, sends them through the existing `shared/zalo/` HTTP layer, and records the
 outcome with retry, bounded backoff, and dead-lettering. It does not decide *what* to say or
@@ -86,15 +86,22 @@ Each tick:
 4. **Retry with backoff** on a retryable `AppError`: `status='pending'`, `attempts = attempts+1`,
    `next_attempt_at = now() + backoff(attempts)`, `last_error = <AppError>`. Backoff is bounded
    exponential (e.g. `min(base·2^attempts, cap)` with jitter), keyed strictly on
-   `AppError.retryable` (fixes CRAWL-3, where `client.ts:94` retries auth exactly once with no
+   `AppError.retryable` (fixes CRAWL-3, where `client.ts:94` retries auth a single time with no
    backoff and never retries `-32`).
 5. **Dead-letter** on a permanent error or once `attempts` exceeds the ceiling: `status='dead'`,
    `last_error` persisted, and an **event-driven alert** emitted through System 7
    ([`observability.md`](observability.md)) — not a next-day aggregate poll (fixes OBS-6).
+6. **Reap stale claims.** A crash between claim and outcome would strand a row in `claimed`
+   forever. The **reaper** — the same System 3 job that resets stale event claims
+   ([`workflow-orchestration.md`](workflow-orchestration.md)); one job, both tables — resets
+   outbox rows in `status='claimed'` older than **10 minutes** back to `pending` with
+   `attempts = attempts+1`, so a crashed worker costs one attempt and a short delay, never
+   the message.
 
-The loop is idempotent end-to-end: a re-claimed row whose `dedup_key` is already `sent` is a
-no-op, and the `UNIQUE(dedup_key)` constraint means a producer that re-enqueues the same stage
-inserts nothing new.
+The loop is idempotent at the DB layer: a re-claimed row whose `dedup_key` is already `sent`
+is a no-op, and the `UNIQUE(dedup_key)` constraint means a producer that re-enqueues the same
+stage inserts nothing new. It is **not** exactly-once end-to-end — see Delivery semantics for
+the one window that remains.
 
 ## Producers (who enqueues, from where, in what transaction)
 
@@ -154,17 +161,28 @@ the raw-fault source of truth.
 
 ## Delivery semantics
 
-- **At-least-once.** The intent is committed with the producer's state change, so a crash after
-  commit but before send still leaves a `pending` row the worker will pick up. The trade-off of
-  at-least-once is possible re-sends; idempotency neutralizes it.
-- **Idempotency.** `dedup_key` is `UNIQUE` and stable, so re-enqueue inserts nothing and a
-  re-claimed `sent` row is a no-op; the same key is handed to Zalo as its dedup hint. A duplicate
-  patient message is prevented at three layers: the DB constraint, the `sent` short-circuit, and
-  the Zalo side.
+- **At-least-once — and honestly so.** The intent is committed with the producer's state
+  change, so a crash after commit but before send still leaves a `pending` row the worker will
+  pick up. The trade-off of at-least-once is possible re-sends, and the design does not pretend
+  otherwise: **the crash window between Zalo accepting the POST and the `status='sent'` commit
+  can produce a duplicate send.** A worker that dies in that window leaves a `claimed` (later
+  reaped to `pending`) row for a message the patient already received; the retry re-sends it.
+- **Idempotency — what is proven vs. assumed.** `dedup_key` is `UNIQUE` and stable, so a
+  re-enqueue inserts nothing and a re-claimed `sent` row is a no-op; the same key is handed to
+  Zalo as a dedup hint. Two layers are ours and provable — the DB constraint and the `sent`
+  short-circuit — and they close every duplicate path *except* the crash window above. The
+  layer that would close it is Zalo's, and **Zalo-side dedup on `dedup_key` is UNVERIFIED —
+  verify with a live test before relying on it (tracked as a Phase-2 task)**. Until then this
+  system's claim is at-least-once with a small, bounded duplicate window — not exactly-once.
 - **Backoff.** Bounded exponential with a ceiling on `attempts`, keyed on `AppError.retryable`
   only — never a blind retry, never an infinite one.
 - **Dead-letter.** Exceeding the ceiling, or any non-retryable `AppError`, moves the row to
   `dead` and fires an event-driven alert. `dead` rows are inspectable and manually re-drivable.
+- **Mute semantics.** `notifications_enabled` is **producer-side**: System 3 checks it before a
+  row is ever enqueued. Flipping it off does **not** cancel rows already in the outbox —
+  `pending` rows still deliver. This is deliberate: the switch gates the *creation* of new
+  intents, while a committed intent is treated as owed to the patient. An operator who must
+  stop in-flight rows does it explicitly (mark them `dead`), which leaves an audit trail.
 
 Audit IDs this system closes: **DEL-2** (failed sends now retry + dead-letter), **DEL-5**
 (send outcome decoupled from the audit write; every attempt logged), **DEL-7** (stable
