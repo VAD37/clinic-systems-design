@@ -339,7 +339,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: ${PORT_SCHEDULER:-3001}
-      # V8 heap cap — leaves ~600m for Chromium during a crawl inside the 1024m mem_limit.
+      # V8 heap cap — leaves ~900m for Chromium during a crawl inside the 1280m mem_limit.
       NODE_OPTIONS: "--max-old-space-size=384"
       DB_HOST: db
       MINIO_ENDPOINT: http://minio:9000
