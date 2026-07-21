@@ -14,7 +14,13 @@ but not re-checked during the 2026-07-21 cleanup.
 
 | Path | Purpose | Status | Last verified |
 |---|---|---|---|
-| `operations/deploy.md` | Prod stack reference: containers, routes, backups, host boot (DR + from-scratch), deploy model, SSH/firewall | CURRENT | 2026-07-21 |
+| `operations/deploy.md` | Prod stack reference: containers, routes, backups, host boot (DR + from-scratch), deploy model, SSH/firewall, schema-change policy, rollback | CURRENT | 2026-07-21 |
+| `operations/verification.md` | Ordered "is prod operational?" checklist — exact commands + expected-healthy outputs, for any deploy | CURRENT | 2026-07-21 |
+| `operations/runbook.md` | Alert→action map per healthcheck dimension + dependency-down catalog (Postgres/Redis/vietmis/Zalo/tunnel/SMTP) | CURRENT | 2026-07-21 |
+| `operations/backup-restore.md` | Backup mechanism, R2 status, RPO/RTO, full restore steps, rehearsal (TODO — never executed) | CURRENT | 2026-07-21 |
+| `operations/conventions.md` | Timezone (UTC containers, VN-derived crons), DB timestamp policy, log-level semantics, ID/code naming | CURRENT | 2026-07-21 |
+| `operations/config-surface.md` | Every knob: env vars (config.ts), NocoDB live rows, redeploy-only code constants | CURRENT | 2026-07-21 |
+| `operations/data-retention.md` | Where patient data lives + current retention facts + operator decision list (no invented policy) | CURRENT | 2026-07-21 |
 | `operations/troubleshooting.md` | Known prod gotchas + deliberate trust trade-offs ("is this a bug?" FAQ) | CURRENT | 2026-07-21 |
 
 ## architecture/ — current-state architecture
@@ -28,14 +34,15 @@ but not re-checked during the 2026-07-21 cleanup.
 
 | Path | Purpose | Status | Last verified |
 |---|---|---|---|
+| `services/_template.md` | Mandatory service-doc section standard (PURPOSE / MUST / LOGIC / DATA / RUN ALONE / HEALTHY RUN / VALIDATE) | CURRENT | 2026-07-21 |
 | `services/backend-api.md` | Public miniapp API: routes, soft-auth, pools, Redis cache, healthcheck cron | CURRENT | 2026-07-21 |
 | `services/crawler.md` | Migration/refresh orchestrator — the only vietmis-crawler ↔ db-sync bridge | CURRENT | 2026-07-21 |
 | `services/db-sync.md` | Pure DB write layer (typed structs → Postgres/MinIO/NocoDB) | CURRENT | 2026-07-21 (file map only) |
 | `services/healthcheck.md` | Daily health report + alerting (runs inside backend-api) | CURRENT | 2026-07-21 |
-| `services/scheduler.md` | **Stub** — 5-line verified truth; previous body was fiction | STALE-DO-NOT-TRUST (stub is accurate) | 2026-07-21 |
+| `services/scheduler.md` | The 6 real cron jobs, run-log chain, stale recovery, liveness/autoheal, crawler lock — full rewrite from source | CURRENT | 2026-07-21 |
 | `services/vietmis-crawler.md` | Pure Playwright scraper contract for clinic.vietmis.vn | CURRENT | 2026-07-21 (file map only) |
 | `services/vietmis-http.md` | Browser-free HTTP client for vietmis — built, parity-verified, **not yet wired** | CURRENT | 2026-07-21 |
-| `services/workflows.md` | **Stub** — 5-line verified truth; previous body was fiction | STALE-DO-NOT-TRUST (stub is accurate) | 2026-07-21 |
+| `services/workflows.md` | Patient 3-stage message cycle over `patient_workflow_events`, gate semantics — full rewrite from source | CURRENT | 2026-07-21 |
 | `services/zalo-library.md` | Shared Zalo OA/ZBS API client library (auth, send, errors, templates) | CURRENT | 2026-07-21 |
 | `services/zalo-webhook.md` | Inbound OA webhook — **service DISABLED in prod** (`profiles: [disabled]`) | CURRENT | 2026-07-21 |
 
