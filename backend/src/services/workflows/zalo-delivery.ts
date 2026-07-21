@@ -12,8 +12,13 @@
 import { sendTemplate }  from "../../shared/zalo/send";
 import { TEMPLATE_ID }   from "../../shared/zalo/templates";
 import { logger }        from "../../shared/logger";
+import { isValidZbsDate } from "./message-formatters";
 
 const SVC = "workflows:zalo-delivery";
+
+// ZBS type-11 DATE params used by our templates. Any of these, when present and
+// non-empty, must be a strict DD/MM/YYYY calendar date or ZBS rejects with -1124.
+const ZBS_DATE_PARAMS = ["next_date", "date"] as const;
 
 /**
  * Maps the workflow-level template name to a registered ZBS template ID.
@@ -51,6 +56,23 @@ function findEmptyParams(params: Record<string, unknown>): string[] {
 }
 
 /**
+ * DATE-format guard — mirrors findEmptyParams but for type-11 DATE fields. A
+ * non-empty value that isn't a valid DD/MM/YYYY would return -1124 from ZBS;
+ * catch it here (with the offending key=value) instead of round-tripping. Returns
+ * "key=value" strings for logging; empty array means clean.
+ */
+function findInvalidDateParams(params: Record<string, unknown>): string[] {
+  const bad: string[] = [];
+  for (const key of ZBS_DATE_PARAMS) {
+    const v = params[key];
+    if (typeof v === "string" && v.trim() !== "" && !isValidZbsDate(v)) {
+      bad.push(`${key}=${v}`);
+    }
+  }
+  return bad;
+}
+
+/**
  * Default production sender — ZBS template only (paid per message).
  * Resolves templateType to a hardcoded ID; skips with WARN if ID is empty (not yet registered).
  *
@@ -80,6 +102,16 @@ export const defaultZaloSend: ZaloSendFn = async (zaloContactId, phone, text, te
     logger.warn(
       SVC,
       `ZBS template "${templateType}" — refusing to send: empty params [${empty.join(", ")}]`,
+      { templateId },
+    );
+    return null;
+  }
+
+  const badDates = findInvalidDateParams(params);
+  if (badDates.length > 0) {
+    logger.warn(
+      SVC,
+      `ZBS template "${templateType}" — refusing to send: DATE param(s) not DD/MM/YYYY [${badDates.join(", ")}]`,
       { templateId },
     );
     return null;

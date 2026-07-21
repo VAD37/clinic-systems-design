@@ -132,6 +132,34 @@ describe("zalo delivery (billing / systemic send failures)", () => {
   });
 });
 
+describe("zalo payment (billing / -137 charge failures)", () => {
+  test("no payment field is treated as no billing failures (ok)", () => {
+    const report = buildHealthReport(healthy);
+    expect(report.checks.find((c) => c.name === "zalo-payment")?.severity).toBe("ok");
+  });
+
+  test("any payment-coded failure in 24h is a serious alert naming the cause", () => {
+    const report = buildHealthReport({
+      ...healthy,
+      zalo: { ...healthy.zalo, payment: { count: 3, lastDetail: "-137 ZBS Account charge failure" } },
+    });
+    const pay = report.checks.find((c) => c.name === "zalo-payment");
+    expect(pay?.severity).toBe("down");
+    expect(shouldAlert(report)).toBe(true);
+    expect(pay?.detail.toLowerCase()).toContain("billing");
+    expect(pay?.detail).toContain("-137");
+  });
+
+  test("zero payment failures does not alert", () => {
+    const report = buildHealthReport({
+      ...healthy,
+      zalo: { ...healthy.zalo, payment: { count: 0, lastDetail: null } },
+    });
+    expect(report.checks.find((c) => c.name === "zalo-payment")?.severity).toBe("ok");
+    expect(shouldAlert(report)).toBe(false);
+  });
+});
+
 describe("zalo token refresh", () => {
   // The access token lives ~25h and is refreshed every 4h, so a HEALTHY token is
   // always ~21–25h from expiry. The down signal must therefore come from the

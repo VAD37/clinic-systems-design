@@ -197,14 +197,67 @@ export async function markEventDone(eventId: string): Promise<void> {
   );
 }
 
-export async function markEventFailed(eventId: string, error: string): Promise<void> {
+/** Structured Zalo error context persisted alongside a failed/retried event. */
+export interface SendFailureMeta {
+  /** Numeric Zalo error code (e.g. -137, -1124), when the failure was a ZaloApiError. */
+  code?: number | null;
+  /** Zalo error category (e.g. "payment", "template", "auth"). */
+  category?: string | null;
+}
+
+/**
+ * Merge {error, error_code, error_category} into payload with the jsonb `||`
+ * operator so existing keys (next_exam_date_iso, attempts, …) are preserved.
+ */
+function failurePatch(error: string, meta: SendFailureMeta): string {
+  return JSON.stringify({
+    error,
+    error_code:     meta.code ?? null,
+    error_category: meta.category ?? null,
+  });
+}
+
+export async function markEventFailed(
+  eventId: string,
+  error: string,
+  meta: SendFailureMeta = {},
+): Promise<void> {
   await query(
     `UPDATE patient_workflow_events
         SET status      = 'failed',
-            payload     = jsonb_set(COALESCE(payload, '{}'), '{error}', to_jsonb($2::text)),
+            payload     = COALESCE(payload, '{}') || $2::jsonb,
             executed_at = NOW()
       WHERE id = $1`,
-    [eventId, error],
+    [eventId, failurePatch(error, meta)],
+  );
+}
+
+/**
+ * Reset a transiently-failed event back to 'pending' so the next drain tick
+ * re-attempts it (natural ~5-min backoff). Records the attempt count and last
+ * error/code in payload. Used for recoverable failures — a missing token file,
+ * a network blip, a retryable ZaloApiError — where terminal-failing would strand
+ * the send forever (the drain loop only processes 'pending' rows).
+ */
+export async function markEventForRetry(
+  eventId: string,
+  error: string,
+  attempt: number,
+  meta: SendFailureMeta = {},
+): Promise<void> {
+  const patch = JSON.stringify({
+    error,
+    error_code:     meta.code ?? null,
+    error_category: meta.category ?? null,
+    attempts:       attempt,
+  });
+  await query(
+    `UPDATE patient_workflow_events
+        SET status      = 'pending',
+            payload     = COALESCE(payload, '{}') || $2::jsonb,
+            executed_at = NOW()
+      WHERE id = $1`,
+    [eventId, patch],
   );
 }
 

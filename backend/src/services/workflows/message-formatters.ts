@@ -20,6 +20,24 @@ export function formatVnDate(d: Date): string {
   return `${dd}/${mm}/${yy}`;
 }
 
+/**
+ * True when `s` is a strict `DD/MM/YYYY` string denoting a real calendar date.
+ * ZBS type-11 DATE params (e.g. `next_date`, `date`) reject anything else with
+ * -1124. Used as a pre-send guard so a malformed date is caught before Zalo,
+ * never round-tripped into a -1124 (which used to store only an opaque message).
+ */
+export function isValidZbsDate(s: string): boolean {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s);
+  if (!m) return false;
+  const dd = Number(m[1]);
+  const mm = Number(m[2]);
+  const yy = Number(m[3]);
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return false;
+  // Reject impossible days (e.g. 31/02/2026) by round-tripping through Date.
+  const dt = new Date(Date.UTC(yy, mm - 1, dd));
+  return dt.getUTCFullYear() === yy && dt.getUTCMonth() === mm - 1 && dt.getUTCDate() === dd;
+}
+
 // ZBS template DATE fields (type 11) reject empty strings with -1124. Even when
 // underlying data is missing, every param must be a non-empty DD/MM/YYYY string
 // or the whole send fails. Fallback to today / +7 days so the message still goes

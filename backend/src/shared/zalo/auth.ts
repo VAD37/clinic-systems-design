@@ -52,8 +52,28 @@ function tokensPath(): string {
 }
 
 async function readTokensFile(): Promise<TokenFile> {
-  const raw = await readFile(tokensPath(), "utf-8");
-  return JSON.parse(raw) as TokenFile;
+  let raw: string;
+  try {
+    raw = await readFile(tokensPath(), "utf-8");
+  } catch (err) {
+    // Missing/unreadable token file — e.g. the first boot after a host migration,
+    // before backend-scheduler has written it. Surface a typed, RETRYABLE auth
+    // error (category "auth") instead of a raw Node ENOENT so callers on the send
+    // path retry on the next drain tick rather than terminally failing the event.
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new ZaloApiError(
+      -216,
+      `Zalo token file missing or unreadable at ${tokensPath()} — ` +
+        `backend-scheduler writes it on boot and every 4h. (${reason})`,
+      "oa",
+    );
+  }
+  try {
+    return JSON.parse(raw) as TokenFile;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new ZaloApiError(-216, `Zalo token file at ${tokensPath()} is not valid JSON: ${reason}`, "oa");
+  }
 }
 
 /**

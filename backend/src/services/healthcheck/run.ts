@@ -11,9 +11,10 @@
 import { config } from "../../shared/config";
 import { logger } from "../../shared/logger";
 import { collectHealthInput, type ProbeTargets } from "./probes";
-import { buildHealthReport, shouldAlert, type HealthReport } from "./report";
+import { buildHealthReport, type HealthCheck, type HealthReport } from "./report";
 import { renderAlertEmail } from "./render";
 import { sendAlertEmail, pingHealthchecks } from "./notify";
+import { reconcileAlerts } from "./alert-state";
 
 function probeTargets(): ProbeTargets {
   return {
@@ -32,18 +33,37 @@ export async function getHealthReportSnapshot(): Promise<HealthReport> {
 }
 
 /**
- * Full daily run: snapshot, email if anything is `down` (or forceEmail), then
- * ping the dead-man's-switch regardless so a healthy run still proves the monitor
- * is alive. Never throws — a delivery failure must not crash the api process.
+ * One health run (now every ~15 min, not daily): snapshot, then dedup through
+ * alert_state so an ongoing incident emails on transition + at most once per
+ * `alertRepeatHours`, plus a one-shot recovery notice when a check heals. Pings
+ * the dead-man's-switch on every run regardless. Never throws — each step
+ * (reconcile / email / ping) is isolated so one failure can't crash the api
+ * process or block the others.
  */
 export async function runHealthReportJob(opts: { forceEmail?: boolean } = {}): Promise<HealthReport> {
   const input = await collectHealthInput(probeTargets());
   const report = buildHealthReport(input);
   const checkedAt = new Date(input.nowMs);
+  const repeatMs = config.healthcheck.alertRepeatHours * 3_600_000;
 
-  if (shouldAlert(report) || opts.forceEmail) {
+  // Dedup/recovery. Isolated: if the state store hiccups (e.g. DB blip), fail
+  // OPEN — alert on the raw down set rather than going silent on a real issue.
+  let toAlert: HealthCheck[] = [];
+  let recovered: string[] = [];
+  try {
+    const decision = await reconcileAlerts(report, input.nowMs, repeatMs);
+    toAlert = decision.toAlert;
+    recovered = decision.recovered;
+  } catch (err) {
+    logger.error("healthcheck", "alert-state reconcile failed — alerting on raw down set", { err: String(err) });
+    toAlert = report.checks.filter((c) => c.severity === "down");
+  }
+
+  if (toAlert.length > 0 || recovered.length > 0 || opts.forceEmail) {
     try {
-      await sendAlertEmail(renderAlertEmail(report, checkedAt));
+      await sendAlertEmail(
+        renderAlertEmail(report, checkedAt, { alerts: toAlert.map((c) => c.detail), recovered }),
+      );
     } catch (err) {
       logger.error("healthcheck", "failed to send alert email", { err: String(err) });
     }
@@ -53,7 +73,9 @@ export async function runHealthReportJob(opts: { forceEmail?: boolean } = {}): P
 
   logger.info("healthcheck", "health report complete", {
     healthy: report.healthy,
-    alerts: report.alerts.length,
+    down: report.alerts.length,
+    emailed: toAlert.length,
+    recovered: recovered.length,
     detail: report.alerts,
   });
   return report;

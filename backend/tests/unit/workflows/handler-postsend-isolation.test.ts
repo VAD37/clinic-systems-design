@@ -43,6 +43,7 @@ vi.mock("../../../src/shared/db/workflows", () => ({
   markEventRunning: vi.fn(async (id: string) => { eventStatus[id] = { status: "running" }; }),
   markEventDone:    vi.fn(async (id: string) => { eventStatus[id] = { status: "done" }; }),
   markEventFailed:  vi.fn(async (id: string, err: string) => { eventStatus[id] = { status: "failed", error: err }; }),
+  markEventForRetry: vi.fn(async (id: string, err: string) => { eventStatus[id] = { status: "pending", error: err }; }),
   markEventSkipped: vi.fn(async (id: string) => { eventStatus[id] = { status: "skipped" }; }),
   // createWorkflowEvent is the failure injection target; default is success
   createWorkflowEvent: vi.fn(async () => "next-event-id"),
@@ -51,14 +52,17 @@ vi.mock("../../../src/shared/db/workflows", () => ({
 import {
   markEventDone,
   markEventFailed,
+  markEventForRetry,
   createWorkflowEvent,
 } from "../../../src/shared/db/workflows";
+import { ZaloApiError } from "../../../src/shared/zalo/errors";
 import { handlePrescriptionDelivery } from "../../../src/services/workflows/handle-prescription-delivery";
 import { handleReturnReminder }       from "../../../src/services/workflows/handle-return-reminder";
 
 // Cast mocks
-const mockMarkDone   = markEventDone   as unknown as ReturnType<typeof vi.fn>;
-const mockMarkFailed = markEventFailed as unknown as ReturnType<typeof vi.fn>;
+const mockMarkDone   = markEventDone     as unknown as ReturnType<typeof vi.fn>;
+const mockMarkFailed = markEventFailed   as unknown as ReturnType<typeof vi.fn>;
+const mockMarkRetry  = markEventForRetry as unknown as ReturnType<typeof vi.fn>;
 const mockCreateEvt  = createWorkflowEvent as unknown as ReturnType<typeof vi.fn>;
 
 // ── Fixture event (shape matches WorkflowEventWithPatient) ──────────────────
@@ -87,6 +91,7 @@ beforeEach(() => {
   Object.keys(eventStatus).forEach((k) => delete eventStatus[k]);
   mockMarkDone.mockClear();
   mockMarkFailed.mockClear();
+  mockMarkRetry.mockClear();
   mockCreateEvt.mockClear();
   mockCreateEvt.mockImplementation(async () => "next-event-id");
   dbState.notificationsEnabled = true;
@@ -113,14 +118,28 @@ describe("handlePrescriptionDelivery — post-send isolation (F4)", () => {
     expect(eventStatus["evt-001"]?.status).toBe("done");
   });
 
-  test("status flips to 'failed' only when zaloSend itself throws (pre-markDone)", async () => {
-    const fakeZalo = vi.fn(async () => { throw new Error("ZBS down"); });
+  test("a permanent Zalo error (e.g. -137 payment) terminal-fails pre-markDone", async () => {
+    const fakeZalo = vi.fn(async () => { throw new ZaloApiError(-137, "ZBS charge failure", "zbs"); });
 
     await handlePrescriptionDelivery(makeEvent(), fakeZalo);
 
     expect(mockMarkDone).not.toHaveBeenCalled();
     expect(mockMarkFailed).toHaveBeenCalledTimes(1);
     expect(eventStatus["evt-001"]?.status).toBe("failed");
+  });
+
+  test("a transient send error is reset to 'pending' for retry, not terminal-failed", async () => {
+    // Non-Zalo throw (network/ENOENT-class) is transient — recordSendFailure resets
+    // the event to 'pending' so the next drain tick re-attempts, rather than
+    // stranding it as 'failed' forever (the ENOENT-after-migration bug).
+    const fakeZalo = vi.fn(async () => { throw new Error("ENOENT: no such file"); });
+
+    await handlePrescriptionDelivery(makeEvent(), fakeZalo);
+
+    expect(mockMarkDone).not.toHaveBeenCalled();
+    expect(mockMarkFailed).not.toHaveBeenCalled();
+    expect(mockMarkRetry).toHaveBeenCalledTimes(1);
+    expect(eventStatus["evt-001"]?.status).toBe("pending");
   });
 
   test("status stays 'done' even when post-send return_reminder is null-date path", async () => {

@@ -25,6 +25,7 @@ import {
   buildFollowupTemplateParams,
 }                                         from "./message-formatters";
 import { defaultZaloSend, type ZaloSendFn } from "./zalo-delivery";
+import { recordSendFailure }               from "./send-failure";
 
 const SVC = "workflow:return-reminder";
 
@@ -110,9 +111,8 @@ export async function handleReturnReminder(
     sendSucceeded = true;
     logger.info(SVC, `${event.id} done — return reminder sent`, { msgId });
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
-    await markEventFailed(event.id, error);
-    logger.error(SVC, `${event.id} failed: ${error}`);
+    // Transient failures retry (reset to 'pending'); permanent ones stay 'failed'.
+    await recordSendFailure(event, err);
     return;
   }
 

@@ -45,3 +45,24 @@ describe("renderAlertEmail", () => {
     expect(subject).not.toContain("3 issue");
   });
 });
+
+describe("renderAlertEmail — deduped alert set + recovery notices", () => {
+  test("an explicit alerts override headlines only that subset", () => {
+    const { subject, text } = renderAlertEmail(downReport, CHECKED_AT, {
+      alerts: ["nocodb is DOWN — container not responding"],
+    });
+    expect(subject).toContain("1 issue");
+    expect(text).toContain("nocodb is DOWN");
+  });
+
+  test("with no active alerts but a recovery, subject flips to RECOVERED and lists it", () => {
+    const { subject, text, html } = renderAlertEmail(downReport, CHECKED_AT, {
+      alerts: [],
+      recovered: ["service:nocodb"],
+    });
+    expect(subject).toContain("RECOVERED");
+    expect(text).toContain("Recovered:");
+    expect(text).toContain("service:nocodb");
+    expect(html).toContain("Recovered");
+  });
+});
