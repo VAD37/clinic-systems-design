@@ -17,11 +17,12 @@ but not re-checked during the 2026-07-21 cleanup.
 | `operations/deploy.md` | Prod stack reference: containers, routes, backups, host boot (DR + from-scratch), deploy model, SSH/firewall | CURRENT | 2026-07-21 |
 | `operations/troubleshooting.md` | Known prod gotchas + deliberate trust trade-offs ("is this a bug?" FAQ) | CURRENT | 2026-07-21 |
 
-## architecture/ — current-state architecture (placeholder)
+## architecture/ — current-state architecture
 
 | Path | Purpose | Status | Last verified |
 |---|---|---|---|
-| `architecture/README.md` | Placeholder — current-state architecture rewrite lands here (roadmap Task A.3) | CURRENT | 2026-07-21 |
+| `architecture/overview.md` | Containers, real cron jobs, watchdog layers, typed data-flow diagrams, invariants — replaces the deleted `dev/architecture.md` | CURRENT | 2026-07-21 |
+| `architecture/README.md` | Directory index | CURRENT | 2026-07-21 |
 
 ## services/ — per-service contracts
 
@@ -61,7 +62,9 @@ but not re-checked during the 2026-07-21 cleanup.
 | `dev/audit.md` | File:line defect register from the 2026-07 review (OBS/DEL/DATA/ERR/CRAWL) | CURRENT | per-ID verification pending |
 | `dev/system-design-review.md` | Narrative staff-level reliability review (point-in-time) | HISTORICAL | — |
 | `dev/migration-do.md` | One-time GCP→(DO)→clinic-0 migration runbook + actual-outcome record | HISTORICAL | 2026-07-21 |
-| `dev/architecture.md` | Old architecture doc — fictional cron table + workflow model | STALE-DO-NOT-TRUST | 2026-07-21 (stamped) |
+
+(`dev/architecture.md` — the old fictional architecture doc — was **deleted** 2026-07-21;
+its replacement is `architecture/overview.md`.)
 
 ## clinic/ — clinic operational content
 
