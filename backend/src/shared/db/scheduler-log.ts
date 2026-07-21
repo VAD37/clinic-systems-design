@@ -70,6 +70,27 @@ export async function getLastJobRun(jobName: JobName): Promise<SchedulerRunLog |
 }
 
 /**
+ * Return the most recent *successful* (ok = true) log row for the job, or null if
+ * it has never succeeded. Unlike getLastJobRun, a stream of recent failures does
+ * NOT hide the last good run — this is what the healthcheck keys the crawler
+ * freshness check off, so a job that runs every tick but fails every time can't
+ * masquerade as healthy (the 29-day headed-browser outage).
+ */
+export async function getLastSuccessfulJobRun(jobName: JobName): Promise<SchedulerRunLog | null> {
+  const res = await query<RawRow>(
+    `SELECT id, job_name, started_at, finished_at, ok, duration_ms, summary, error_msg
+       FROM scheduler_run_log
+      WHERE job_name = $1
+        AND ok = true
+      ORDER BY started_at DESC
+      LIMIT 1`,
+    [jobName],
+  );
+  const row = res.rows[0];
+  return row ? rowToLog(row) : null;
+}
+
+/**
  * Return job names whose last successful run started more than `threshold_ms` ago,
  * or which have never run at all.
  *

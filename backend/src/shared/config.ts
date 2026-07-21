@@ -10,6 +10,7 @@
  */
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { resolveHeadless } from "./headless";
 
 const _isProd = process.env["NODE_ENV"] === "production";
 const _envFile = _isProd ? ".env.production" : ".env.dev";
@@ -34,6 +35,11 @@ function optional(key: string, fallback: string): string {
 }
 
 const nodeEnv = optional("NODE_ENV", "development");
+
+// Headed Chromium needs an X server; in a headless container a headed launch
+// aborts and takes the whole crawler down. Honour headed only with a real
+// DISPLAY, else force headless. See shared/headless.ts for the incident context.
+const _headless = resolveHeadless(process.env["CRAWLER_HEADLESS"], process.env["DISPLAY"]);
 
 export const config = {
   app: {
@@ -67,7 +73,10 @@ export const config = {
     username:    () => required("VIETMIS_USER"),   // lazy — only throws when crawler runs
     password:    () => required("VIETMIS_PASS"),
     sessionFile: optional("VIETMIS_SESSION_FILE", ".vietmis-session.json"),
-    headless:    optional("CRAWLER_HEADLESS", "true") !== "false",
+    headless:    _headless.headless,
+    // True when CRAWLER_HEADLESS=false was set but no DISPLAY exists, so we
+    // overrode to headless. browser.ts logs a one-line warning when this is set.
+    headlessForced: _headless.forced,
   },
 
   minio: {
@@ -118,6 +127,11 @@ export const config = {
   healthcheck: {
     enabled:             optional("HEALTHCHECK_ENABLED", "false") === "true",
     alertEmail:          optional("HEALTHCHECK_ALERT_EMAIL", ""),
+    // Alert if NOT a single patient notification (prescription / return-reminder /
+    // post-checkup) has sent successfully in this many days — catches a silently
+    // starved send pipeline. A trailing 7d window always spans a full work week,
+    // so weekend quiet doesn't false-alarm. Tune up for genuinely low-volume weeks.
+    notifySilenceDays:   Number(optional("HEALTHCHECK_NOTIFY_SILENCE_DAYS", "7")),
     // Healthchecks.io dead-man's-switch — pinged on every completed run. Empty = disabled.
     pingUrl:             optional("HEALTHCHECK_PING_URL", ""),
     // Internal probe targets (container DNS on prodnet). Defaults match docker-compose.prod.yml.

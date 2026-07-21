@@ -52,8 +52,12 @@ export interface HealthInput {
   nowMs: number;
   /** One per container/service probed over the internal network. */
   services: ServiceProbe[];
-  /** Last incremental-refresh run start (any status) from scheduler_run_log; null = never ran. */
-  crawler: { lastRunStartedAtMs: number | null };
+  /** Start (ms) of the last *successful* incremental refresh; null = never succeeded.
+   *  Keyed off success (not any run) so a crawler that runs but fails every time —
+   *  the headed-browser incident — can't read as fresh. */
+  crawler: { lastSuccessStartedAtMs: number | null };
+  /** Patient-notification activity: start (ms) of the last *successful* send. */
+  notify: { lastSuccessfulSendAtMs: number | null };
   zalo: {
     delivered24h: number;
     failed24h: number;
@@ -75,6 +79,8 @@ export interface HealthThresholds {
   zaloFailRateDown: number;
   /** No *successful* token refresh within this window = the every-4h cron is failing. */
   tokenRefreshStaleDownMs: number;
+  /** No *successful* patient notification within this window = send pipeline starved. */
+  notifySilenceDownMs: number;
   /** Backstop: token closer than this to expiry = serious, regardless of cron state. */
   tokenDownMs: number;
   /** Token closer than this (but beyond tokenDownMs) = warning only. */
@@ -85,6 +91,7 @@ export interface HealthThresholds {
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
 
 export const DEFAULT_THRESHOLDS: HealthThresholds = {
   crawlerStaleMs: 45 * MIN, // same window as services/scheduler/liveness.ts REFRESH_STALE_MS
@@ -94,6 +101,9 @@ export const DEFAULT_THRESHOLDS: HealthThresholds = {
   // always ~21–25h out — expiry alone can't distinguish healthy from failing.
   // Key the "refresh is failing" signal off the cron instead: ~2 missed 4h cycles.
   tokenRefreshStaleDownMs: 9 * HOUR,
+  // A trailing 7d window always spans a full work week, so genuinely quiet
+  // weekends don't false-alarm. Operators tune via HEALTHCHECK_NOTIFY_SILENCE_DAYS.
+  notifySilenceDownMs: 7 * DAY,
   tokenDownMs: 3 * HOUR,  // backstop only: just above the scheduler's 2h "sends break" line
   tokenWarnMs: 6 * HOUR,
   resetMaxUptimeSeconds: 26 * 3600, // a day's restart + slack
@@ -107,22 +117,47 @@ function classifyServices(services: ServiceProbe[]): HealthCheck[] {
   }));
 }
 
-function classifyCrawler(lastRunStartedAtMs: number | null, nowMs: number, staleMs: number): HealthCheck {
-  // Mirrors isRefreshWedged in services/scheduler/liveness.ts: a hung run writes
-  // no row, so "no recent completed run" is the wedge signal. No history = boot,
-  // covered by the container start_period — treat as ok.
-  if (lastRunStartedAtMs === null) {
-    return { name: "crawler", severity: "ok", detail: "no refresh history yet (just started)" };
+function classifyCrawler(lastSuccessStartedAtMs: number | null, nowMs: number, staleMs: number): HealthCheck {
+  // Keyed off the last *successful* refresh, so both failure modes are caught:
+  // a wedged run (writes no row → time doesn't advance) AND a fast-failing run
+  // (writes a failure row every tick but never a success). No success history =
+  // boot, covered by the container start_period — treat as ok.
+  if (lastSuccessStartedAtMs === null) {
+    return { name: "crawler", severity: "ok", detail: "no successful refresh history yet (just started)" };
   }
-  const ageMin = Math.round((nowMs - lastRunStartedAtMs) / MIN);
-  if (nowMs - lastRunStartedAtMs > staleMs) {
+  const ageMin = Math.round((nowMs - lastSuccessStartedAtMs) / MIN);
+  if (nowMs - lastSuccessStartedAtMs > staleMs) {
     return {
       name: "crawler",
       severity: "down",
-      detail: `crawler likely wedged — last incremental refresh completed ${ageMin} min ago`,
+      detail: `crawler broken — last SUCCESSFUL incremental refresh ${ageMin} min ago (wedged or failing every run)`,
     };
   }
   return { name: "crawler", severity: "ok", detail: `crawler refreshed ${ageMin} min ago` };
+}
+
+function classifyNotificationSilence(
+  lastSuccessfulSendAtMs: number | null,
+  nowMs: number,
+  silenceMs: number,
+): HealthCheck {
+  // No send history at all = a fresh deploy / empty DB, not a proven outage — warn
+  // (visible on the board) but don't page. Once anything has sent, a gap longer
+  // than the window means the whole pipeline (crawler → workflow → Zalo) is starved.
+  if (lastSuccessfulSendAtMs === null) {
+    return { name: "notify-activity", severity: "warn", detail: "no successful patient notification on record yet" };
+  }
+  const age = nowMs - lastSuccessfulSendAtMs;
+  if (age > silenceMs) {
+    const ageDays = Math.floor(age / DAY);
+    return {
+      name: "notify-activity",
+      severity: "down",
+      detail: `no patient notification sent in ${ageDays}d — the send pipeline (crawler → workflow → Zalo) may be broken`,
+    };
+  }
+  const ageH = Math.round(age / HOUR);
+  return { name: "notify-activity", severity: "ok", detail: `last patient notification ${ageH}h ago` };
 }
 
 function classifyZaloToken(
@@ -203,9 +238,10 @@ export function buildHealthReport(
 ): HealthReport {
   const checks: HealthCheck[] = [
     ...classifyServices(input.services),
-    classifyCrawler(input.crawler.lastRunStartedAtMs, input.nowMs, t.crawlerStaleMs),
+    classifyCrawler(input.crawler.lastSuccessStartedAtMs, input.nowMs, t.crawlerStaleMs),
     classifyZaloToken(input.zalo.tokenExpiresAtMs, input.zalo.refresh, input.nowMs, t),
     classifyZaloDelivery(input.zalo.delivered24h, input.zalo.failed24h, t),
+    classifyNotificationSilence(input.notify.lastSuccessfulSendAtMs, input.nowMs, t.notifySilenceDownMs),
   ];
 
   // Only meaningful when we could read the scheduler's uptime; if not, the

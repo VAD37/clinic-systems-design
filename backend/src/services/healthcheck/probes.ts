@@ -13,7 +13,7 @@
 
 import Redis from "ioredis";
 import { query } from "../../db/client";
-import { getLastJobRun } from "../../shared/db/scheduler-log";
+import { getLastSuccessfulJobRun } from "../../shared/db/scheduler-log";
 import { getTokenExpiry } from "../../shared/zalo/auth";
 import type { HealthInput, ServiceProbe, ZaloRefreshInput } from "./report";
 
@@ -104,10 +104,26 @@ export async function probeScheduler(
 
 // ── SQL collectors ──────────────────────────────────────────────────────────
 
-/** Start time (ms) of the most recent incremental-refresh run, any status; null = never ran. */
-export async function getCrawlerLastRunMs(): Promise<number | null> {
-  const last = await getLastJobRun("cron-incremental-prescription-refresh");
+/** Start time (ms) of the last *successful* incremental-refresh run; null = never succeeded.
+ *  Success-only so a crawler that runs every tick but fails every time (the headed-browser
+ *  outage) does not read as fresh. */
+export async function getCrawlerLastSuccessMs(): Promise<number | null> {
+  const last = await getLastSuccessfulJobRun("cron-incremental-prescription-refresh");
   return last ? last.started_at.getTime() : null;
+}
+
+/** Epoch ms of the last *successful* patient notification (any messaging event type);
+ *  null = none ever sent. Drives the notification-silence alert. */
+export async function getLastNotificationSuccessMs(): Promise<number | null> {
+  const res = await query<{ last_ms: string | null }>(
+    `SELECT EXTRACT(EPOCH FROM MAX(COALESCE(executed_at, created_at))) * 1000 AS last_ms
+       FROM patient_workflow_events
+      WHERE event_type = ANY($1)
+        AND status = 'done'`,
+    [MESSAGING_EVENT_TYPES],
+  );
+  const raw = res.rows[0]?.last_ms;
+  return raw !== null && raw !== undefined ? Number(raw) : null;
 }
 
 export interface Zalo24hCounts {
@@ -197,8 +213,9 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
     probeScheduler(targets.schedulerHealthUrl),
   ]);
 
-  const [lastRunStartedAtMs, zalo, tokenExpiresAtMs, refresh] = await Promise.all([
-    getCrawlerLastRunMs().catch(() => null),
+  const [lastSuccessStartedAtMs, notifyLastSuccessMs, zalo, tokenExpiresAtMs, refresh] = await Promise.all([
+    getCrawlerLastSuccessMs().catch(() => null),
+    getLastNotificationSuccessMs().catch(() => null),
     getZalo24hCounts().catch((): Zalo24hCounts => ({ delivered: 0, failed: 0 })),
     getTokenExpiryMs().catch(() => null),
     getZaloRefreshStatus().catch(
@@ -218,7 +235,8 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
   return {
     nowMs: Date.now(),
     services,
-    crawler: { lastRunStartedAtMs },
+    crawler: { lastSuccessStartedAtMs },
+    notify: { lastSuccessfulSendAtMs: notifyLastSuccessMs },
     zalo: {
       delivered24h: zalo.delivered,
       failed24h: zalo.failed,
