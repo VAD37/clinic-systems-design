@@ -44,6 +44,10 @@ log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 # ── 1. Dump databases ────────────────────────────────────────────────────────
 
 mkdir -p "$DAILY_DIR"
+# Ensure the monthly parent exists too — step 4's `find .../monthly` runs under
+# `set -e` and aborts the whole script (before the R2 upload) on a fresh host
+# where no monthly snapshot has been promoted yet.
+mkdir -p "$BACKUP_DIR/postgres/monthly"
 log "Dumping databases to $DAILY_DIR"
 
 for DB in $DATABASES; do
