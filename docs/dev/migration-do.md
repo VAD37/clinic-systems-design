@@ -16,11 +16,11 @@ Only the host and its IP change.
 > **Actual outcome (2026-07-21):** the live migration went to the **home clinic-0** server
 > (VNPT/Vietnam egress), not DigitalOcean — this DO runbook is retained as the generic
 > host-move procedure. clinic-0 is now serving prod (all containers healthy, DB+MinIO restored,
-> crawler working headless). Open items from the cutover:
-> 1. **Zalo re-auth pending** — refresh failed `[-14014] Invalid refresh token`; needs a fresh token from API Explorer.
-> 2. **GCP VM still needs a Console stop** — it OOM-wedged during an auto-deploy rebuild and is unreachable by SSH; stop it to remove split-brain risk.
-> 3. **R2 off-site backup still broken** (403, never succeeded).
-> 4. **clinic-0 has no auto-deploy timer** — deploys are manual (`git pull && make secrets-decrypt && make prod-deploy`).
+> crawler working headless). Cutover items:
+> 1. ✅ **Zalo re-auth done** — fresh token pair from API Explorer accepted; access token valid, refresh_token rotating on boot.
+> 2. ✅ **GCP VM stopped** (2026-07-21) — old host killed; no more split-brain risk on the Cloudflare tunnel. clinic-0 is the sole prod host.
+> 3. ✅ **R2 off-site backup fixed** (2026-07-21) — root cause was two-fold: object-scoped R&W token can't do rclone's bucket pre-check (→ `RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true`), and `backup.sh` aborted at the monthly-rotation `find` on a fresh host before the upload ran (→ `mkdir -p …/monthly` up front). Verified: daily + weekly objects land in `r2:clinic-backups/db/`.
+> 4. ✅ **clinic-0 auto-deploy installed** (2026-07-21) — `clinic-deploy.timer` enabled, fires every 2 min. Note: `make prod-deploy` only rebuilds `backend-*` + `autoheal`; `backup`/infra changes need a manual `docker compose build`.
 
 ---
 

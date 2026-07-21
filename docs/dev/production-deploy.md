@@ -14,8 +14,11 @@ capped at 1.28 GB (Playwright/Chromium crawl) and NocoDB at 512 MB; 2 GB OOM-kil
 
 > **Current production host (2026-07-21): clinic-0** (home server, `clinic-0` / `clinic-0`,
 > aarch64, 4 GB + 6 GB swap, Vietnam egress). Migrated off the GCP VM — see `migration-do.md`.
-> clinic-0 runs from master but has **no auto-deploy timer yet**, so deploys are manual:
-> `cd ~/clinic-backend && git pull && make secrets-decrypt && make prod-deploy`.
+> clinic-0 **auto-deploys from master** via the `clinic-deploy.timer` (every 2 min → pull →
+> `make secrets-decrypt` → `make prod-deploy`; log at `~/clinic-backend/logs/auto-deploy.log`).
+> Caveat: `make prod-deploy` rebuilds only `backend-{api,scheduler,zalo}` + `autoheal`. Changes to
+> the `backup` container or infra (db/redis/nocodb/minio/traefik/cloudflared) are **not** auto-picked-up —
+> rebuild those by hand, e.g. `docker compose -f docker-compose.prod.yml --env-file .env.production build backup && … up -d --force-recreate backup`.
 
 ---
 
