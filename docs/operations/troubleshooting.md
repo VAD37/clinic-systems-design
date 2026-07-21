@@ -11,6 +11,13 @@ Known issues, deliberate trust trade-offs, and platform quirks that have caught 
 
 ## Zalo Graph API returns `error=-501` from production
 
+> **Host-identity update (2026-07-21):** this entry was written for the former GCP host
+> (non-Vietnam egress, stopped 2026-07-21). The current prod host is **clinic-0** with
+> VNPT/Vietnam egress, so the `-501` geo-block should no longer trigger — but this has not
+> been re-verified live, and `/appointments` deliberately stays in soft-auth mode either way
+> (see next entry). Keep this entry: it explains the historical signature and what to check
+> if the host ever moves to non-Vietnam egress again.
+
 **Symptom**
 
 ```
@@ -22,7 +29,7 @@ Known issues, deliberate trust trade-offs, and platform quirks that have caught 
 
 **Cause — geographic, not auth**
 
-The GCP VM's egress IP is outside Vietnam. Zalo restricts personal-info Graph endpoints (`graph.zalo.me/v2.0/me`, `graph.zalo.me/v2.0/me/info`) to Vietnam-egress traffic. The token, app secret, and `appsecret_proof` are all correct — the request is just being geo-blocked.
+The former GCP VM's egress IP was outside Vietnam. Zalo restricts personal-info Graph endpoints (`graph.zalo.me/v2.0/me`, `graph.zalo.me/v2.0/me/info`) to Vietnam-egress traffic. The token, app secret, and `appsecret_proof` are all correct — the request is just being geo-blocked.
 
 **Which APIs are affected**
 
@@ -73,7 +80,7 @@ Trust model on this endpoint:
 
 **Why**
 
-The GCP host is geo-blocked from `graph.zalo.me` (see above). Operator decision on 2026-05-08: bookings must land regardless. Verbatim: *"allow anyone to call appointments API endpoints, much less security checks that I accept."*
+The GCP-era host was geo-blocked from `graph.zalo.me` (see above). Operator decision on 2026-05-08: bookings must land regardless. Verbatim: *"allow anyone to call appointments API endpoints, much less security checks that I accept."* The decision stands on the current clinic-0 host — do not restore strict auth without an explicit operator call, even though the geo-block itself should be gone.
 
 **How to apply**
 

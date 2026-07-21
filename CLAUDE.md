@@ -20,17 +20,18 @@ When entering any service or package directory, read all `*.md` files there befo
 
 ## Server access & deploy model
 
-- **Production host:** GCP VM, SSH alias `clinic-0` (config in `~/.ssh/config`). Hostname `clinic-0`. Older docs that say "RPI4" are stale — the stack moved to GCP.
-- **Deploy is GitHub-pull:** the server is configured to auto-pull commits from this repo's default branch and redeploy. The server has **read-only / pull permission only** — it cannot push back.
+- **Production host (since 2026-07-21): clinic-0** — home Raspberry Pi 5 server (`clinic-0` / `clinic-0`, aarch64, 4 GB RAM + 6 GB swap, VNPT/Vietnam egress). The former GCP VM (`clinic-0`, `clinic-0`) was **stopped on 2026-07-21** — any doc that says "prod is GCP" or "RPI mentions are stale" is inverted; see `docs/dev/migration-do.md` for the cutover record. `docs/operations/deploy.md` is the authoritative stack reference.
+- **Deploy is GitHub-pull, automatic:** the `clinic-deploy.timer` systemd unit on clinic-0 polls `origin/master` every 2 min → `git pull --ff-only` → `make secrets-decrypt` → `make prod-deploy`. Log: `~/clinic-backend/logs/auto-deploy.log`. The server has **read-only / pull permission only** — it cannot push back. Caveat: `make prod-deploy` rebuilds only `backend-{api,scheduler,zalo}` + `autoheal`; changes to the `backup` container or infra services (db/redis/nocodb/minio/traefik/cloudflared) need a manual `docker compose build` + `up -d --force-recreate` on the host.
 - **All edits go through this repo.** Config changes, env/secret changes (via SOPS), Dockerfile changes, schema changes — commit them here and push. Never edit files directly on the server; the next pull would clobber them and the change wouldn't be reproducible.
 - **Schedule changes (cron expressions, intervals) require a code change + commit + redeploy** — they are no longer DB-overridable. Notification on/off and work hours stay live-editable in NocoDB / `settings` + `clinic_config`.
 - **Prod-state SSH reads** (querying live DB, inspecting containers) require explicit user approval each time — the harness gates them.
+- **Raspberry Pi memory-cgroup gotcha:** Pi firmware boots with `cgroup_disable=memory`, silently discarding every `mem_limit`. clinic-0 was fixed 2026-07-21 (`cgroup_enable=memory cgroup_memory=1` in `/boot/firmware/cmdline.txt`). Details in `docs/operations/deploy.md`.
 
 ## Current state — overrides for stale items
 
-- **Production is live** on GCP (Cloudflare Tunnel → Traefik → containers). AGENTS.md still says "Phase 2 — all Zalo work uses `clinic_test` until validated"; that gating is no longer in effect. Production paths run against `clinic`. `clinic_test` exists only for integration tests.
+- **Production is live** on clinic-0 (Cloudflare Tunnel → Traefik → containers). AGENTS.md still says "Phase 2 — all Zalo work uses `clinic_test` until validated"; that gating is no longer in effect. Production paths run against `clinic`. `clinic_test` exists only for integration tests.
 - **Authentik / OIDC / forward-auth was removed** from `docker-compose.prod.yml`. The OIDC vars in `.env.example.prod` and `.env.production` are residue — do not wire them up.
-- **Production stack** (`docker-compose.prod.yml`): Postgres, Redis, NocoDB, MinIO, Traefik, Cloudflare Tunnel (cloudflared), backup (cron + rclone → R2), `backend-api`, `backend-scheduler`. `backend-zalo` is built but gated behind `profiles: [disabled]`.
+- **Production stack** (`docker-compose.prod.yml`): Postgres, Redis, NocoDB, MinIO, Traefik, Cloudflare Tunnel (cloudflared), backup (cron + rclone → R2), autoheal (restarts `backend-scheduler` on unhealthy), `backend-api`, `backend-scheduler`. `backend-zalo` is built but gated behind `profiles: [disabled]`.
 - **Public routes**: `pk.${DOMAIN}` → NocoDB; `pk.${DOMAIN}/miniapp/*` → `backend-api` (Traefik strips `/miniapp`); `pks3.${DOMAIN}` → MinIO S3 API. `backend-scheduler` has no public route — internal `/health` and `/health/zalo-token` only.
 - **Env files**: `shared/config.ts` loads `.env.dev` by default and `.env.production` when `NODE_ENV=production`, both from the repo root. There is no plain `.env`. Production secrets are also committed encrypted as `secrets.production.env` (SOPS + age, recipients in `.sops.yaml`). The trailing `.env` lets SOPS auto-detect dotenv format so VS Code SOPS extensions can edit it directly.
 
@@ -41,13 +42,15 @@ The Makefile is **infra-only** (Docker compose orchestration). All app commands 
 ### Make targets that exist
 
 ```
-make secrets-encrypt    # .env.production -> secrets.production.env (commit the encrypted file)
-make secrets-decrypt    # secrets.production.env -> .env.production (run on clinic-0 before deploy)
-make secrets-edit       # in-place edit of secrets.production.env via $EDITOR
-make prod-setup         # one-shot prod bring-up on RPI
-make prod-deploy        # rebuild + restart backend-zalo, backend-scheduler, backend-api
-make prod-deploy-api    # rebuild + restart backend-api only
-make prod-cache-bust    # DEL clinic:config:v1 in Redis
+make secrets-encrypt       # .env.production -> secrets.production.env (commit the encrypted file)
+make secrets-decrypt       # secrets.production.env -> .env.production (runs on the prod host before deploy)
+make secrets-edit          # in-place edit of secrets.production.env via $EDITOR
+make prod-setup            # one-shot prod bring-up on a fresh host
+make prod-deploy           # rebuild + restart backend-zalo, backend-scheduler, backend-api, autoheal
+make prod-deploy-api       # rebuild + restart backend-api only
+make prod-cache-bust       # DEL clinic:config:v1 in Redis (⚠ code caches v2 — see docs/dev/must-fix.md M15)
+make prod-backup-now       # run the Postgres backup immediately
+make prod-healthcheck-now  # run the daily health report now (--force-email to smoke-test SMTP)
 ```
 
 There is no dev compose stack any more. Local dev runs `cd backend && npm run dev` (tsx watch on `src/index.ts`) against an externally-provided Postgres/NocoDB/MinIO/Redis.

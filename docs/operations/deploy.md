@@ -86,11 +86,12 @@ re-scrapable from vietmis and are *not* in the backup job.
 | Local monthly | `<repo>/backups/postgres/monthly/YYYYMM/` | 90 d |
 | Off-site (disaster) | Cloudflare **R2** `r2:clinic-backups/db/daily/YYYYMMDD/` and `.../weekly/YYYY-Www/` | R2 lifecycle: daily 30 d, weekly 84 d |
 
-> ⚠ **Known issue (2026-07-21): the R2 upload leg is failing with `AccessDenied 403` and
-> has never succeeded** — every nightly run writes the local copy fine, then errors on R2.
-> Until the R2 API token is fixed (see `docs/dev/migration-do.md` → *Fix R2 off-site backup*),
-> **the only off-site copy is whatever you `scp` off the host manually.** Fix before relying
-> on R2 for disaster recovery.
+> **R2 upload history:** the R2 leg failed `AccessDenied 403` on every run until
+> **2026-07-21**, when it was fixed (object-scoped token + `RCLONE_CONFIG_R2_NO_CHECK_BUCKET`
+> + monthly-dir creation — see `docs/dev/migration-do.md` → cutover item 3; verified daily +
+> weekly objects landing in `r2:clinic-backups/db/`). There are **no R2 copies from before
+> that date** — do not expect historical off-site dumps. A restore rehearsal from R2 has not
+> been done yet (tracked in `docs/dev/must-fix.md` R10).
 
 - **Cadence:** nightly **23:00 VN** (crond inside `clinic_backup`).
 - **Typical sizes:** `clinic.sql.gz` ~2.5 MB, `noco.sql.gz` ~80 KB.
@@ -247,7 +248,8 @@ $COMPOSE up -d      /  $COMPOSE down
 ## SSH access & firewall
 
 - **SSH is key-based**, `IdentitiesOnly yes`. Access is gated by which machine holds the
-  private key. Alias in `~/.ssh/config` (`clinic-0` today, `do-clinic` after the move).
+  private key. Alias in `~/.ssh/config` (`clinic-0` for the current clinic-0 host; the old
+  `clinic-0` alias points at the stopped GCP VM and is dead).
 - **Host firewall — critical.** Compose binds Postgres `5432`, NocoDB `8010`, MinIO
   `9000/9001` to `0.0.0.0` for Tailscale reach. The host firewall MUST block these from the
   public internet:

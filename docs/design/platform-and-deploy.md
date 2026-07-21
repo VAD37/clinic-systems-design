@@ -20,10 +20,11 @@ and [`../operations/troubleshooting.md`](../operations/troubleshooting.md) are t
 
 ## Topology (the container/service map)
 
-**Host:** a single GCP VM — SSH alias `clinic-0`, hostname `clinic-0`.
-(Compose headers and older docs still say "RPI4/RPI5"; that is stale — the stack moved to
-GCP. The clinic-0 age recipient in `.sops.yaml` is a decrypt key, not a host.) One node, one
-Compose file: `docker-compose.prod.yml`.
+**Host:** a single small host — since 2026-07-21 the **clinic-0** home server (`clinic-0` /
+`clinic-0`, aarch64, Vietnam egress); the former GCP VM (`clinic-0`) was stopped at
+cutover (see [`../dev/migration-do.md`](../dev/migration-do.md) — host identity per
+[`../operations/deploy.md`](../operations/deploy.md), which wins on infra facts). The
+design is host-agnostic: one Debian node, one Compose file: `docker-compose.prod.yml`.
 
 | Container | Image / build target | Role | Public? |
 |---|---|---|---|
@@ -61,7 +62,7 @@ Traefik routes by Host header + path prefix using Docker labels:
 `backend-scheduler` has **no public route** — it exposes `/health`, `/health/liveness`, and
 `/health/zalo-token` on the internal port only, reachable at `http://backend-scheduler:3001`
 inside `prodnet`. The Traefik dashboard is not routed publicly; reach it via SSH port-forward
-(`ssh -L 8080:localhost:8080 clinic-0`). Internal service-to-service traffic (api→Redis,
+(`ssh -L 8080:localhost:8080 <prod-host>`). Internal service-to-service traffic (api→Redis,
 scheduler→MinIO, everyone→Postgres) uses container DNS names and never touches Traefik.
 
 ## Secrets (SOPS + age)
