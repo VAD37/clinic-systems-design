@@ -5,3 +5,4 @@ creation_rules:
           - age1dj6prryzzftqywek4f7jl99sm8tfz7m9ktg5gryfde7rtkn86grsth3esh # dev box
           - age1c08h0n45yyf259qh6z57gpzafmls2lxkghwsn7067lea5eny9vsssx75jf # clinic-0 (prod host)
           - age1062wdpuh3fy8twc8k0q67g0gfsxvaa4yha2jvh3jfhg44mza742qrv9xjm # prod host
+          - age1q3zaaru7jrmulpp4ktqlwskjw47hmxxwm5pju927u9w4n5fytqjq49ghlz # clinic-0 (prod host)
