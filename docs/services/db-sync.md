@@ -5,6 +5,8 @@ description: Service contract for the pure database write layer — accepts type
 
 # DB-Sync Service
 
+> Status: CURRENT — verified 2026-07-21 (file map checked against `backend/src/services/db-sync/`; API sections not line-verified)
+
 Typed structs → SQL. Pure database write layer.
 
 **Rule: zero Playwright imports.** Every function accepts TypeScript types and writes to Postgres or MinIO. It has no knowledge of browsers, page navigation, or session state.
@@ -21,6 +23,7 @@ Typed structs → SQL. Pure database write layer.
 | `upsert-prescriptions.ts` | Write prescriptions + medicines to DB. |
 | `minio.ts` | MinIO upload helpers — `uploadFile`, `uploadBuffer`, `ensureBucket`. |
 | `clients.ts` | `syncClientsFromVietmis()` — periodic client demographics sync from vietmis_patients. |
+| `noco-client.ts` | NocoDB upload helper — `uploadPatientPhoto()` posts a thumbnail to NocoDB `/storage/upload`, returns the attachment array for `clients.profile_photo`. |
 
 ---
 

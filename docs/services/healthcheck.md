@@ -1,5 +1,7 @@
 # Service: healthcheck (daily health report + alerting)
 
+> Status: CURRENT — verified 2026-07-21 (wiring spot-checked: `HEALTHCHECK_ENABLED` defaults **false** in compose; cron `0 0 * * *` UTC = 07:00 VN inside `backend-api`; `/health/report` served by `index-api.ts`)
+
 **Role:** Once a day, answer "is production healthy?" and email the operator only
 when something is seriously broken. Lives **inside `backend-api`** (not a separate
 container) so it observes the scheduler/crawler *from outside* — the failure mode

@@ -5,6 +5,8 @@ description: Senior-level system-design & reliability review of clinic-backend �
 
 # System Design Review — clinic-backend
 
+> Status: HISTORICAL — point-in-time review (2026-07). Actionable findings are tracked in [`audit.md`](audit.md) and [`must-fix.md`](must-fix.md); the narrative here is not updated as fixes land.
+
 _A staff-level reliability & data-design audit. Every claim is anchored to `file:line`.
 Framing borrowed from Kleppmann, **Designing Data-Intensive Applications** (DDIA), and
 Vitillo, **Understanding Distributed Systems** (UDS)._

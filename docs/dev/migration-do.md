@@ -5,6 +5,8 @@ description: One-time runbook to migrate the clinic-backend production stack fro
 
 # Migration runbook — GCP → DigitalOcean
 
+> Status: HISTORICAL — one-time runbook. The actual 2026-07-21 migration went to **clinic-0**, not DigitalOcean (see the outcome note below); retained as the generic host-move procedure.
+
 One-time move of the whole production stack from the GCP VM (`203.0.113.10`) to a
 DigitalOcean droplet. It is a **lift-and-shift**: same `docker-compose.prod.yml`,
 same images, same Cloudflare Tunnel token and hostnames, same SOPS/git-pull deploy.

@@ -5,6 +5,8 @@ description: System 8 — the single-node platform: Docker Compose topology, Tra
 
 # System 8 — Platform & Deploy
 
+> Status: TARGET-DESIGN (design of record, not current state)
+
 **Read after [`readme.md`](readme.md).**
 
 ## Role

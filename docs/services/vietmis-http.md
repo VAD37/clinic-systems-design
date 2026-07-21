@@ -5,6 +5,8 @@ description: Browser-free, type-safe HTTP client for clinic.vietmis.vn — HTTP 
 
 # Vietmis-HTTP Service
 
+> Status: CURRENT — verified 2026-07-21. Note: built and parity-verified, but **not yet wired into any cron** — the scheduler still uses Playwright for all jobs (see `docs/dev/must-fix.md` G8).
+
 Type-safe client that extracts vietmis data — and logs in — **without a browser**.
 Login replays the WebForms login form over `fetch` to obtain the `__s__` identity cookie;
 every data read is a plain authenticated `fetch`. Headless Chromium is kept only as a

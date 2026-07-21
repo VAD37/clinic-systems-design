@@ -5,6 +5,8 @@ description: System 5 — the public Express API for the Zalo mini app: clinic d
 
 # System 5 — Public API
 
+> Status: TARGET-DESIGN (design of record, not current state)
+
 **Read after [`readme.md`](readme.md) and [`data-and-contracts.md`](data-and-contracts.md).**
 
 ## Role

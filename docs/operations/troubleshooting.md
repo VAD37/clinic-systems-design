@@ -5,6 +5,8 @@ description: Known production gotchas, weird-but-intentional behavior, and "is t
 
 # Troubleshooting / FAQ
 
+> Status: CURRENT — verified 2026-07-21. On failure behavior, this doc wins.
+
 Known issues, deliberate trust trade-offs, and platform quirks that have caught contributors off-guard. Read this before chasing a bug that matches one of these signatures.
 
 ---

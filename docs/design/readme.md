@@ -5,6 +5,8 @@ description: Official target architecture for clinic-backend — the systems, th
 
 # clinic-backend — Target System Design
 
+> Status: TARGET-DESIGN (design of record, not current state)
+
 **Status:** design of record. **Approach:** evolution to target state, not a rewrite.
 **Companion:** [`../dev/audit.md`](../dev/audit.md) (defects this design removes) ·
 [`../dev/system-design-review.md`](../dev/system-design-review.md) (why).

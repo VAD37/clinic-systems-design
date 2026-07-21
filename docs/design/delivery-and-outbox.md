@@ -5,6 +5,8 @@ description: System 4 — the transactional outbox and durable worker that deliv
 
 # System 4 — Delivery (Outbox)
 
+> Status: TARGET-DESIGN (design of record, not current state)
+
 **Read after [`readme.md`](readme.md) and [`data-and-contracts.md`](data-and-contracts.md).**
 
 ## Role

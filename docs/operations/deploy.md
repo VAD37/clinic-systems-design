@@ -5,6 +5,8 @@ description: Production stack reference for clinic-backend — where backups liv
 
 # Production Deployment
 
+> Status: CURRENT — verified 2026-07-21. On infra facts, this doc wins.
+
 Steady-state reference for the clinic-backend production stack. For the one-time
 GCP → DigitalOcean move see `docs/dev/migration-do.md`.
 
