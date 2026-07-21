@@ -30,9 +30,11 @@ timers or send messages; it defines the *shapes* and *guarantees* those systems 
 |---|---|---|
 | `clients` | Ingestion, API | Patient identity + derived `tags` fast-scan cache |
 | `vietmis_patients` / `_prescriptions` / `_medicines` / `_files` | Ingestion | Scraped clinical records (idempotent upserts) |
-| `patient_workflow_events` | Workflow | Per-patient state machine rows (+ `attempts`, `next_attempt_at`, `last_error`) |
-| `event_attempts` *(new)* | Workflow | Append-only per-attempt audit (fixes DEL-6) |
-| `outbox_messages` *(new)* | Workflow, API, Webhook (producers) / Delivery (consumer) | Durable outbound intent (fixes DEL-2/5, REQ-1) |
+| `patient_workflow_events` | Workflow | Per-patient state machine rows (+ `claimed_at`, `claimed_by`, `last_error` — claim fields only, no retry columns) |
+| `outbox_messages` *(new)* | Workflow, API, Webhook (producers) / Delivery (consumer) | Durable outbound intent — and the **only** retry/backoff/dead-letter machinery (fixes DEL-2/5, REQ-1) |
+| `workflow_state` *(new)* | Workflow | Key-value singletons — `reconcile_watermark` bounds the reconciler backfill |
+| `admin_commands` *(new)* | Webhook (producer) / Scheduler (executor) | Durable admin command queue (sketch in [inbound-webhook.md](inbound-webhook.md)) |
+| `health_state` *(new)* | Observability | Persisted per-dimension health state for transition-only alerting |
 | `zalo_messages` | Delivery | Send audit — **every attempt**, success or fail (fixes DEL-5) |
 | `zalo_contacts` | API, Ingestion | Phone ↔ Zalo UID cache |
 | `miniapp_appointments` | API | Mini-app bookings |
@@ -82,6 +84,47 @@ runtime check can never drift.
 - Keep the good SQL guards (`COALESCE/NULLIF`, regex-`to_timestamp`), but add an explicit
   "clear" path where blanking a field is legitimate (**DATA-8**).
 
+### DDL this design adds (referenced elsewhere, defined here)
+
+The outbox table is canonical in [`readme.md` §5.4](readme.md#54-transactional-outbox-system-4).
+The remaining additions the other docs reference:
+
+```sql
+-- patient_workflow_events: claim + failure-record columns (System 3).
+-- Deliberately NO attempts / next_attempt_at / backoff columns — the one retry
+-- stack lives on outbox_messages (readme §5.3/§5.4). Per-attempt send history
+-- is the zalo_messages audit; there is no event_attempts side-table.
+ALTER TABLE patient_workflow_events
+  ADD COLUMN claimed_at timestamptz,  -- set by the atomic CAS claim; reaper resets stale ones
+  ADD COLUMN claimed_by text,         -- claimer identity (container/pid), for reaper + forensics
+  ADD COLUMN last_error text;         -- most recent failure, human-readable
+
+-- workflow_state: key-value singletons for System 3.
+CREATE TABLE workflow_state (
+  key        text PRIMARY KEY,        -- e.g. 'reconcile_watermark'
+  value      jsonb NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+-- The migration that ships the reconciler seeds reconcile_watermark with the
+-- deploy timestamp, so the first pass cannot backfill historical prescriptions
+-- (see workflow-orchestration.md).
+```
+
+`admin_commands` (System 6 → System 3) is sketched in
+[`inbound-webhook.md`](inbound-webhook.md); `health_state` (System 7) is described in
+[`observability.md`](observability.md). Both are System 2 tables all the same — every schema
+change lands in `db/schema.sql` and applies via `npm run db:init`.
+
+### Retention (append-only ≠ grow-forever)
+
+Pruning policy is deferred to ops, but every append-only table is **bounded by prune, not
+unbounded by design** — one line each:
+
+- `outbox_messages` — prune `sent` rows older than ~90 d; `dead` rows kept until manually resolved.
+- `patient_workflow_events` — kept (it *is* the patient-communication history); prune only behind an archival dump.
+- `zalo_messages` — prune rows older than ~180 d, after the nightly dump has archived them to R2.
+- `scheduler_run_log` — prune rows older than ~90 d; health probes only ever read the last 24 h.
+
 ## Inputs / Outputs
 
 - **Inbound:** typed records from Ingestion; outbox producers from Workflow/API/Webhook;
@@ -110,7 +153,7 @@ TypeScript (`strict`), `pg`, **`zod`** (new — boundary schemas + derived types
 | `as` on external data at 10+ sites | `parse*`/zod at every boundary |
 | pg codes discarded (`db/client.ts:47`) | `AppError{kind:"db",code}` |
 | `null`/`throw` mixed for failure | `Result<T>` + `AppError` |
-| Event status UPDATE-in-place | `+attempts/+next_attempt_at`, `event_attempts` audit |
+| Event status UPDATE-in-place | `+claimed_at/claimed_by/last_error`; per-attempt history in `zalo_messages` |
 | No outbox; fire-and-forget sends | `outbox_messages` (§5.4) |
 | No validation library | `zod` for external boundaries |
 

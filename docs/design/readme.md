@@ -26,8 +26,9 @@ a **public mini-app** for self-service booking.
 **Product goals (the "original vision"):**
 
 1. **Never miss a patient message.** Every prescription notification, return reminder, and
-   post-checkup follow-up that *should* go out, *does* — exactly once, or is visibly flagged
-   if it can't.
+   post-checkup follow-up that *should* go out, *does* — **at least once**, with layered
+   dedup making a duplicate rare (never guaranteed-impossible; see
+   [`delivery-and-outbox.md`](delivery-and-outbox.md)) — or is visibly flagged if it can't.
 2. **Never lose a booking.** A patient who books through the mini app always lands in the
    system, even when upstream identity/verification is degraded.
 3. **Nurses stay in control.** A single, live switch mutes all outbound messages; work-hours
@@ -76,7 +77,7 @@ a **public mini-app** for self-service booking.
                                │  scrape
                                ▼
    ┌───────────────────────────────────────────────────────────────────┐
-   │ 1. INGESTION (Crawler)   Playwright → typed records → DB + MinIO    │
+   │ 1. INGESTION (Crawler)   vietmis-http (fetch) → typed records → DB + MinIO │
    └───────────────────────────────────────────────────────────────────┘
                                │ writes patients / prescriptions / files
                                ▼
@@ -139,7 +140,10 @@ Postgres, one Redis, one MinIO.
 
 1. **Ingestion** scrapes vietmis every 5 min, upserts new prescriptions (idempotent).
 2. **Workflow reconciler** finds prescriptions with no `prescription_delivery` event and
-   creates one — *derived from DB state* (fixes DEL-4), not from scrape-time "new."
+   creates one — *derived from DB state* (fixes DEL-4), not from scrape-time "new." Bounded
+   by the persisted `reconcile_watermark` (initialized to the deploy timestamp) so the first
+   pass cannot backfill every historical prescription — see
+   [`workflow-orchestration.md`](workflow-orchestration.md).
 3. **Workflow** advances the state machine: on due `scheduled_at`, it checks
    `notifications_enabled`, and if on, **enqueues an `outbox_messages` row in the same
    transaction that advances the event** (fixes DEL-1/3/5). If off, it still schedules the
@@ -196,14 +200,20 @@ type Result<T> = { ok: true; value: T } | { ok: false; error: AppError };
 
 ```
 pending ──claim(atomic CAS)──▶ claimed ──run──┬─▶ done ──▶ (create next stage)
-   ▲                                          ├─▶ failed(retryable)  ──backoff──▶ pending
-   │ reaper: claimed older than                └─▶ failed(permanent) ──▶ dead-letter + alert
+   ▲                                          └─▶ failed ──▶ (recorded; reconciler re-drives)
+   │ reaper: claimed older than
    └─ CLAIM_TTL resets to pending             skipped ──▶ (still create next stage)
 ```
-- `patient_workflow_events`: gains `attempts int`, `next_attempt_at timestamptz`,
-  `last_error jsonb`. Claim is `UPDATE…SET status='claimed'…WHERE id=$1 AND status='pending'
-  RETURNING *` (atomic; fixes DEL-1/7). A `reaper` job resets `claimed` older than `CLAIM_TTL`.
-- Per-attempt history appended to an `event_attempts` audit table (fixes DEL-6).
+- `patient_workflow_events`: gains **claim fields only** — `claimed_at timestamptz`,
+  `claimed_by text` — plus `last_error text`. Claim is `UPDATE…SET status='claimed'…WHERE
+  id=$1 AND status='pending' RETURNING *` (atomic; fixes DEL-1/7). A `reaper` job resets
+  `claimed` older than `CLAIM_TTL` — the same job also reaps stale outbox claims (§5.4).
+- **One retry stack.** Events carry **no** `attempts`, `next_attempt_at`, backoff, or
+  dead-letter — all retry machinery lives on `outbox_messages` alone (§5.4). An event
+  `failed` is recorded (`last_error`) but non-terminal: the reconciler re-drives it on its
+  next pass, so event-level retry is cadence-bound, not backoff-scheduled.
+- Per-attempt **send** history lives in the `zalo_messages` audit (every attempt, success or
+  fail — fixes DEL-6); there is no separate `event_attempts` table.
 
 ### 5.4 Transactional outbox (System 4)
 
@@ -229,6 +239,9 @@ CREATE TABLE outbox_messages (
   `sent`/`failed`, records `last_error` (the `AppError`), backs off retryable, dead-letters
   permanent. `dedup_key` = `${aggregate_type}:${aggregate_id}:${stage}` — stable, so a
   re-send is a no-op at the DB and can be passed to Zalo as its idempotency hint.
+- This table is the **only** retry/backoff/dead-letter machinery in the design — event rows
+  (§5.3) carry none. The §5.3 reaper also resets outbox rows stuck in `claimed` longer than
+  `CLAIM_TTL` back to `pending` with `attempts+1`.
 
 ### 5.5 Message envelope (Systems 3/4/5/6 → Zalo)
 
@@ -259,6 +272,8 @@ interface LogEvent {
 
 - **Liveness** (per container): am I wedged? → 503 → autoheal restart. (Exists.)
 - **Readiness** (per container): did I complete a first successful run? (New — fixes CRAWL-4.)
+  Internal endpoint for verification scripts + the report — **never** wired to the Docker
+  healthcheck/autoheal, which restarts on liveness only.
 - **Report** (`/health/report`): every dimension classified `ok|warn|down`; a probe that
   *can't check* is `down`, never a healthy default (fixes OBS-1/2).
 - **Alerting**: event-driven on any `down` transition + a daily digest + Healthchecks.io
@@ -270,17 +285,18 @@ interface LogEvent {
 
 | System | Language/runtime | Key libs | Storage/infra | External |
 |---|---|---|---|---|
-| Ingestion | Node/TS (tsx→dist) | Playwright, cheerio | Postgres, MinIO | vietmis.vn |
+| Ingestion | Node/TS (tsx→dist) | native fetch + cheerio (`vietmis-http`); Playwright only for images/medicines/daily sweep | Postgres, MinIO | vietmis.vn |
 | Data & Contracts | TS | `pg`, chosen schema lib (zod), ioredis, minio | Postgres, Redis, MinIO | — |
 | Workflow | Node/TS | node-cron | Postgres (events, outbox) | — |
 | Delivery | Node/TS | (outbox worker) | Postgres (outbox), `zalo_messages` | Zalo OA/ZBS API |
 | Public API | Node/TS | express, express-rate-limit | Postgres, Redis | Zalo Graph (soft) |
 | Inbound Webhook | Node/TS | express | Postgres | Zalo OA webhook |
-| Observability | TS | pino (structured), prom-client, nodemailer | log sink (R2/Loki), Healthchecks.io | SMTP |
+| Observability | TS | pino (structured), nodemailer | Postgres SQL views (metrics), R2 log sync, Healthchecks.io | SMTP |
 | Platform | — | Docker Compose, Traefik, cloudflared, rclone, SOPS/age | R2 (backup) | Cloudflare, GitHub |
 
-New dependencies this design introduces: **`zod`** (boundary validation), **`pino`**
-(structured logs), **`prom-client`** (metrics). Everything else already present.
+New dependencies this design introduces: **`zod`** (boundary validation) and **`pino`**
+(structured logs). Metrics are SQL views over existing tables — no metrics library.
+Everything else already present.
 
 ---
 
