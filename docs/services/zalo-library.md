@@ -5,6 +5,8 @@ description: Shared library contract for the Zalo OA API client — pure platfor
 
 # Zalo Shared Library
 
+> Status: CURRENT — verified 2026-07-21 (file map, token cadence, and error surface checked against `backend/src/shared/zalo/`)
+
 Pure Zalo platform library. Handles all direct HTTP calls to the Zalo OA API.
 Has **no knowledge of workflows, cron jobs, or patient domain logic**.
 
@@ -17,10 +19,16 @@ Any service that needs to send a Zalo message or look up a contact imports from 
 | File | Purpose |
 |---|---|
 | `auth.ts` | OA access token management — cached reads, file-based storage, auto-refresh |
+| `client.ts` | Centralized HTTP client for all Zalo API surfaces — OA (`callOaApi`), ZBS (`callZbsApi`), OAuth; single auth-retry on token errors |
 | `send.ts` | Send text messages (OA API) and ZBS template messages (ZBS API) |
 | `contacts.ts` | Look up a Zalo user ID by phone number; link contact to client |
-| `__tests__/run-zalo-send-test.ts` | Unit tests for send.ts (mocked HTTP) |
-| `__tests__/run-zalo-contacts-test.ts` | Integration tests for contacts.ts (clinic_test DB) |
+| `errors.ts` | Zalo error-code catalog + `ZaloApiError` (category getters, `isRetryable`) + `assertZaloSuccess` |
+| `templates.ts` | Typed send helpers for registered ZBS templates (IDs hardcoded post-registration) |
+| `admin-notify.ts` | Notify OA admins about new schedules via free-text chat (`/message/cs`) |
+
+Tests live in `backend/tests/zalo/` (vitest project `zalo`: `auth`, `lookup`,
+`send-text`, `send-templates`) — run `npm run test:zalo`. The old
+`__tests__/run-zalo-*-test.ts` standalone runners no longer exist.
 
 ---
 
@@ -73,10 +81,13 @@ linkToClient(clientId: string, zaloUserId: string): Promise<void>
 
 ## Errors
 
-```typescript
-class ZaloRateLimitError extends Error {}   // 429 from Zalo API
-class ZaloDeliveryError extends Error {}    // message rejected (invalid user, OA not followed)
-```
+All Zalo failures surface as `ZaloApiError` (`errors.ts`) — carries the numeric Zalo
+`code`, a `category` (`auth` | `rate_limit` | `quota` | `delivery` | `template` |
+`permission` | `payment` | `server` | …), the raw response, and boolean getters
+(`isAuthError`, `isRateLimit`, `isDeliveryError`, …). `isRetryable` is true for
+`rate_limit` / `server` / `auth` categories. Use `assertZaloSuccess(response)` to
+convert a raw Zalo response into a throw. (The `ZaloRateLimitError` /
+`ZaloDeliveryError` classes documented here previously never shipped.)
 
 ---
 
@@ -102,7 +113,7 @@ Template IDs from `.secrets/zalo-templates.json` (managed by `zalo-zbs-template.
 
 Tokens stored in `.secrets/zalo-tokens.json` (file-based, not DB). `backend-scheduler` is the sole writer:
 - **Startup:** `refreshTokens()` runs before cron jobs start
-- **Cron:** `cron-zalo-token-refresh` every 20h (safety net)
+- **Cron:** `cron-zalo-token-refresh` every **4 h** (`0 */4 * * *` in `scheduler.ts` — 25 h access-token validity gives ~6 retry slots before expiry)
 
 Other services cache the token in memory. On auth failure (-201), they call `invalidateCache()` and retry, which re-reads the JSON file.
 
