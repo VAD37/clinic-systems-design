@@ -199,14 +199,20 @@ type Result<T> = { ok: true; value: T } | { ok: false; error: AppError };
 
 ```
 pending ──claim(atomic CAS)──▶ claimed ──run──┬─▶ done ──▶ (create next stage)
-   ▲                                          ├─▶ failed(retryable)  ──backoff──▶ pending
-   │ reaper: claimed older than                └─▶ failed(permanent) ──▶ dead-letter + alert
+   ▲                                          └─▶ failed ──▶ (recorded; reconciler re-drives)
+   │ reaper: claimed older than
    └─ CLAIM_TTL resets to pending             skipped ──▶ (still create next stage)
 ```
-- `patient_workflow_events`: gains `attempts int`, `next_attempt_at timestamptz`,
-  `last_error jsonb`. Claim is `UPDATE…SET status='claimed'…WHERE id=$1 AND status='pending'
-  RETURNING *` (atomic; fixes DEL-1/7). A `reaper` job resets `claimed` older than `CLAIM_TTL`.
-- Per-attempt history appended to an `event_attempts` audit table (fixes DEL-6).
+- `patient_workflow_events`: gains **claim fields only** — `claimed_at timestamptz`,
+  `claimed_by text` — plus `last_error text`. Claim is `UPDATE…SET status='claimed'…WHERE
+  id=$1 AND status='pending' RETURNING *` (atomic; fixes DEL-1/7). A `reaper` job resets
+  `claimed` older than `CLAIM_TTL` — the same job also reaps stale outbox claims (§5.4).
+- **One retry stack.** Events carry **no** `attempts`, `next_attempt_at`, backoff, or
+  dead-letter — all retry machinery lives on `outbox_messages` alone (§5.4). An event
+  `failed` is recorded (`last_error`) but non-terminal: the reconciler re-drives it on its
+  next pass, so event-level retry is cadence-bound, not backoff-scheduled.
+- Per-attempt **send** history lives in the `zalo_messages` audit (every attempt, success or
+  fail — fixes DEL-6); there is no separate `event_attempts` table.
 
 ### 5.4 Transactional outbox (System 4)
 
@@ -232,6 +238,9 @@ CREATE TABLE outbox_messages (
   `sent`/`failed`, records `last_error` (the `AppError`), backs off retryable, dead-letters
   permanent. `dedup_key` = `${aggregate_type}:${aggregate_id}:${stage}` — stable, so a
   re-send is a no-op at the DB and can be passed to Zalo as its idempotency hint.
+- This table is the **only** retry/backoff/dead-letter machinery in the design — event rows
+  (§5.3) carry none. The §5.3 reaper also resets outbox rows stuck in `claimed` longer than
+  `CLAIM_TTL` back to `pending` with `attempts+1`.
 
 ### 5.5 Message envelope (Systems 3/4/5/6 → Zalo)
 
