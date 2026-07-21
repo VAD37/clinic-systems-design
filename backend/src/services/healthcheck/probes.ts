@@ -280,16 +280,16 @@ export async function getCrawlerConsecutiveFailures(): Promise<number> {
 }
 
 // error_msg substrings that mark a *login-distinct* crawler failure (vs a generic
-// scrape/selector/network failure). Both login paths already produce these:
-//   - Playwright   (vietmis-crawler/auth.ts): "could not find login page".
+// scrape/selector/network failure). Both login paths produce these:
+//   - Playwright   (vietmis-crawler/auth.ts): "could not find login page" (login page
+//     not reachable) and "vietmis login failed" (credentials rejected — the site is
+//     still serving the login page after a submit).
 //   - vietmis-http (errors.ts / http-login.ts / session.ts / http-client.ts): the typed
 //     VietmisAuthError messages — "login rejected", "login form not found",
 //     "headless login …", "login page returned …".
-// DOCUMENTED GAP: the Playwright credential-rejection path currently only console.warn()s
-// and continues (vietmis-crawler/auth.ts:118) instead of throwing, so that specific failure
-// still surfaces as a generic downstream selector error rather than a login marker. The
-// minimal follow-up (make that path throw a "vietmis login failed" error — already listed
-// below so the probe is ready) is called out in the PR body / healthcheck.md.
+// NOTE: a checkLoggedIn false-negative (off the login page but the logged-in selector
+// didn't match) is deliberately NOT a marker — auth.ts stays non-fatal there so stale
+// selectors don't page; only confirmed credential rejection throws "vietmis login failed".
 const LOGIN_FAILURE_MARKERS = [
   "login rejected",
   "login form not found",

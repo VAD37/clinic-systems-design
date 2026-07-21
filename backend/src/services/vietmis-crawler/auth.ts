@@ -115,6 +115,26 @@ async function login(page: Page): Promise<void> {
   console.log("[crawler] post-login elements:\n", JSON.stringify(topLinks, null, 2));
 
   const ok = await checkLoggedIn(page);
-  if (!ok) console.warn("[crawler] WARNING: could not confirm login — checkLoggedIn selectors may need updating");
-  else console.log("[crawler] login successful");
+  if (ok) {
+    console.log("[crawler] login successful");
+    return;
+  }
+
+  // checkLoggedIn didn't confirm a session. Split the two causes so a probe can tell
+  // a real login break from a stale selector:
+  //   - Site STILL serving the login page after we submitted credentials → an
+  //     unambiguous login failure (bad credentials, or the form was re-served).
+  //     Throw so the run is recorded ok=false with a login-distinct error_msg the
+  //     healthcheck `vietmis-login` probe matches ("vietmis login failed").
+  //   - Off the login page but #mmenu_profile_link absent → most likely a
+  //     checkLoggedIn false-negative (selector drift) on an otherwise-working
+  //     session. Stay non-fatal (warn + proceed), so a stale selector can't kill an
+  //     actually-logged-in crawl.
+  const stillOnLoginPage = await checkOnLoginPage(page);
+  if (stillOnLoginPage) {
+    throw new Error("[crawler] vietmis login failed — credentials rejected or login form re-served");
+  }
+  console.warn(
+    "[crawler] WARNING: could not confirm login — off the login page but #mmenu_profile_link absent; checkLoggedIn selectors may need updating (proceeding)",
+  );
 }

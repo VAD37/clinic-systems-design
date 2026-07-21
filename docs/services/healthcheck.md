@@ -111,17 +111,16 @@ crawler-crash-loop count (`crawlerCrashLoopDown = 6`) and the vietmis-login coun
 (`vietmisLoginFailuresDown = 2`) are plain constants, not env vars — they don't need
 per-environment tuning.
 
-**vietmis-login probe — known gap:** the login collector matches
-`scheduler_run_log.error_msg` against login-distinct markers both login paths already
-emit (Playwright `vietmis-crawler/auth.ts` → "could not find login page"; the browser-free
-`vietmis-http` → typed `VietmisAuthError` messages "login rejected" / "login form not found" /
-"headless login …" / "login page returned"). One case is **not** yet captured without new
-instrumentation: the Playwright credential-rejection path only `console.warn`s and continues
-(`vietmis-crawler/auth.ts:118`) instead of throwing, so that specific failure surfaces as a
-generic downstream selector error, not a login marker. The minimal follow-up — make that
-path throw a distinct `"vietmis login failed"` error (already in the marker list, so the
-probe is ready) — is deliberately left as its own reviewed change because it also converts a
-currently-survivable `checkLoggedIn` false-negative into a fatal error.
+**vietmis-login probe — signal source:** the login collector matches
+`scheduler_run_log.error_msg` against login-distinct markers both login paths emit
+(Playwright `vietmis-crawler/auth.ts` → "could not find login page" / "vietmis login
+failed"; the browser-free `vietmis-http` → typed `VietmisAuthError` messages "login
+rejected" / "login form not found" / "headless login …" / "login page returned"). The
+Playwright credential-rejection path throws `"vietmis login failed"` **only when the site
+is still serving the login page after a submit** — an unambiguous failure. A
+`checkLoggedIn` false-negative (off the login page but `#mmenu_profile_link` absent) stays
+non-fatal (warn + proceed) on purpose, so a stale logged-in selector can't kill an
+actually-logged-in crawl or raise a false page.
 
 ## Run once / manual
 
