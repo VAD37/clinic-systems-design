@@ -5,6 +5,8 @@ description: Non-negotiable rules, TypeScript standards, and TDD mandate for all
 
 # Coding Standards
 
+> Status: CURRENT — verified 2026-07-21 (testing section rewritten to match `backend/vitest.config.ts`)
+
 ---
 
 ## Non-negotiable rules
@@ -38,38 +40,55 @@ description: Non-negotiable rules, TypeScript standards, and TDD mandate for all
 
 Two levels of tests are required:
 
-### Level 1 — Unit tests (fast, no infra)
+### How tests are organized — named vitest projects
+
+All tests run under **vitest** with named projects defined in `backend/vitest.config.ts`.
+Test files live under `backend/tests/`, NOT next to the source:
+
+| Project | Include path | Infra | Command |
+|---|---|---|---|
+| `unit` | `tests/unit/**/*.test.ts` | none | `npm test` (default) / `npm run test:watch` |
+| `integration` | `tests/integration/**/*.test.ts` | Postgres (`clinic_test`) | `npm run test:integration` |
+| `workflows` | `tests/integration/workflows/**/*.test.ts` | Postgres (`clinic_test`) | `npm run test:workflows` |
+| `crawler` | `tests/crawler/**/*.test.ts` | Postgres + browser; 120 s timeout | `npm run test:crawler` |
+| `zalo` | `tests/zalo/**/*.test.ts` | Zalo creds; 30 s timeout | `npm run test:zalo` |
+
+- `integration`, `workflows`, and `crawler` share a global setup —
+  `tests/setup/setup-db.ts` — which requires Postgres reachable and runs files
+  sequentially in a **single fork** (shared `clinic_test` DB).
+- `clinic_test` schema is initialized by `npm run db:init` with `DB_NAME=clinic_test`;
+  test scripts set this via `cross-env`. Seed data uses `BN99…` / `DT99…` codes — never
+  collides with real vietmis data.
+- Single file: `npx vitest run --project=unit path/to/file.test.ts`.
+- `npm run test:all` = unit + integration + workflows + crawler.
+
+### Level 1 — Unit tests (project `unit`, fast, no infra)
 
 Required for:
 - Every function in `parse-utils.ts`
 - Every `toDbInsert()` or transform function
-- Command dispatch logic in `webhook.ts`
 - Any pure function with branching logic or edge cases
-
-**How:**
-- Use vitest: `npm install -D vitest`, add `"test": "vitest run"` to `backend/package.json`
-- Files: `__tests__/{module}.test.ts` next to the source file
-- Run: `npm test` from `backend/`
 
 **Pattern:** Write a failing test → write the minimum implementation → confirm it passes.
 Even two or three test cases (happy path + null/empty + bad input) beats no test at all.
 
-### Level 2 — Integration tests (requires live infra)
+### Level 2 — Integration tests (projects `integration` / `workflows` / `crawler`)
 
 Required for:
-- Any new scraper function (browser + live session)
-- Any DB upsert function (Postgres)
-- Any MinIO upload function
+- Any new scraper function (browser + live session) → project `crawler`
+- Any DB upsert function (Postgres) → project `integration`
+- Any MinIO upload function → project `integration`
 
-**How:**
-- Create `integration/run-{name}-test.ts` + `integration/{name}.expected.ts`
-- `.expected.ts` files use `Partial<T>` typed against `shared/schema.ts` types — compile error if a field is renamed
-- Test runner logs `PASS ✓` / `FAIL ✗` per field; exits 1 on failure
-
-**Escalation rule:** If a scraper change breaks an `.expected.ts` assertion, investigate the site change before updating expected values. Expected values are ground truth.
+**Crawler expected-value convention (still current):** crawler tests assert against
+`*.expected.ts` fixture files typed as `Partial<T>` against `shared/schema.ts` types —
+a compile error catches renames. If a scraper change breaks an `.expected.ts` assertion,
+investigate the site change before updating expected values. Expected values are ground
+truth.
 
 ### What not to do
 
 - Do not skip tests because "it's just a small change" — small changes to parse-utils break migrations silently.
 - Do not use `.json` files for expected values — TypeScript files catch renames at compile time.
 - Do not write integration tests for pure functions — they are slower and hide the real contract.
+- Do not resurrect the old standalone `integration/run-{name}-test.ts` runner pattern —
+  it predates vitest and is gone; new tests go in the vitest projects above.
