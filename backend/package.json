@@ -21,6 +21,7 @@
     "refresh:full": "tsx src/services/crawler/index.ts --action=full-refresh",
     "migrate:medicines": "tsx src/services/crawler/index.ts --action=migrate-medicines",
     "crawler": "tsx src/services/vietmis-crawler/index.ts",
+    "http:parity": "tsx src/services/vietmis-http/integration/run-http-parity.ts",
     "scheduler:once": "tsx src/services/scheduler/run-once.ts",
     "report:patient": "tsx src/services/vietmis-crawler/integration/run-patient-report.ts",
     "report:db": "tsx src/services/vietmis-crawler/integration/run-db-report.ts",
