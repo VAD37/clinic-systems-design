@@ -1,6 +1,6 @@
 # Service: healthcheck (near-real-time health report + alerting)
 
-> Status: CURRENT — verified 2026-07-22 (wiring spot-checked: `HEALTHCHECK_ENABLED` defaults **false** in compose; cadence env-driven `HEALTHCHECK_CRON`, default `*/15 * * * *`, scheduled in `index-api.ts:673`; `/health/report` served by `index-api.ts`)
+> Status: CURRENT — verified 2026-07-22 (wiring spot-checked: `HEALTHCHECK_ENABLED` defaults **false** in compose; cadence env-driven `HEALTHCHECK_CRON`, default `*/15 * * * *`, scheduled in `index-api.ts:673`; `/health/report` served by `index-api.ts`. Added the C.3 critical-failure probes: prescription-inflow, crawler-crash-loop, vietmis-login.)
 
 **Role:** Every ~15 min, answer "is production healthy?" and email the operator
 promptly — but only once per incident — when something is seriously broken. Lives
@@ -16,6 +16,9 @@ Source: `backend/src/services/healthcheck/`. Wired in `backend/src/index-api.ts`
 |---|---|---|
 | Container liveness | probe each service over `prodnet` | a container is **down** |
 | Crawler / Playwright | last **successful** incremental refresh age (`scheduler_run_log`, `ok = true`) | refresh older than 45 min = **wedged or failing every run** |
+| **Crawler crash-loop** | consecutive failed `cron-incremental-prescription-refresh` runs (`scheduler_run_log`, newest-first, stop at first `ok`) | **≥6 consecutive failures** (~30 min at the 5-min cadence) = **crawler crashing every run** — distinct from the 45-min *staleness* check, fires on repeated crash |
+| **Prescription inflow (silent-empty crawl)** | most recent `vietmis_prescriptions.first_synced_at` (advances only on a brand-**new** row; the upsert's `ON CONFLICT` never touches it) | **no new prescription inserted in `HEALTHCHECK_PRESCRIPTION_SILENCE_HOURS`** (default 72h) = crawler running "green" but returning an **empty / selector-drifted list** — which today is a GREEN run |
+| **vietmis login** | consecutive **login-distinct** crawler failures (`scheduler_run_log.error_msg` matched against login markers, newest-first) | **≥2 consecutive login failures** = **login broken** — its own `check_name` so the alert says "login broken", not "crawl broken" |
 | Notification activity | last **successful** patient send (`patient_workflow_events`, `status = done`) | no successful send in `HEALTHCHECK_NOTIFY_SILENCE_DAYS` (default 2) = **pipeline starved** |
 | Zalo systemic | 24h `done` vs `failed` rate on messaging events | ≥50% of ≥3 sends failing (billing/topup, token) |
 | **Zalo billing** | 24h failed events whose persisted `error_code` is a payment code (`-137`/`-115`/…) | **any** billing/charge failure in 24h — "top up the ZBS account" |
@@ -62,8 +65,8 @@ ping.
 
 | File | Purpose |
 |---|---|
-| `report.ts` | **Pure** classifier — `buildHealthReport()`, `shouldAlert()`, incl. `classifyZaloPayment`. Unit-tested like `scheduler/liveness.ts`. |
-| `probes.ts` | Impure collectors — concurrent HTTP probes + 24h SQL (`patient_workflow_events` incl. payment-coded failures, `scheduler_run_log`) + token expiry. Defensive: a dead dependency degrades to down/null, never throws. |
+| `report.ts` | **Pure** classifier — `buildHealthReport()`, `shouldAlert()`, incl. `classifyZaloPayment`, `classifyPrescriptionInflow`, `classifyCrawlerCrashLoop`, `classifyVietmisLogin`. Unit-tested like `scheduler/liveness.ts`. |
+| `probes.ts` | Impure collectors — concurrent HTTP probes + 24h SQL (`patient_workflow_events` incl. payment-coded failures, `scheduler_run_log`) + token expiry + new-prescription inflow (`getPrescriptionLastInsertMs`), crawler crash-loop (`getCrawlerConsecutiveFailures`), vietmis-login streak (`getVietmisLoginStatus`). Defensive: a dead dependency degrades to down/null, never throws. |
 | `alert-state.ts` | Dedup + recovery — pure `decideAlerts()`, DB `reconcileAlerts()`, `ensureAlertStateTable()`. |
 | `render.ts` | Pure `renderAlertEmail()` → `{subject, text, html}`; deduped alert set + a Recovered section. |
 | `notify.ts` | `sendAlertEmail()` (SMTP via NocoDB's `NC_SMTP_*` Gmail) + `pingHealthchecks()`. Best-effort. |
@@ -95,12 +98,29 @@ off in dev/test. Set the Healthchecks.io monitor period to ~2× the cron interva
 | `HEALTHCHECK_ALERT_EMAIL` | recipient (`you@example.com`) |
 | `HEALTHCHECK_PING_URL` | Healthchecks.io ping URL (dead-man's-switch); empty = disabled |
 | `HEALTHCHECK_NOTIFY_SILENCE_DAYS` | days with zero successful patient sends before `notify-activity` goes `down` (default 2; aggressive — raise if weekends/low volume make it noisy) |
+| `HEALTHCHECK_PRESCRIPTION_SILENCE_HOURS` | hours with **no new prescription row** before `prescription-inflow` goes `down` (default **72**). Conservative on purpose: the clinic is open Mon–Sat (Sun closed), so the longest *legit* no-new-row gap is ~52h (Sat noon → Mon 16:30 reopen) and ~70h on a quiet Saturday — a shorter window false-pages across a normal weekend. Raise during multi-day closures (e.g. Tet). No clean backend working-days signal exists (`working_hours` is only served as passthrough JSON to the miniapp), so this is a fixed window rather than a working-days count. |
 | `NC_SMTP_*` | reused from NocoDB; the SMTP transport |
 | `HEALTHCHECK_SCHEDULER_URL` / `_MINIO_URL` / `_NOCODB_URL` | probe targets; defaults match compose service DNS |
 
 Related: `ZALO_SEND_MAX_ATTEMPTS` (default 5) governs how many times a workflow
 send retries a transient failure (missing token file, network, retryable Zalo
 error) before it is marked terminally `failed` — see `services/workflows/send-failure.ts`.
+
+**Code-constant thresholds (redeploy to change, in `DEFAULT_THRESHOLDS`):** the
+crawler-crash-loop count (`crawlerCrashLoopDown = 6`) and the vietmis-login count
+(`vietmisLoginFailuresDown = 2`) are plain constants, not env vars — they don't need
+per-environment tuning.
+
+**vietmis-login probe — signal source:** the login collector matches
+`scheduler_run_log.error_msg` against login-distinct markers both login paths emit
+(Playwright `vietmis-crawler/auth.ts` → "could not find login page" / "vietmis login
+failed"; the browser-free `vietmis-http` → typed `VietmisAuthError` messages "login
+rejected" / "login form not found" / "headless login …" / "login page returned"). The
+Playwright credential-rejection path throws `"vietmis login failed"` **only when the site
+is still serving the login page after a submit** — an unambiguous failure. A
+`checkLoggedIn` false-negative (off the login page but `#mmenu_profile_link` absent) stays
+non-fatal (warn + proceed) on purpose, so a stale logged-in selector can't kill an
+actually-logged-in crawl or raise a false page.
 
 ## Run once / manual
 

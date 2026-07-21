@@ -22,13 +22,15 @@ import { renderAlertEmail } from "./render";
 import { sendAlertEmail, pingHealthchecks } from "./notify";
 import { reconcileAlerts } from "./alert-state";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 
 /** Defaults, with only the operator-tunable knobs overridden from env (config). */
 function thresholds(): HealthThresholds {
   return {
     ...DEFAULT_THRESHOLDS,
     notifySilenceDownMs: config.healthcheck.notifySilenceDays * DAY_MS,
+    prescriptionSilenceDownMs: config.healthcheck.prescriptionSilenceHours * HOUR_MS,
   };
 }
 
