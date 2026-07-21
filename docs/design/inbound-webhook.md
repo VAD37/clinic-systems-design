@@ -5,6 +5,8 @@ description: System 6 — the Zalo OA inbound webhook (currently disabled) that 
 
 # System 6 — Inbound Webhook
 
+> Status: TARGET-DESIGN (design of record, not current state)
+
 **Read after [`readme.md`](readme.md) and [`data-and-contracts.md`](data-and-contracts.md).**
 
 > **Status: disabled.** Built but gated behind `profiles:[disabled]` in `docker-compose.prod.yml`

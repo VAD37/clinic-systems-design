@@ -5,6 +5,8 @@ description: Service contract for the migration and refresh orchestrator — the
 
 # Crawler Service
 
+> Status: CURRENT — verified 2026-07-21 (file map, CLI, and integrity-check wiring checked against source)
+
 Migration and refresh orchestrator. This service is the **only** place that imports from both `vietmis-crawler/` (scraper) and `db-sync/` (DB) together.
 
 **Siblings:** [docs/services/vietmis-crawler.md](vietmis-crawler.md) · [docs/services/db-sync.md](db-sync.md)  
@@ -33,7 +35,10 @@ vietmis-crawler/ → typed structs  →  crawler/  →  db-sync/
 | `single.ts` | Per-patient + per-prescription sync pipeline with change detection |
 | `migration.ts` | One-time full migration (`runMigratePatients`, `runMigratePrescriptions`) |
 | `refresh.ts` | Incremental refresh (`runRefreshPatients`, `runRefreshPrescriptions`, `runFullRefresh`) |
-| `integrity-check.ts` | Weekly gap checker (`runIntegrityCheck`) |
+| `integrity-check.ts` | Gap checker (`runIntegrityCheck`) — runs inside daily maintenance, see below |
+| `medicines.ts` | Medicines catalog orchestrator — `syncMedicinesFromList` (used by `cron-medicines-sync`) |
+| `patient-freshness.ts` | List-row freshness types + comparison helpers for the refresh path |
+| `patient-image-sync.ts` | Patient image / NocoDB `profile_photo` sync state helpers |
 
 ---
 
@@ -88,7 +93,7 @@ Daily cron runs two passes (idempotent — safe to re-run):
 
 ## Integrity check (`integrity-check.ts`)
 
-Weekly. Loads ALL codes from vietmis (full pagination) — may take several minutes.
+Loads ALL codes from vietmis (full pagination) — may take several minutes.
 
 ```
 runIntegrityCheck(page, ctx):
@@ -102,20 +107,43 @@ runIntegrityCheck(page, ctx):
   8. syncOnePrescription for each missing
 ```
 
-Schedule: weekly Sunday 03:00 VN (hardcoded in scheduler.ts — TODO: move to clinic_config).
+Schedule: there is **no standalone integrity cron** — no such job is registered in
+`scheduler.ts`. `runIntegrityCheck` runs as a step inside **`cron-daily-maintenance`**
+(daily 02:00 VN — see `services/scheduler/daily-maintenance.ts`), and can be invoked
+manually via the CLI (`--action=integrity-check`).
 
 ---
 
 ## CLI actions (`index.ts`)
 
+There is **no `npm run migrate` script.** The real npm scripts (`backend/package.json`)
+each invoke `tsx src/services/crawler/index.ts --action=<name>`:
+
 ```bash
-npm run migrate -- --action=migrate-patients [--limit=N] [--codes=BN...]
-npm run migrate -- --action=migrate-prescriptions [--limit=N]
-npm run migrate -- --action=refresh-patients [--days=N]
-npm run migrate -- --action=refresh-prescriptions
-npm run migrate -- --action=full-refresh [--days=N]
-npm run migrate -- --action=integrity-check
+npm run migrate:patients          # --action=migrate-patients
+npm run migrate:prescriptions     # --action=migrate-prescriptions --concurrency=8
+npm run migrate:medicines         # --action=migrate-medicines
+npm run refresh:patients          # --action=refresh-patients
+npm run refresh:prescriptions     # --action=refresh-prescriptions
+npm run refresh:full              # --action=full-refresh
 ```
+
+Extra flags pass through after `--` (e.g. `npm run migrate:patients -- --limit=5`).
+Actions without an npm shortcut (e.g. `integrity-check`) run directly:
+`npx tsx src/services/crawler/index.ts --action=integrity-check`.
+
+---
+
+## Production consumers
+
+- **`cron-incremental-prescription-refresh` (every 5 min)** is the production consumer of
+  this service: `services/scheduler/incremental-prescription-refresh.ts` calls
+  `syncOnePatient` / `syncOnePrescription` from `single.ts`.
+- `cron-daily-maintenance` (02:00 VN) and `cron-medicines-sync` (04:00 VN) consume
+  `integrity-check.ts` / `medicines.ts`.
+- **Planned replacement path:** the browser-free `services/vietmis-http/` client
+  ([vietmis-http.md](vietmis-http.md)) is built and parity-verified but not yet wired —
+  the scheduler still drives Playwright for all jobs (see `docs/dev/must-fix.md` G8).
 
 ---
 

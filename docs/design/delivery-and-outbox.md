@@ -5,6 +5,8 @@ description: System 4 — the transactional outbox and durable worker that deliv
 
 # System 4 — Delivery (Outbox)
 
+> Status: TARGET-DESIGN (design of record, not current state)
+
 **Read after [`readme.md`](readme.md) and [`data-and-contracts.md`](data-and-contracts.md).**
 
 ## Role
@@ -146,10 +148,12 @@ the raw-fault source of truth.
   it verbatim in `last_error` — no flatten-to-`.message` (fixes ERR-4). Non-retryable categories
   (`quota`, `template`, `permission`, `payment`, `client`, most `delivery`) dead-letter on first
   occurrence; there is nothing to gain by resending an out-of-quota or bad-template message.
-- **Geo note.** Per [`../dev/troubleshooting.md`](../dev/troubleshooting.md), Zalo Graph
-  user-info lookups are geo-blocked (`-501`) from the GCP host, but **ZNS/OA send and token
-  refresh are not** — so delivery itself works fine from production; only identity lookup is
-  degraded, which is System 5's concern, not this one.
+- **Geo note.** Per [`../operations/troubleshooting.md`](../operations/troubleshooting.md), Zalo Graph
+  user-info lookups were geo-blocked (`-501`) from the former GCP host (non-Vietnam egress),
+  while **ZNS/OA send and token refresh were not** — so delivery itself always worked from
+  production; only identity lookup was degraded, which is System 5's concern, not this one.
+  The current clinic-0 host has Vietnam egress, so the geo-block should no longer apply (not yet
+  re-verified live).
 
 ## Inputs / Outputs
 

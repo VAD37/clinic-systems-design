@@ -5,6 +5,8 @@ description: System 3 — cron timers, the reconciler, and the patient state mac
 
 # System 3 — Workflow Orchestration
 
+> Status: TARGET-DESIGN (design of record, not current state)
+
 **Read after [`readme.md`](readme.md) and [`data-and-contracts.md`](data-and-contracts.md).**
 
 ## Role

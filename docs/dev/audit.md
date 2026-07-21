@@ -5,6 +5,8 @@ description: Concrete issue register from the 2026 system-design review — ever
 
 # Issue Register — clinic-backend audit
 
+> Status: CURRENT — issue register from the 2026-07 review. Per-ID fixed-in-code verification is pending (resilience-roadmap Phase B); planning-level rollup lives in [`must-fix.md`](must-fix.md).
+
 Actionable defect list backing [`system-design-review.md`](system-design-review.md) (the narrative)
 and [`../design/readme.md`](../design/readme.md) (the target architecture that closes these).
 

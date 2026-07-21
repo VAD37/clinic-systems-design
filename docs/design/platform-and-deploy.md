@@ -5,6 +5,8 @@ description: System 8 — the single-node platform: Docker Compose topology, Tra
 
 # System 8 — Platform & Deploy
 
+> Status: TARGET-DESIGN (design of record, not current state)
+
 **Read after [`readme.md`](readme.md).**
 
 ## Role
@@ -14,16 +16,17 @@ stack, reached from the internet through a Cloudflare Tunnel, deployed by pullin
 It owns no domain logic. Its job is to make the rest **reproducible, reachable, and
 recoverable** — every byte of config in Git, every secret encrypted in Git, every night's
 data copied off-box — while staying deliberately small (readme §1 goal 5, §2 principle 7).
-This doc is the target reference; [`../dev/production-deploy.md`](../dev/production-deploy.md)
-and [`../dev/troubleshooting.md`](../dev/troubleshooting.md) are the operational companions
+This doc is the target reference; [`../operations/deploy.md`](../operations/deploy.md)
+and [`../operations/troubleshooting.md`](../operations/troubleshooting.md) are the operational companions
 (step-by-step bring-up, prod gotchas).
 
 ## Topology (the container/service map)
 
-**Host:** a single GCP VM — SSH alias `clinic-0`, hostname `clinic-0`.
-(Compose headers and older docs still say "RPI4/RPI5"; that is stale — the stack moved to
-GCP. The clinic-0 age recipient in `.sops.yaml` is a decrypt key, not a host.) One node, one
-Compose file: `docker-compose.prod.yml`.
+**Host:** a single small host — since 2026-07-21 the **clinic-0** home server (`clinic-0` /
+`clinic-0`, aarch64, Vietnam egress); the former GCP VM (`clinic-0`) was stopped at
+cutover (see [`../dev/migration-do.md`](../dev/migration-do.md) — host identity per
+[`../operations/deploy.md`](../operations/deploy.md), which wins on infra facts). The
+design is host-agnostic: one Debian node, one Compose file: `docker-compose.prod.yml`.
 
 | Container | Image / build target | Role | Public? |
 |---|---|---|---|
@@ -61,7 +64,7 @@ Traefik routes by Host header + path prefix using Docker labels:
 `backend-scheduler` has **no public route** — it exposes `/health`, `/health/liveness`, and
 `/health/zalo-token` on the internal port only, reachable at `http://backend-scheduler:3001`
 inside `prodnet`. The Traefik dashboard is not routed publicly; reach it via SSH port-forward
-(`ssh -L 8080:localhost:8080 clinic-0`). Internal service-to-service traffic (api→Redis,
+(`ssh -L 8080:localhost:8080 <prod-host>`). Internal service-to-service traffic (api→Redis,
 scheduler→MinIO, everyone→Postgres) uses container DNS names and never touches Traefik.
 
 ## Secrets (SOPS + age)
@@ -199,5 +202,5 @@ stepping stone (readme §1 goal 5, non-goals).
 metrics port this system provides) · [`data-and-contracts.md`](data-and-contracts.md) (the
 Postgres/MinIO/Redis stores this platform hosts) · [`../dev/audit.md`](../dev/audit.md)
 (defects addressed: OBS-3, OBS-4, CRAWL-4, DEL-7). Operational companions:
-[`../dev/production-deploy.md`](../dev/production-deploy.md),
-[`../dev/troubleshooting.md`](../dev/troubleshooting.md).
+[`../operations/deploy.md`](../operations/deploy.md),
+[`../operations/troubleshooting.md`](../operations/troubleshooting.md).

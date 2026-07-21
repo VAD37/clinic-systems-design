@@ -5,6 +5,8 @@ description: System 7 — the cross-cutting observability layer: structured corr
 
 # System 7 — Observability
 
+> Status: TARGET-DESIGN (design of record, not current state)
+
 **Read after [`readme.md`](readme.md) and [`data-and-contracts.md`](data-and-contracts.md).**
 
 ## Role

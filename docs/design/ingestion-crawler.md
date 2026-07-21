@@ -5,6 +5,8 @@ description: System 1 — the Playwright crawler that scrapes vietmis.vn into ty
 
 # System 1 — Ingestion (Crawler)
 
+> Status: TARGET-DESIGN (design of record, not current state)
+
 **Read after [`readme.md`](readme.md) and [`data-and-contracts.md`](data-and-contracts.md).**
 
 ## Role

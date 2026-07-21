@@ -84,7 +84,7 @@ make clean
 
 ### Production make targets
 
-See [docs/dev/production-deploy.md](docs/dev/production-deploy.md) for the full production guide.
+See [docs/operations/deploy.md](docs/operations/deploy.md) for the full production guide.
 
 ```bash
 make prod-setup

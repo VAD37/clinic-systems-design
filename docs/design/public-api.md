@@ -5,6 +5,8 @@ description: System 5 — the public Express API for the Zalo mini app: clinic d
 
 # System 5 — Public API
 
+> Status: TARGET-DESIGN (design of record, not current state)
+
 **Read after [`readme.md`](readme.md) and [`data-and-contracts.md`](data-and-contracts.md).**
 
 ## Role
@@ -69,7 +71,7 @@ be preserved.
   `anon:<uuidv7>` (per request, no dedup). Bookings therefore always have *an* id to key on.
 
 This is a **deliberate operator decision** (2026-05-08, see
-[`../dev/troubleshooting.md`](../dev/troubleshooting.md)): *"allow anyone to call the
+[`../operations/troubleshooting.md`](../operations/troubleshooting.md)): *"allow anyone to call the
 appointments API… much less security checks."* Bookings must not be lost to a verification
 outage. Do **not** re-add strict auth to `/appointments`; the correct restore path is swapping
 `softZaloIdentify` back to `requireZaloAuth` only once the egress IP is un-blocked. `unverified:`
@@ -146,7 +148,7 @@ Defects this system closes (IDs from [`../dev/audit.md`](../dev/audit.md)):
   [`observability.md`](observability.md)).
 
 **Deliberate trade-offs — kept, not "fixed"** (see
-[`../dev/troubleshooting.md`](../dev/troubleshooting.md)): `/appointments` soft-auth; the `-501`
+[`../operations/troubleshooting.md`](../operations/troubleshooting.md)): `/appointments` soft-auth; the `-501`
 degrade returning null profile fields; the mini app treating partial success (Sheet **or**
 backend) as success. The design's contribution is not to remove these but to make each one
 **observable** — a trust field on the booking, a `degraded` counter on profile verification, and

@@ -5,9 +5,15 @@ description: Quick reference for local backend development — running services,
 
 # Backend Developer Overview
 
-Quick reference for developers and AI agents working on the backend service.
-For architecture and service contracts, see [docs/dev/architecture.md](architecture.md) and [docs/services/](../services/).
-For production deployment, see [docs/dev/production-deploy.md](production-deploy.md).
+> Status: ARCHIVE — the commands herein are dead; see `CLAUDE.md` "Commands" section.
+
+**Tombstone (2026-07-21):** archived because most of this file is fiction against the
+current repo: the `make dev` / `make logs` / `make down` / `make crawl-*` targets no longer
+exist (the Makefile is infra-only), there is no dev compose stack, the `.env` flow changed
+(`.env.dev` / `.env.production`, no plain `.env`), and `setDbLogger` "not yet implemented"
+is outdated. For anything this file used to answer, use `CLAUDE.md` (Commands, Architecture
+map) and `docs/operations/deploy.md`. Kept only as a historical record of the Docker build
+targets table.
 
 ---
 

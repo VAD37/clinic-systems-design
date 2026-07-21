@@ -5,6 +5,8 @@ description: Senior-level system-design & reliability review of clinic-backend �
 
 # System Design Review — clinic-backend
 
+> Status: HISTORICAL — point-in-time review (2026-07). Actionable findings are tracked in [`audit.md`](audit.md) and [`must-fix.md`](must-fix.md); the narrative here is not updated as fixes land.
+
 _A staff-level reliability & data-design audit. Every claim is anchored to `file:line`.
 Framing borrowed from Kleppmann, **Designing Data-Intensive Applications** (DDIA), and
 Vitillo, **Understanding Distributed Systems** (UDS)._
@@ -99,7 +101,7 @@ You have ~1.2 of the three, and the health layer is a periodic **poll**, not a s
   `crawler → workflows → shared/zalo → db`. When a message goes missing you cannot
   reconstruct its path; you can only find isolated lines.
 - **Lives inside an ephemeral container.** Prod containers are `dist`-only
-  (`docs/dev/troubleshooting.md:119`); `logs/app.log` is written into the container FS and
+  (`docs/operations/troubleshooting.md:119`); `logs/app.log` is written into the container FS and
   is gone on the next `docker compose up`/redeploy. There is **no log shipping**.
 - **The observability layer has its own silent-failure mode.** The optional DB log sink is
   fire-and-forget with an empty catch (`logger.ts:51`, comment: *"silently skip"*). If the
@@ -348,7 +350,7 @@ reminder?"* end to end.
 `201`, as `void … .catch(log)` (`index-api.ts:620,634`; also phone-persist `:497`, contact
 `:240`). The booking is saved and the client is told "success," but the confirmation Zalo
 message can fail with only a log line to show for it. This is the same class as the mini-app
-partial-success masking already documented (`docs/dev/troubleshooting.md:87`). The correct
+partial-success masking already documented (`docs/operations/troubleshooting.md:87`). The correct
 pattern is the **transactional outbox** (DDIA Ch12): write the intent to an outbox row in the
 same transaction as the booking, and let a durable worker deliver it with retries.
 

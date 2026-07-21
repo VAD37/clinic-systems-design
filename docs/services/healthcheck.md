@@ -1,5 +1,7 @@
 # Service: healthcheck (near-real-time health report + alerting)
 
+> Status: CURRENT — verified 2026-07-22 (wiring spot-checked: `HEALTHCHECK_ENABLED` defaults **false** in compose; cadence env-driven `HEALTHCHECK_CRON`, default `*/15 * * * *`, scheduled in `index-api.ts:673`; `/health/report` served by `index-api.ts`)
+
 **Role:** Every ~15 min, answer "is production healthy?" and email the operator
 promptly — but only once per incident — when something is seriously broken. Lives
 **inside `backend-api`** (not a separate container) so it observes the

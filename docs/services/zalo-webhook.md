@@ -5,8 +5,10 @@ description: Service contract for the Zalo inbound webhook handler — receives 
 
 # Zalo Webhook Service
 
+> Status: CURRENT — verified 2026-07-21. **⚠ This service is DISABLED in production:** the `backend-zalo` container is built but gated behind `profiles: [disabled]` in `docker-compose.prod.yml` — it does not run, and no OA webhook is live.
+
 Handles incoming Zalo Official Account (OA) webhook events.
-Mounted on the Express server in `src/index-zalo.ts` (prod: `backend-zalo` container).
+Mounted on the Express server in `src/index-zalo.ts` (prod: `backend-zalo` container — **disabled, see above**).
 
 **Shared lib:** [docs/services/zalo-library.md](zalo-library.md) — all outbound Zalo API calls go through there  
 **Shared:** `shared/runner.ts` · `shared/logger.ts` · `shared/config.ts`

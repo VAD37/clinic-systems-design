@@ -5,6 +5,8 @@ description: Service contract for the pure Playwright scraper — reads clinic.v
 
 # Vietmis-Crawler Service
 
+> Status: CURRENT — verified 2026-07-21 (file map checked against `backend/src/services/vietmis-crawler/`; scraper internals not line-verified)
+
 Pure Playwright scraper for `clinic.vietmis.vn` — a paid Vietnamese clinic SaaS.
 Reads HTML pages and returns typed structs. **Zero DB or MinIO imports.**
 
@@ -82,6 +84,8 @@ The sequential suffix is **currently 3 digits** (001–999 per day), giving **9 
 | `prescriptions.ts` | Scrape Đơn thuốc list pages → Excel export |
 | `prescription-detail.ts` | Scrape `/presc/{DT...}` — line items, drugs, diagnosis |
 | `activities.ts` | Snapshot dashboard activity feed (new-patient detection) |
+| `medicines.ts` | Scrape the Thuốc - Vật tư (medicine catalog) list page |
+| `medicine-detail.ts` | Scrape a single medicine's detail/edit form via GET |
 
 ### Incremental sync helpers
 

@@ -5,6 +5,16 @@ description: Repository map, service boundaries, cron jobs, workflow state machi
 
 # System Architecture
 
+> Status: STALE — DO NOT TRUST. See `CLAUDE.md` "Architecture map" instead.
+
+> **Why stale:** the cron-job table below (5 jobs with `clinic_config` DB toggles) and the
+> "`patient_workflows` = source of truth" claims are pre-rewrite fiction — flagged in
+> [`audit.md`](audit.md) DATA-10 and never fixed. Reality: 6 code-baked jobs in
+> `backend/src/services/scheduler/scheduler.ts` (no DB toggles, redeploy to change), and
+> workflow state is derived from `patient_workflow_events`. A current-state rewrite lands
+> in `docs/architecture/` (resilience-roadmap Task A.3). Until then trust `CLAUDE.md` and
+> source. The repository-map and service-boundary sections are roughly right but unverified.
+
 ---
 
 ## Repository map

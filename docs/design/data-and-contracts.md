@@ -5,6 +5,8 @@ description: System 2 — the data & contracts layer. Postgres schema of record,
 
 # System 2 — Data & Contracts
 
+> Status: TARGET-DESIGN (design of record, not current state)
+
 **Read after [`readme.md`](readme.md).** This is the keystone: it owns the types, the
 identifiers, the error model, and the storage that Systems 1, 3, 4, 5, 6 all read and write.
 If a boundary in another system is fuzzy, the fix lives here.
