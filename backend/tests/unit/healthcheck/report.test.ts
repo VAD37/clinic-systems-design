@@ -20,7 +20,7 @@ const healthy: HealthInput = {
     { name: "nocodb", up: true },
     { name: "scheduler", up: true },
   ],
-  crawler: { lastRunStartedAtMs: NOW - 4 * MIN }, // refreshed 4 min ago
+  crawler: { lastSuccessStartedAtMs: NOW - 4 * MIN }, // last SUCCESSFUL refresh 4 min ago
   zalo: {
     delivered24h: 20,
     failed24h: 0,
@@ -31,6 +31,7 @@ const healthy: HealthInput = {
       latestError: null,
     },
   },
+  notify: { lastSuccessfulSendAtMs: NOW - 3 * HOUR }, // a patient notification went out 3h ago
   schedulerUptimeSeconds: 6 * 3600, // 6h — well under the daily-reset ceiling
 };
 
@@ -51,6 +52,7 @@ describe("buildHealthReport — healthy baseline", () => {
     expect(names).toContain("crawler");
     expect(names).toContain("zalo-token");
     expect(names).toContain("zalo-delivery");
+    expect(names).toContain("notify-activity");
     expect(names).toContain("daily-reset");
   });
 });
@@ -83,23 +85,26 @@ describe("service liveness", () => {
   });
 });
 
-describe("crawler wedge (Playwright stuck)", () => {
-  test("fresh refresh is ok", () => {
-    const report = buildHealthReport({ ...healthy, crawler: { lastRunStartedAtMs: NOW - 10 * MIN } });
+describe("crawler wedge / fast-fail (Playwright broken)", () => {
+  test("fresh successful refresh is ok", () => {
+    const report = buildHealthReport({ ...healthy, crawler: { lastSuccessStartedAtMs: NOW - 10 * MIN } });
     expect(report.checks.find((c) => c.name === "crawler")?.severity).toBe("ok");
   });
 
-  test("a refresh older than the stale window is a serious alert", () => {
+  test("last SUCCESSFUL refresh older than the stale window is a serious alert", () => {
+    // Regression: a crawler that RUNS every 5 min but fails instantly (e.g. headed
+    // browser, no X server) kept a fresh last-run row, so the old any-status probe
+    // read it as healthy for 29 days. Keyed off last *success*, it now alerts.
     const report = buildHealthReport({
       ...healthy,
-      crawler: { lastRunStartedAtMs: NOW - 60 * MIN }, // > 45-min window
+      crawler: { lastSuccessStartedAtMs: NOW - 60 * MIN }, // > 45-min window
     });
     expect(report.checks.find((c) => c.name === "crawler")?.severity).toBe("down");
     expect(report.alerts.join(" ").toLowerCase()).toContain("crawler");
   });
 
-  test("no run history is treated as ok, not wedged (boot covered by start_period)", () => {
-    const report = buildHealthReport({ ...healthy, crawler: { lastRunStartedAtMs: null } });
+  test("no successful run history is treated as ok, not wedged (boot covered by start_period)", () => {
+    const report = buildHealthReport({ ...healthy, crawler: { lastSuccessStartedAtMs: null } });
     expect(report.checks.find((c) => c.name === "crawler")?.severity).toBe("ok");
   });
 });
@@ -129,6 +134,43 @@ describe("zalo delivery (billing / systemic send failures)", () => {
       zalo: { ...healthy.zalo, delivered24h: 0, failed24h: 1 }, // below min volume
     });
     expect(report.checks.find((c) => c.name === "zalo-delivery")?.severity).toBe("ok");
+  });
+});
+
+describe("notification silence (no successful patient sends in the weekday window)", () => {
+  const DAY = 24 * HOUR;
+
+  test("a recent successful send is ok", () => {
+    const report = buildHealthReport({ ...healthy, notify: { lastSuccessfulSendAtMs: NOW - 6 * HOUR } });
+    expect(report.checks.find((c) => c.name === "notify-activity")?.severity).toBe("ok");
+    expect(shouldAlert(report)).toBe(false);
+  });
+
+  test("no successful send across the silence window is a serious alert that emails", () => {
+    const report = buildHealthReport({ ...healthy, notify: { lastSuccessfulSendAtMs: NOW - 8 * DAY } });
+    const chk = report.checks.find((c) => c.name === "notify-activity");
+    expect(chk?.severity).toBe("down");
+    expect(shouldAlert(report)).toBe(true);
+    expect(report.alerts.join(" ").toLowerCase()).toContain("notification");
+  });
+
+  test("no send history yet warns but does not page (fresh deploy / empty DB)", () => {
+    const report = buildHealthReport({ ...healthy, notify: { lastSuccessfulSendAtMs: null } });
+    expect(report.checks.find((c) => c.name === "notify-activity")?.severity).toBe("warn");
+    expect(shouldAlert(report)).toBe(false);
+  });
+
+  test("the silence window is configurable via thresholds", () => {
+    const t = { ...DEFAULT_THRESHOLDS, notifySilenceDownMs: 2 * DAY };
+    const report = buildHealthReport({ ...healthy, notify: { lastSuccessfulSendAtMs: NOW - 3 * DAY } }, t);
+    expect(report.checks.find((c) => c.name === "notify-activity")?.severity).toBe("down");
+  });
+
+  test("a future send timestamp (clock skew) stays ok without a negative age in the message", () => {
+    const report = buildHealthReport({ ...healthy, notify: { lastSuccessfulSendAtMs: NOW + 2 * HOUR } });
+    const chk = report.checks.find((c) => c.name === "notify-activity");
+    expect(chk?.severity).toBe("ok");
+    expect(chk?.detail).not.toContain("-"); // no "-2h ago"
   });
 });
 
@@ -256,17 +298,18 @@ describe("shouldAlert / warn semantics", () => {
     const report = buildHealthReport({
       ...healthy,
       services: [{ name: "db", up: false }],
-      crawler: { lastRunStartedAtMs: NOW - 60 * MIN },
+      crawler: { lastSuccessStartedAtMs: NOW - 60 * MIN },
       zalo: {
         delivered24h: 1,
         failed24h: 19,
         tokenExpiresAtMs: null,
         refresh: { lastSuccessAtMs: NOW - 1 * HOUR, latestRunFailed: false, latestError: null },
       },
+      notify: { lastSuccessfulSendAtMs: NOW - 30 * 24 * HOUR }, // silent for a month too
       schedulerUptimeSeconds: 30 * 3600,
     });
-    // db down + crawler + zalo-delivery + zalo-token + daily-reset = 5
-    expect(report.alerts.length).toBe(5);
+    // db down + crawler + zalo-delivery + zalo-token + notify-activity + daily-reset = 6
+    expect(report.alerts.length).toBe(6);
     expect(report.healthy).toBe(false);
   });
 });
@@ -276,6 +319,7 @@ describe("DEFAULT_THRESHOLDS", () => {
     expect(DEFAULT_THRESHOLDS.crawlerStaleMs).toBe(45 * MIN);
     expect(DEFAULT_THRESHOLDS.tokenRefreshStaleDownMs).toBe(9 * HOUR);
     expect(DEFAULT_THRESHOLDS.tokenDownMs).toBe(3 * HOUR);
+    expect(DEFAULT_THRESHOLDS.notifySilenceDownMs).toBe(2 * 24 * HOUR);
     expect(DEFAULT_THRESHOLDS.resetMaxUptimeSeconds).toBe(26 * 3600);
   });
 });
