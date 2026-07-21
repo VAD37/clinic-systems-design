@@ -282,6 +282,25 @@ CREATE TABLE IF NOT EXISTS alert_state (
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- ── 10c. Structured-logger severity sink ─────────────────────────────────────
+-- warn + error log lines land here (info is dropped as too noisy) so the operator
+-- can FILTER BY SEVERITY in NocoDB. Written by shared/db/ops-log.ts via the
+-- logger's setDbLogger seam; pruned to 30 days by cron-daily-maintenance. Also
+-- self-created on startup (ensureOpsLogTable) because `make prod-deploy` restarts
+-- without db:init.
+CREATE TABLE IF NOT EXISTS ops_log (
+  id       BIGSERIAL    PRIMARY KEY,
+  ts       TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  level    TEXT         NOT NULL,   -- 'warn' | 'error'
+  service  TEXT         NOT NULL,   -- logger service tag, e.g. 'api', 'cron'
+  msg      TEXT         NOT NULL,
+  meta     JSONB                    -- structured context (may carry correlationId)
+);
+
+-- Filter/scan by recency and by severity in NocoDB.
+CREATE INDEX IF NOT EXISTS ops_log_ts_idx    ON ops_log (ts);
+CREATE INDEX IF NOT EXISTS ops_log_level_idx ON ops_log (level);
+
 -- ── 11. Vietmis Medicines catalog ────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS vietmis_medicines (

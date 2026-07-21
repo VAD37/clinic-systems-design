@@ -29,6 +29,7 @@ import {
   type SyncSummary,
 } from "../db-sync/clients";
 import { skipOrphanedPendingEvents, failOrphanedPendingEvents } from "../../shared/db/workflows";
+import { pruneOpsLog }                 from "../../shared/db/ops-log";
 import { runPatientMismatchRefresh, type PatientMismatchRefreshSummary } from "./patient-mismatch-refresh";
 import {
   goToPrescriptionListPage,
@@ -202,6 +203,7 @@ export type MaintenanceSummary = {
   recentResync:          RecentPrescriptionSummary | null;
   gapCheckResult:        IntegrityCheckResult | null;
   clientDateReconcile:   ClientExamDateReconcileSummary | null;
+  opsLogPruned:          number | null;
   errors:                Array<{ code: string; error: string }>;
 };
 
@@ -353,6 +355,19 @@ export async function runDailyMaintenance(
     logger.info(SVC, `Phase 5b: failed ${orphanClientCount} pending event(s) with no live client row`);
   }
 
+  // ── Phase 6: prune the structured-log severity sink (ops_log) ──────────────
+  // Keep 30 days of warn/error rows so NocoDB stays fast; older rows are dropped.
+  // A prune failure must not fail the whole sweep — record it and move on.
+  let opsLogPruned: number | null = null;
+  try {
+    opsLogPruned = await pruneOpsLog(30);
+    if (opsLogPruned > 0) logger.info(SVC, `Phase 6: pruned ${opsLogPruned} ops_log row(s) older than 30 days`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    errors.push({ code: "ops-log-prune", error: msg });
+    logger.error(SVC, "Phase 6: ops_log prune failed", err instanceof Error ? err : new Error(msg));
+  }
+
   const summary: MaintenanceSummary = {
     mismatchRefresh,
     clientSync,
@@ -361,6 +376,7 @@ export async function runDailyMaintenance(
     recentResync,
     gapCheckResult,
     clientDateReconcile,
+    opsLogPruned,
     errors,
   };
 

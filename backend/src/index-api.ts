@@ -22,7 +22,8 @@ import Redis from "ioredis";
 import { Pool } from "pg";
 import { v7 as uuidv7 } from "uuid";
 import { config } from "./shared/config";
-import { logger } from "./shared/logger";
+import { logger, setDbLogger } from "./shared/logger";
+import { ensureOpsLogTable, insertOpsLog } from "./shared/db/ops-log";
 import type {
   MiniAppAppointmentInsert,
   MiniAppAppointmentRequest,
@@ -92,6 +93,21 @@ function connectRedis(): void {
 }
 
 connectRedis();
+
+// ── Structured-logger severity sink ────────────────────────────────────────────
+// Wire warn/error log lines to the ops_log table so the operator can filter by
+// severity in NocoDB. Self-creates the table (make prod-deploy restarts without
+// db:init); a failure here just leaves the DB sink off — file/console logging is
+// unaffected. Mirrors the alert_state self-create pattern used by healthcheck.
+void (async () => {
+  try {
+    await ensureOpsLogTable();
+    setDbLogger(insertOpsLog);
+    logger.info("api", "ops_log severity sink wired");
+  } catch (err) {
+    logger.warn("api", "ops_log ensure failed — severity DB sink disabled", { err: String(err) });
+  }
+})();
 
 // ── Public key whitelist ──────────────────────────────────────────────────────
 // Only these clinic_config keys are exposed — never cron configs or internal state.

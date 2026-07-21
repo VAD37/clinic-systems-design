@@ -59,12 +59,31 @@ const _prescriptionSilenceHours = ((): number => {
   return Number.isFinite(n) && n > 0 ? n : 72;
 })();
 
+// Structured-logger file rotation (shared/logger.ts). Guarded like the values
+// above so a garbage / 0 / negative override can never disable rotation or wipe
+// the archive count — fall back to the defaults instead.
+const _logMaxBytes = ((): number => {
+  const n = Number(optional("LOG_MAX_BYTES", String(10 * 1024 * 1024))); // 10 MB
+  return Number.isFinite(n) && n > 0 ? n : 10 * 1024 * 1024;
+})();
+const _logKeepFiles = ((): number => {
+  const n = Number(optional("LOG_KEEP_FILES", "5"));
+  return Number.isInteger(n) && n > 0 ? n : 5;
+})();
+
 export const config = {
   app: {
     port: Number(optional("PORT", "3000")),
     nodeEnv,
     isDev: nodeEnv === "development",
     isProd: nodeEnv === "production",
+  },
+
+  // Structured-logger file rotation (shared/logger.ts). app.log rolls at maxBytes,
+  // keeping keepFiles archives (app.log.1 … app.log.<keepFiles>).
+  logging: {
+    maxBytes:  _logMaxBytes,
+    keepFiles: _logKeepFiles,
   },
 
   db: {
