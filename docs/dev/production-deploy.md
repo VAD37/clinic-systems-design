@@ -12,10 +12,25 @@ The stack is **host-agnostic**: any Debian 12 host (GCP VM, DigitalOcean droplet
 metal, Raspberry Pi) runs it identically. Sizing floor is **4 GB RAM** — the scheduler is
 capped at 1.28 GB (Playwright/Chromium crawl) and NocoDB at 512 MB; 2 GB OOM-kills under crawl.
 
+> **Raspberry Pi hosts — enable the memory cgroup or the caps above do nothing.** The Pi
+> firmware boots the kernel with `cgroup_disable=memory` (prepended ahead of `cmdline.txt`,
+> not editable — it's baked into firmware), so Docker silently discards every `mem_limit`
+> (`Your kernel does not support memory limit capabilities … Limitation discarded`). Re-enable
+> it by appending to `/boot/firmware/cmdline.txt` (single line — the params must stay on line 1;
+> they land *after* the firmware's `cgroup_disable` and override it):
+> `cgroup_enable=memory cgroup_memory=1`, then reboot. Verify: `/sys/fs/cgroup/cgroup.controllers`
+> must list `memory`, and `docker exec <ctr> cat /sys/fs/cgroup/memory.max` must show the cap in
+> bytes (not `max`). This is persistent (vfat boot partition, no overlayroot). clinic-0 was fixed
+> 2026-07-21. Note: containers already running when you flip this keep the old (discarded) config
+> until `compose up --force-recreate`.
+
 > **Current production host (2026-07-21): clinic-0** (home server, `clinic-0` / `clinic-0`,
 > aarch64, 4 GB + 6 GB swap, Vietnam egress). Migrated off the GCP VM — see `migration-do.md`.
-> clinic-0 runs from master but has **no auto-deploy timer yet**, so deploys are manual:
-> `cd ~/clinic-backend && git pull && make secrets-decrypt && make prod-deploy`.
+> clinic-0 **auto-deploys from master** via the `clinic-deploy.timer` (every 2 min → pull →
+> `make secrets-decrypt` → `make prod-deploy`; log at `~/clinic-backend/logs/auto-deploy.log`).
+> Caveat: `make prod-deploy` rebuilds only `backend-{api,scheduler,zalo}` + `autoheal`. Changes to
+> the `backup` container or infra (db/redis/nocodb/minio/traefik/cloudflared) are **not** auto-picked-up —
+> rebuild those by hand, e.g. `docker compose -f docker-compose.prod.yml --env-file .env.production build backup && … up -d --force-recreate backup`.
 
 ---
 

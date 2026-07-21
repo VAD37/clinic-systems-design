@@ -1,10 +1,10 @@
-# Service: healthcheck (daily health report + alerting)
+# Service: healthcheck (near-real-time health report + alerting)
 
-**Role:** Once a day, answer "is production healthy?" and email the operator only
-when something is seriously broken. Lives **inside `backend-api`** (not a separate
-container) so it observes the scheduler/crawler *from outside* — the failure mode
-that pinned the crawler lock for 33 days was exactly one the scheduler could not
-self-report.
+**Role:** Every ~15 min, answer "is production healthy?" and email the operator
+promptly — but only once per incident — when something is seriously broken. Lives
+**inside `backend-api`** (not a separate container) so it observes the
+scheduler/crawler *from outside* — the failure mode that pinned the crawler lock
+for 33 days was exactly one the scheduler could not self-report.
 
 Source: `backend/src/services/healthcheck/`. Wired in `backend/src/index-api.ts`.
 
@@ -16,9 +16,10 @@ Source: `backend/src/services/healthcheck/`. Wired in `backend/src/index-api.ts`
 | Crawler / Playwright | last **successful** incremental refresh age (`scheduler_run_log`, `ok = true`) | refresh older than 45 min = **wedged or failing every run** |
 | Notification activity | last **successful** patient send (`patient_workflow_events`, `status = done`) | no successful send in `HEALTHCHECK_NOTIFY_SILENCE_DAYS` (default 2) = **pipeline starved** |
 | Zalo systemic | 24h `done` vs `failed` rate on messaging events | ≥50% of ≥3 sends failing (billing/topup, token) |
-| Zalo token | `getTokenExpiry()` | token <24h to expiry (refresh failing) |
+| **Zalo billing** | 24h failed events whose persisted `error_code` is a payment code (`-137`/`-115`/…) | **any** billing/charge failure in 24h — "top up the ZBS account" |
+| Zalo token | every-4h `cron-zalo-token-refresh` success/failure (`scheduler_run_log`) + expiry backstop | refresh **failed** / **stale** (>9h no success), token missing, or <3h to expiry |
 | Daily reset | scheduler `process.uptime()` via its `/health` | uptime >26h = nightly liveness→autoheal reset stuck |
-| Total VM/api death | Healthchecks.io dead-man's-switch | the daily ping stops arriving |
+| Total VM/api death | Healthchecks.io dead-man's-switch | the ping stops arriving |
 
 Severity ladder: `ok` / `warn` (shown, never emailed) / `down` (emailed). One
 failure among many successes is **not** systemic and does not alert.
@@ -31,13 +32,38 @@ failure among many successes is **not** systemic and does not alert.
 > **successful** event, so a fast-failing job can no longer masquerade as fresh.
 > `notify-activity` with no history yet is `warn` (fresh deploy), not a false page.
 
+## Alert dedup + recovery (why 15-min cadence doesn't spam)
+
+Each run reconciles the current `down` checks against the `alert_state` table
+(`services/healthcheck/alert-state.ts`, pure core `decideAlerts`). Per check, it
+emails when the check **newly** goes down, or when it is still down and the last
+email is older than `HEALTHCHECK_ALERT_REPEAT_HOURS` (default 6h). When a check
+returns to healthy it sends one **`[RECOVERED]`** notice and stops tracking it.
+Every check is tracked independently by name, so a persistent incident on one
+check never suppresses a fresh alert on another. If the state store itself fails,
+the job **fails open** — it alerts on the raw down set rather than going silent.
+
+`alert_state` self-creates on `backend-api` startup (`ensureAlertStateTable`)
+because `make prod-deploy` restarts without running `db:init`.
+
+## Independence / non-blocking
+
+`collectHealthInput` runs the service probes in one `Promise.all` and the SQL
+collectors in a second; the low-level probes never throw (internal
+`try/catch → false`) and every collector is wrapped in `.catch(fallback)`. A
+single failing or slow dependency degrades to its own `down`/null slice — it can
+never abort or block the others. In `run.ts`, reconcile / email / ping are each
+isolated so one failure can't crash the api process or block the dead-man's-switch
+ping.
+
 ## File map
 
 | File | Purpose |
 |---|---|
-| `report.ts` | **Pure** classifier — `buildHealthReport()`, `shouldAlert()`. Unit-tested like `scheduler/liveness.ts`. |
-| `probes.ts` | Impure collectors — HTTP probes + 24h SQL (`patient_workflow_events`, `scheduler_run_log`) + token expiry. Defensive: a dead dependency degrades to down/null, never throws. |
-| `render.ts` | Pure `renderAlertEmail()` → `{subject, text, html}`. |
+| `report.ts` | **Pure** classifier — `buildHealthReport()`, `shouldAlert()`, incl. `classifyZaloPayment`. Unit-tested like `scheduler/liveness.ts`. |
+| `probes.ts` | Impure collectors — concurrent HTTP probes + 24h SQL (`patient_workflow_events` incl. payment-coded failures, `scheduler_run_log`) + token expiry. Defensive: a dead dependency degrades to down/null, never throws. |
+| `alert-state.ts` | Dedup + recovery — pure `decideAlerts()`, DB `reconcileAlerts()`, `ensureAlertStateTable()`. |
+| `render.ts` | Pure `renderAlertEmail()` → `{subject, text, html}`; deduped alert set + a Recovered section. |
 | `notify.ts` | `sendAlertEmail()` (SMTP via NocoDB's `NC_SMTP_*` Gmail) + `pingHealthchecks()`. Best-effort. |
 | `run.ts` | `getHealthReportSnapshot()` (endpoint) + `runHealthReportJob()` (cron/script). Shared so they can't drift. |
 
@@ -53,33 +79,39 @@ docker exec clinic_backend_api node -e "fetch('http://localhost:3002/health/repo
 
 ## Schedule
 
-Daily at **`0 0 * * *` UTC = 07:00 VN** (containers run UTC; well clear of the
-scheduler's 00:00-VN hygiene restart). Code-baked in `index-api.ts` — redeploy to
-change. Gated by `HEALTHCHECK_ENABLED`; off in dev/test.
+Every 15 min by default (`HEALTHCHECK_CRON = */15 * * * *`; containers run UTC).
+Config-driven — change the env var and redeploy. Gated by `HEALTHCHECK_ENABLED`;
+off in dev/test. Set the Healthchecks.io monitor period to ~2× the cron interval.
 
 ## Config (env)
 
 | Var | Meaning |
 |---|---|
-| `HEALTHCHECK_ENABLED` | `true` turns the daily cron on (default false) |
+| `HEALTHCHECK_ENABLED` | `true` turns the cron on (default false) |
+| `HEALTHCHECK_CRON` | cron expression (default `*/15 * * * *`) |
+| `HEALTHCHECK_ALERT_REPEAT_HOURS` | while a check stays down, re-email at most this often (default 6) |
 | `HEALTHCHECK_ALERT_EMAIL` | recipient (`you@example.com`) |
 | `HEALTHCHECK_PING_URL` | Healthchecks.io ping URL (dead-man's-switch); empty = disabled |
 | `HEALTHCHECK_NOTIFY_SILENCE_DAYS` | days with zero successful patient sends before `notify-activity` goes `down` (default 2; aggressive — raise if weekends/low volume make it noisy) |
 | `NC_SMTP_*` | reused from NocoDB; the SMTP transport |
 | `HEALTHCHECK_SCHEDULER_URL` / `_MINIO_URL` / `_NOCODB_URL` | probe targets; defaults match compose service DNS |
 
+Related: `ZALO_SEND_MAX_ATTEMPTS` (default 5) governs how many times a workflow
+send retries a transient failure (missing token file, network, retryable Zalo
+error) before it is marked terminally `failed` — see `services/workflows/send-failure.ts`.
+
 ## Run once / manual
 
 ```sh
-cd backend && npm run healthcheck:once            # print board; email only if down
+cd backend && npm run healthcheck:once            # print board; email only if a check is newly/again down
 cd backend && npm run healthcheck:once -- --force-email   # force email (SMTP smoke test)
 make prod-healthcheck-now                          # same, on the api container
 ```
 
 ## Testing
 
-- Unit (`tests/unit/healthcheck/`): the classifier + renderer — healthy day,
-  container down, crawler wedged, Zalo high fail-rate, token expiring, uptime>26h.
-- Integration (`tests/integration/healthcheck/`): the two SQL collectors against
+- Unit (`tests/unit/healthcheck/`): the classifier (incl. payment), renderer
+  (incl. recovery), and the `decideAlerts` dedup/recovery logic.
+- Integration (`tests/integration/healthcheck/`): the SQL collectors against
   `clinic_test` (needs Postgres).
 - HTTP probes: exercised by the `--once` smoke test against live services.

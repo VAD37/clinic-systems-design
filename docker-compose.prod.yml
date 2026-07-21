@@ -275,6 +275,12 @@ services:
       RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID}
       RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY}
       RCLONE_CONFIG_R2_ENDPOINT: https://${CF_ACCOUNT_ID}.r2.cloudflarestorage.com
+      # Object-scoped R2 API tokens (Object Read & Write) cannot do the bucket-level
+      # HeadBucket/CreateBucket that rclone runs as a pre-upload check — that check
+      # 403s and blocks every PutObject ("failed to prepare upload: AccessDenied").
+      # Skip it so uploads go straight to the object. (Root cause of the historical
+      # R2 upload failures — the bucket already exists; no need to check/create it.)
+      RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
     volumes:
       - ./backups:/backups
     networks:
@@ -345,7 +351,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: ${PORT_SCHEDULER:-3001}
-      # V8 heap cap — leaves ~600m for Chromium during a crawl inside the 1024m mem_limit.
+      # V8 heap cap — leaves ~900m for Chromium during a crawl inside the 1280m mem_limit.
       NODE_OPTIONS: "--max-old-space-size=384"
       DB_HOST: db
       MINIO_ENDPOINT: http://minio:9000
