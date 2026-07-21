@@ -81,3 +81,37 @@ Used by `crawler/integrity-check.ts`:
 - `getAllPatientCodes()` → all `patient_code` values in DB
 - `getAllPrescriptionCodes()` → all `prescription_code` values in DB
 - `getMaxPatientCode()` → highest `patient_code` (for refresh early-stop)
+
+---
+
+## Healthy run looks like
+
+db-sync is a library — it has no process or run of its own; a "healthy run" is its
+caller's run (the crawler service / scheduler jobs). Within one, healthy behavior is:
+upserts return without throwing, re-runs are no-op-idempotent (same input twice ⇒ same
+rows, `last_synced_at` advances, COALESCE guards keep existing values), and MinIO
+uploads flip `vietmis_patient_files.upload_status` `pending → uploaded`. Tables
+written: `clients`, `vietmis_patients`, `vietmis_prescriptions`,
+`vietmis_prescription_medicines`, `vietmis_patient_files` (+ MinIO objects, NocoDB
+attachment uploads). db-sync logs little itself — errors surface in the calling job's
+log lines and its `scheduler_run_log.error_msg`.
+
+## Validate
+
+Dev — pure transforms in unit; write paths against `clinic_test` in integration:
+
+```bash
+cd backend && npx vitest run --project=unit tests/unit/db-sync/
+cd backend && npm run test:integration      # includes tests/integration/db-sync/
+```
+
+Prod — freshness advancing proves the whole write path:
+
+```bash
+docker exec clinic_db_prod psql -U "$DB_USER" -d clinic -c \
+  "SELECT max(last_synced_at) FROM vietmis_patients;
+   SELECT max(last_synced_at) FROM vietmis_prescriptions;
+   SELECT count(*) FROM vietmis_patient_files WHERE upload_status='failed';"
+# max(last_synced_at) should be recent (advances with crawls); failed uploads ~0
+# (daily maintenance retries missing uploads).
+```

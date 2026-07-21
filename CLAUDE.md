@@ -9,7 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 1. This file
 2. `AGENTS.md` (canonical AI contract — note the stale items called out below)
 3. `docs/operations/troubleshooting.md` — known prod gotchas + deliberate trust trade-offs ("is this a bug?" FAQ)
-4. The "Architecture map" section below for service boundaries (`docs/dev/architecture.md` is STALE — do not trust it; a current-state rewrite lands in `docs/architecture/`)
+4. `docs/architecture/overview.md` — current-state architecture: containers, real cron jobs, watchdogs, data flow, invariants (the old `docs/dev/architecture.md` was retired and deleted)
 5. `docs/services/<name>.md` for any service you're touching, then source
 
 **Doc precedence:** on infra facts, `docs/operations/` (`deploy.md`) wins; on failure
@@ -157,8 +157,8 @@ There are no per-job DB toggles. The crawler jobs always run. Outbound Zalo mess
 - `miniapp/` — Vite frontend for the Zalo mini app (separate `package.json`, separate install).
 - `docs/README.md` — index of every doc with status badge (CURRENT / TARGET-DESIGN / HISTORICAL / STALE / ARCHIVE).
 - `docs/services/` — service contracts (role, API, file map, testing).
-- `docs/operations/` — operator-facing current truth: `deploy.md` (prod stack, backups, deploy model), `troubleshooting.md`.
-- `docs/architecture/` — current-state architecture (placeholder; rewrite pending).
+- `docs/operations/` — operator-facing current truth: `deploy.md` (prod stack, backups, deploy model, schema changes, rollback), `verification.md` ("is prod OK?" checklist), `runbook.md` (alert→action + dependency-down), `backup-restore.md`, `conventions.md`, `config-surface.md`, `data-retention.md`, `troubleshooting.md`.
+- `docs/architecture/` — current-state architecture (`overview.md`: containers, cron jobs, watchdogs, data flow, invariants).
 - `docs/design/` — target-state system design (9 files). Never read as current state.
 - `docs/dev/` — standards, audit register, must-fix register, historical runbooks.
 - `docs/clinic/`, `docs/research/` — operational and crawler reference content.

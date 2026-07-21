@@ -273,3 +273,104 @@ $COMPOSE up -d      /  $COMPOSE down
 3. Add to the relevant service's `environment:` block in `docker-compose.prod.yml`
    (or rely on `env_file: .env.production` if the name matches exactly).
 4. Set the value in `.env.production` → `make secrets-encrypt` → commit the encrypted file.
+
+---
+
+## Schema changes
+
+**`backend/src/db/schema.sql` is the DDL source of truth**; `npm run db:init`
+(`backend/src/db/init.ts`) applies it. Know exactly what `db:init` does on a
+**populated** DB before running it there:
+
+- Ensures the database exists (`CREATE DATABASE` only if missing).
+- Applies `schema.sql` wholesale — every statement is `CREATE TABLE IF NOT EXISTS` /
+  `CREATE INDEX IF NOT EXISTS` / a guarded `ADD CONSTRAINT` / `ON CONFLICT DO NOTHING`.
+  It is **additive-idempotent, never destructive**: no `DROP`, no `ALTER` of existing
+  columns, no data rewrites.
+- Seeds `clinic_config` + `settings` from `config/seed-data.json` with
+  `ON CONFLICT DO NOTHING` — operator-edited values are never overwritten (the one
+  exception: `schema_version` is upserted to the file's version).
+- Ensures the MinIO bucket and the `clinic_api` role + grants (idempotent).
+
+**The trap:** because tables are created `IF NOT EXISTS`, editing an **existing** table's
+definition in `schema.sql` (new column, type change, new CHECK) does **nothing** on a
+populated DB — the statement no-ops. Only brand-new tables/indexes actually appear.
+`db:init` is therefore safe but *insufficient* for evolving a live schema (must-fix M1).
+
+**Policy until a migration tool exists** — a schema change ships as:
+
+1. Edit `schema.sql` so fresh installs and `clinic_test` get the new shape
+   (bump `schema_version`).
+2. Write the equivalent **idempotent** SQL for the live DB
+   (`ALTER TABLE … ADD COLUMN IF NOT EXISTS …`, `CREATE INDEX IF NOT EXISTS …`) and put
+   it in the PR description.
+3. Apply on prod, in this order:
+   ```bash
+   make prod-backup-now                                  # dump BEFORE touching the schema
+   docker exec -i clinic_db_prod psql -U "$DB_USER" -d clinic   # paste the idempotent SQL
+   ```
+   Merge the code that *uses* the new shape only after the SQL is applied (the DB must
+   always be ahead of, or equal to, the code — auto-deploy gives you no ordering
+   otherwise).
+4. Run the [verification.md](verification.md) checklist; for new tables also confirm
+   `clinic_api` grants (the default-privileges grant covers new tables automatically,
+   but INSERT/UPDATE grants are per-table — see `init.ts:ensureReaderUser`).
+
+Around a **restore**, don't run `db:init` at all — create the `clinic_api` role
+explicitly instead ([backup-restore.md](backup-restore.md)).
+
+---
+
+## Rolling back a bad deploy
+
+Merging to `master` is deploying: the timer pulls within ~2 min. The reverse gear:
+
+1. **Revert, don't rewrite:**
+   ```bash
+   git revert <bad-sha>            # or a range; on master
+   git push
+   ```
+   Within ~2 min the timer runs `git pull --ff-only` → `make secrets-decrypt` →
+   `make prod-deploy`. Never force-push master — the server pulls `--ff-only` and a
+   rewritten history **silently stops all future deploys** (the pull fails, the timer
+   keeps ticking, nothing updates).
+
+2. **Stop the bleeding first, if needed** (bad deploy actively doing damage):
+   ```bash
+   sudo systemctl stop clinic-deploy.timer     # pause auto-deploy
+   docker stop clinic_backend_scheduler        # e.g. halt outbound sends/crawls
+   ```
+   Re-enable with `sudo systemctl start clinic-deploy.timer` after the revert lands.
+
+3. **Verify what is actually running** (a failed build mid-`prod-deploy` leaves the
+   *old* containers running on the *new* checkout — half-deployed):
+   ```bash
+   git -C ~/clinic-backend rev-parse --short HEAD          # what the checkout says
+   tail -30 ~/clinic-backend/logs/auto-deploy.log          # did build/up succeed?
+   docker ps --format '{{.Names}}\t{{.Status}}'            # restart times line up?
+   docker inspect --format '{{.Created}}' clinic_backend_api clinic_backend_scheduler
+   ```
+   Container `Created` older than the last deploy log entry ⇒ that container still runs
+   the previous image. Then run [verification.md](verification.md).
+
+4. **Manual rebuild fallback** — timer broken or you can't wait:
+   ```bash
+   cd ~/clinic-backend && git pull --ff-only && make secrets-decrypt && make prod-deploy
+   ```
+   Remember `make prod-deploy` only covers `backend-*` + autoheal; infra/backup
+   containers need manual compose commands (top of this file).
+
+5. **When a code revert is NOT enough — restore from backup instead**
+   ([backup-restore.md](backup-restore.md)):
+   - the bad deploy **wrote bad data** (corrupt upserts, wrong workflow events) —
+     reverting code does not un-write rows;
+   - a schema change was applied that the old code can't run against and no reverse SQL
+     exists;
+   - the host itself wedged mid-deploy (the VM has OOM-wedged during an auto-deploy
+     before — must-fix M2 context) and the DB is suspect.
+   Expect to lose writes since the last nightly dump (RPO 24 h) — weigh that against
+   the damage.
+
+**Gate before merging to master** (there is no staging — must-fix M6): green
+`npx tsc --noEmit` + `npm test`, and run the [verification.md](verification.md)
+checklist against prod right after the deploy lands.

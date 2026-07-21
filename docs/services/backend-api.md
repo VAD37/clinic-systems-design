@@ -179,6 +179,43 @@ covered indirectly:
 
 ---
 
+## Healthy run looks like
+
+Steady state is quiet: boot logs `Redis connected` + `Clinic public API running on port
+3002` (+ `daily health report scheduled` when `HEALTHCHECK_ENABLED=true`), then one
+info line per booking:
+
+```
+INFO [api] Appointment submitted {"id":"...","zalo_user_id":"unverified:...","scheduled_at":"...","confirmation_id":4}
+```
+
+GET traffic logs nothing on success. Expected warns in normal operation: `Redis error —
+operating without cache` (degraded, still serving), `Zalo verification skipped (IP
+block)` (historical GCP signature). `Failed to send schedule confirm` / `Failed to
+notify admins` errors mean the booking row **was** saved but the fire-and-forget
+follow-ups failed (audit REQ-1). Rows per booking: one `miniapp_appointments` upsert
+(+ `zalo_messages` when the confirm ZNS succeeds). Redis holds `clinic:config:v2`
+(TTL 300 s) after any clinic-data GET.
+
+## Validate
+
+Dev — no dedicated vitest project; covered indirectly (see Testing above):
+
+```bash
+cd backend && npm test                      # unit: shared helpers the API uses
+cd backend && npm run test:integration      # DB paths against clinic_test
+```
+
+Prod — [`../operations/verification.md`](../operations/verification.md) steps 3, 7, 8, 10:
+
+```bash
+curl -s https://pk.<domain>/miniapp/health                   # {"ok":true,"mode":"api"}
+docker exec clinic_backend_api node -e \
+  "fetch('http://localhost:3002/health/report').then(r=>r.text()).then(console.log)"   # healthy:true
+```
+
+---
+
 ## Docker
 
 - **Target:** `production-api` (Alpine, no Chromium)
@@ -212,12 +249,14 @@ Read from `shared/config.ts` (standard DB + Redis vars). Key additions:
 | `phone` | text | Nullable |
 | `address` | text | Nullable |
 | `symptoms` | text | Required |
-| `appointment_date` | date | `YYYY-MM-DD` |
-| `appointment_time` | time | `HH:MM` |
+| `scheduled_at` | timestamptz | Combined appointment date + time as submitted (VN `+07:00`); VN-day bucketing via `AT TIME ZONE 'Asia/Ho_Chi_Minh'` |
 | `additional_help` | text | Nullable |
+| `confirmation_id` | integer | Daily sequential number per appointment date (1, 2, 3…), assigned by the insert CTE; preserved on same-day rebooking upsert |
 | `created_at` | timestamptz | Default `now()` |
 
-`appointment_date` and `appointment_time` are derived server-side from `scheduledAt`.
+(Older versions of this doc listed `appointment_date date` + `appointment_time time`
+columns — those do not exist; `scheduled_at` replaced them. See
+[`../operations/conventions.md`](../operations/conventions.md) for the timestamp policy.)
 
 ---
 

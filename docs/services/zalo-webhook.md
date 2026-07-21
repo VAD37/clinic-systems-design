@@ -84,3 +84,34 @@ All handlers wrapped in `shared/runner.ts` `runService()`.
 | `handleCommand()` dispatch | Unit | Mock `COMMANDS` map — no browser, no network |
 | Webhook endpoint response | Unit | Supertest against Express app — assert 200 before handler finishes |
 | Live Zalo events | Integration | Requires `ngrok` or tunnel + Zalo OA test account |
+
+---
+
+## Healthy run looks like
+
+**In production: nothing.** The container is disabled (`profiles: [disabled]`) — a
+healthy prod state is `clinic_backend_zalo` absent from `docker ps`. If you see it
+running, someone enabled the profile deliberately — check with the operator.
+
+When run (dev / if ever enabled): boot logs the Express listen line; the GET
+verification challenge answers Zalo's `hub.challenge`; each POST event logs receipt and
+returns `200 {"status":"received"}` **before** any work, then background `runService`
+lines for dispatched commands. ⚠ Handler errors are swallowed after the 200 —
+a failed inbound command is silently lost (audit ERR-7); Zalo will not retry.
+
+## Validate
+
+Dev:
+
+```bash
+cd backend && npm run dev        # legacy combined entrypoint mounts the webhook
+# or: npm run start:zalo         # the (disabled-in-prod) container entrypoint
+```
+
+Unit coverage per the Testing table above (`npm test`). No dedicated vitest project.
+
+Prod — validation is confirming it is **off**:
+
+```bash
+docker ps --format '{{.Names}}' | grep -c backend_zalo    # expect 0
+```

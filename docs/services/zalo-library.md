@@ -142,3 +142,41 @@ For full Zalo ZBS (Zalo Business Solutions) API documentation — template types
 - **Never import** from `services/` — this is a library, not a service.
 - Every outbound message **must** be logged to `zalo_messages` before returning.
 - On delivery failure, throw `ZaloDeliveryError` — callers decide whether to retry.
+
+---
+
+## Healthy run looks like
+
+A library — healthy behavior shows up inside its callers:
+
+- **Token lifecycle (scheduler):** `Zalo tokens refreshed on startup`, then a quiet
+  `zalo-token-refresh complete` every 4 h; `.secrets/zalo-tokens.json` mtime advances;
+  `/health/zalo-token` always reports ~21–25 h remaining (the token never gets close to
+  expiry when refresh is healthy).
+- **Sends (workflows / api):** a successful `sendTemplate`/`sendText` returns a
+  `message_id` and writes one `zalo_messages` row `direction='out'` before returning
+  (⚠ success-only — a failed send leaves **no** row, audit DEL-5; failures surface as
+  `ZaloApiError` in the caller's log with its numeric code + category).
+- One transparent auth-retry on token errors (`client.ts` — invalidate cache, re-read,
+  retry once) is normal and logs at warn, not error.
+
+## Validate
+
+Dev — dedicated vitest project (`tests/zalo/`; live-API tests need real Zalo creds in
+env, they are not pure mocks):
+
+```bash
+cd backend && npm run test:zalo             # auth · lookup · send-text · send-templates
+cd backend && npm run zalo:auth             # one-shot token sanity check
+```
+
+Prod — token health + recent outbound traffic
+([../operations/verification.md](../operations/verification.md) step 5):
+
+```bash
+docker exec clinic_backend_scheduler node -e \
+  "fetch('http://localhost:3001/health/zalo-token').then(r=>r.text()).then(console.log)"
+docker exec clinic_db_prod psql -U "$DB_USER" -d clinic -c \
+  "SELECT direction, message_type, count(*) FROM zalo_messages
+    WHERE sent_at > now() - interval '7 days' GROUP BY 1,2;"
+```

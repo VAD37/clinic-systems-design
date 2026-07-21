@@ -49,7 +49,7 @@ See `docs/services/backend-api.md` for full contract.
 | What you need | Where to find it |
 |---|---|
 | Service contract (role, API, file map, testing) | `docs/services/<service>.md` |
-| System architecture, cron jobs, workflow state | `CLAUDE.md` "Architecture map" (`docs/dev/architecture.md` is STALE — do not trust) |
+| System architecture, cron jobs, workflow state | `docs/architecture/overview.md` (current-state; the old `docs/dev/architecture.md` was deleted) |
 | TypeScript rules, TDD mandate | `docs/dev/standards.md` |
 | Local dev setup, commands | `CLAUDE.md` "Commands" section (`docs/archive/backend-overview.md` is dead) |
 | Production deploy guide | `docs/operations/deploy.md` |
