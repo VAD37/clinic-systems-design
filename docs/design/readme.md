@@ -272,6 +272,8 @@ interface LogEvent {
 
 - **Liveness** (per container): am I wedged? → 503 → autoheal restart. (Exists.)
 - **Readiness** (per container): did I complete a first successful run? (New — fixes CRAWL-4.)
+  Internal endpoint for verification scripts + the report — **never** wired to the Docker
+  healthcheck/autoheal, which restarts on liveness only.
 - **Report** (`/health/report`): every dimension classified `ok|warn|down`; a probe that
   *can't check* is `down`, never a healthy default (fixes OBS-1/2).
 - **Alerting**: event-driven on any `down` transition + a daily digest + Healthchecks.io
@@ -289,11 +291,12 @@ interface LogEvent {
 | Delivery | Node/TS | (outbox worker) | Postgres (outbox), `zalo_messages` | Zalo OA/ZBS API |
 | Public API | Node/TS | express, express-rate-limit | Postgres, Redis | Zalo Graph (soft) |
 | Inbound Webhook | Node/TS | express | Postgres | Zalo OA webhook |
-| Observability | TS | pino (structured), prom-client, nodemailer | log sink (R2/Loki), Healthchecks.io | SMTP |
+| Observability | TS | pino (structured), nodemailer | Postgres SQL views (metrics), R2 log sync, Healthchecks.io | SMTP |
 | Platform | — | Docker Compose, Traefik, cloudflared, rclone, SOPS/age | R2 (backup) | Cloudflare, GitHub |
 
-New dependencies this design introduces: **`zod`** (boundary validation), **`pino`**
-(structured logs), **`prom-client`** (metrics). Everything else already present.
+New dependencies this design introduces: **`zod`** (boundary validation) and **`pino`**
+(structured logs). Metrics are SQL views over existing tables — no metrics library.
+Everything else already present.
 
 ---
 

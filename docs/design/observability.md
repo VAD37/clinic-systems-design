@@ -50,8 +50,11 @@ sentence) and an `error` field carrying the `AppError` from
 logged, counted, and health-classified — never three ad-hoc string formats. A **`correlationId`
 is generated per cron-run and per HTTP-request** and threaded through every downstream call —
 crawl → workflow → outbox → Zalo — so one patient's whole journey is a single `grep`. Logs ship
-**off-box**: an rclone sync to R2 alongside the existing backup container (cheapest, no new
-infra), or Loki if query ergonomics justify it.
+**off-box** the boring way: Docker `json-file` logging with rotation on every container, and an
+rclone sync of the rotated files to R2 riding the existing backup container (cheapest, no new
+infra — see [`platform-and-deploy.md`](platform-and-deploy.md)). A dedicated log store was
+considered and cut: at single-clinic volume, grep over synced JSON files answers every query
+we have.
 
 **Today (OBS-3, OBS-5).** `shared/logger.ts` formats **unstructured text** lines
 (`logger.ts:19`) and appends them to `logs/app.log` **inside an ephemeral container**
@@ -60,27 +63,34 @@ infra), or Loki if query ergonomics justify it.
 `.catch(() => {})`). The logs are unqueryable, unjoinable across a workflow, and vanish exactly
 when an incident review needs them.
 
-## Pillar 2 — Metrics
+## Pillar 2 — Metrics  (SQL views, not a metrics stack)
 
-**Target.** A `prom-client` registry of counters and histograms exposed on an internal
-`/metrics` endpoint (no public route). The starter set, keyed on the `AppError` taxonomy so
-categories line up across pillars:
+**Target.** No metrics library, no scrape endpoint, no push gateway. The append-only tables —
+`scheduler_run_log`, `patient_workflow_events`, `zalo_messages`, plus `outbox_messages` —
+already contain every number worth watching; the health probes recompute fail-rates from them
+on demand today. The target names that pattern and commits to it: a small set of **SQL views**
+over those tables, keyed on the `AppError` taxonomy so categories line up across pillars, with
+the **health report + daily digest as the consumer** (the digest is the operator's trend
+surface):
 
-- `sends_total{result, error_kind}` — Zalo sends attempted vs failed, **by `AppError.kind`**.
-- `crawl_duration_seconds` (histogram) and `crawl_items_total{status}`.
-- `workflow_events_total{status}` and `outbox_depth` / `outbox_oldest_age_seconds` (System 4
-  back-pressure — a growing oldest-age is the earliest signal delivery is stuck).
-- `db_errors_total{code}` (pg SQLSTATE) and `log_drops_total` (the sink's own losses).
+- `metrics_sends_24h` — sends attempted vs failed, by `AppError.kind` (over `zalo_messages`).
+- `metrics_crawl_runs_24h` — run count, failure count, max/typical duration (over
+  `scheduler_run_log`).
+- `metrics_workflow_events_24h` — events by status (over `patient_workflow_events`).
+- `metrics_outbox_backlog` — depth + oldest-pending age (over `outbox_messages`; a growing
+  oldest-age is the earliest signal delivery is stuck).
+- `metrics_db_errors_24h` — failures by pg SQLSTATE (over the structured-log sink's
+  `error.code`).
 
-The append-only **event tables** (`patient_workflow_events`, `zalo_messages`) and
-**`scheduler_run_log`** are already ~80% of a metrics source — the health probes recompute
-fail-rate from them on demand today. The target simply **exposes** those aggregates as gauges
-instead of recomputing them once a day.
+**Why views** (matches the prior review's P2.3 call): a single-node, low-volume system with no
+Prometheus to scrape gains nothing from an in-process counter registry except a dependency and
+an unwatched port. The views version with the schema, are queryable ad hoc over SSH, and feed
+the report + digest the operator already reads.
 
-**Today (OBS-4).** No `prom-client`, no OTel, no StatsD anywhere in `backend/package.json`.
-Trends and latency are unanswerable; every question is a fresh SQL query against live tables.
-**Traces** are a deliberate non-goal: on one small single-node VM with low volume, the threaded
-`correlationId` across structured logs is the pragmatic substitute for a distributed tracer.
+**Today (OBS-4).** No metrics of any kind; every question is a fresh hand-written SQL query
+against live tables, and nothing trends day-over-day. **Traces** stay a deliberate non-goal: on
+one small single-node VM with low volume, the threaded `correlationId` across structured logs
+is the pragmatic substitute for a distributed tracer.
 
 ## Pillar 3 — Health  (liveness / readiness / report — cite readme §5.7)
 
@@ -92,8 +102,11 @@ Three layers, per [`readme.md` §5.7](readme.md#57-health-model-system-7):
   autoheal restart it, with a self-throttling nightly reset.
 - **Readiness** (per container, **new — fixes CRAWL-4**). "Did I complete a *first successful
   run*?" A boot crash-loop that never writes any run-log row is invisible to a wedge detector
-  that keys on staleness of an existing row; a readiness gate on the first success makes that
-  loud immediately, rather than waiting on Docker's `start_period`.
+  that keys on staleness of an existing row; an internal `/health/ready` that turns 200 on the
+  first success makes that loud immediately, rather than waiting on Docker's `start_period`.
+  Consumed by deploy-verification scripts, operators, and this report — **never** by the
+  Docker healthcheck/autoheal, which would restart the scheduler mid-first-crawl (see
+  [`platform-and-deploy.md`](platform-and-deploy.md)).
 - **Report** (`/health/report`, *exists — one fix*). `buildHealthReport` classifies every
   dimension on the `ok|warn|down` ladder as pure, testable logic. One thoughtful detail worth
   preserving: the Zalo-token check keys off the **every-4h refresh cron succeeding**, not raw
@@ -105,9 +118,17 @@ Three layers, per [`readme.md` §5.7](readme.md#57-health-model-system-7):
 
 Three channels, layered so nothing waits and nothing screams:
 
-1. **Event-driven (new).** Fire an alert the moment a check **transitions to `down`**, and on
-   any **outbox dead-letter** (System 4, [`delivery-and-outbox.md`](delivery-and-outbox.md)) —
-   a permanently-failed send is a patient who won't hear back. This is the fix for OBS-6.
+1. **Down-transition alerts (new) — a concrete loop, not a hand-wave.** An alert loop runs in
+   `backend-scheduler`, **every 10 minutes**: build the health report, compare each dimension
+   against its **persisted last state** (a `health_state` table — `dimension, state, since,
+   last_alerted_at`; DDL owned by System 2), and alert **only on transition**. `ok/warn → down`
+   fires immediately; `down → ok` fires a recovery note; a dimension that *stays* `down`
+   re-alerts only after a suppression window (default 6 h), so a flapping check cannot flood
+   the inbox. Any **outbox dead-letter** (System 4,
+   [`delivery-and-outbox.md`](delivery-and-outbox.md)) rides the same loop — a new `dead` row
+   is a `down` transition on the delivery dimension, and a permanently-failed send is a patient
+   who won't hear back. This is the fix for OBS-6: the blind window shrinks from up to 21 h to
+   ≤10 min, and persisting last-state means a scheduler restart can't re-fire every alert.
 2. **Daily digest (keep).** The 07:00 VN job in `index-api.ts` emails the full board when
    anything is `down` (`run.ts:44`) — a quiet daily "here's the state," not the primary alarm.
 3. **Dead-man's-switch (keep).** `pingHealthchecks()` fires **every run** (`run.ts:52`); if the
@@ -119,19 +140,22 @@ aggregate** (`index-api.ts:668`, `report.ts:177`). A 10:00 send failure waits un
 next day** unless it tips the ≥50% fail-rate line — up to a 21-hour blind window on a real
 patient-facing fault. Event-driven transition alerts close it.
 
-## What each system must emit  (a table: system → key log events + metrics)
+## What each system must emit  (a table: system → key log events + what they feed)
 
-Every event below carries `correlationId`; every failure carries an `AppError`.
+Every event below carries `correlationId`; every failure carries an `AppError`. The right-hand
+column is where the numbers surface — a SQL view or a section of the health report; **the
+consumer of every row is the health report + daily digest.** There is no separate metrics
+dashboard.
 
-| System | Key structured log `event`s | Metrics |
+| System | Key structured log `event`s | Feeds (SQL view / report section) |
 |---|---|---|
-| 1 Ingestion | `crawl.run.start` · `crawl.run.done` · `crawl.run.failed` · `crawl.item.rejected` | `crawl_duration_seconds` · `crawl_items_total{status}` · `crawl_run_failed_total` |
-| 2 Data & Contracts | `db.query.failed{code}` · `parse.rejected{boundary}` | `db_errors_total{code}` · `parse_rejects_total{boundary}` |
-| 3 Workflow | `event.claimed` · `event.done` · `event.failed` · `event.skipped` · `reaper.reset` | `workflow_events_total{status}` · `reaper_resets_total` |
-| 4 Delivery | `outbox.claimed` · `outbox.sent` · `outbox.failed` · `outbox.dead` | `sends_total{result,error_kind}` · `outbox_depth` · `outbox_oldest_age_seconds` |
-| 5 Public API | `api.request` · `booking.created` · `booking.enqueued` | `http_request_duration_seconds` · `bookings_total` · `rate_limit_hits_total` |
-| 6 Inbound Webhook | `webhook.event` · `webhook.rejected` | `webhook_events_total{status}` |
-| 7 Observability | `health.report` · `health.transition` · `log.sink.dropped` | `health_check{name,severity}` · `log_drops_total` |
+| 1 Ingestion | `crawl.run.start` · `crawl.run.done` · `crawl.run.failed` · `crawl.item.rejected` | `metrics_crawl_runs_24h` (over `scheduler_run_log`); rejected-item count in the digest |
+| 2 Data & Contracts | `db.query.failed{code}` · `parse.rejected{boundary}` | `metrics_db_errors_24h`; parse-reject count per boundary in the digest |
+| 3 Workflow | `event.claimed` · `event.done` · `event.failed` · `event.skipped` · `reaper.reset` | `metrics_workflow_events_24h`; reaper-reset count in the digest |
+| 4 Delivery | `outbox.claimed` · `outbox.sent` · `outbox.failed` · `outbox.dead` | `metrics_sends_24h` · `metrics_outbox_backlog` |
+| 5 Public API | `api.request` · `booking.created` · `booking.enqueued` | Booking counts + trust-level (verified/unverified/anon) split in the digest |
+| 6 Inbound Webhook | `webhook.event` · `webhook.rejected` | Accept/reject counts in the digest |
+| 7 Observability | `health.report` · `health.transition` · `log.sink.dropped` | `health_state` transitions; log-drop count in the report |
 
 ## Failure handling  (the meta-rule: monitoring must never fail green — audit IDs)
 
@@ -150,7 +174,7 @@ This is the headline defect this system removes, and the audit register
   from "operator muted notifications," so every workflow marks `skipped` and the board shows
   nothing wrong. *Fix:* return `{ value, degraded }`; treat degraded as `down`.
 - **OBS-5.** `logger.ts:51` DB sink `.catch(() => {})` — the observability layer silently loses
-  its own records. *Fix:* count drops (`log_drops_total`) and surface a degraded flag.
+  its own records. *Fix:* count drops and surface them as a degraded flag in the report.
 - **OBS-7.** `auth.ts:225` — a corrupt token file reads identically to an absent one (both
   `null`), so `/health/zalo-token` reports "No token file" for a parse error. *Fix:* distinguish
   read-error from absent.
@@ -173,11 +197,11 @@ never let its own machinery convert an unknown into an "OK."
 
 ## Stack
 
-`pino` (structured JSON logs) · `prom-client` (counters/histograms) · `nodemailer` (alert email,
-already present) · **Healthchecks.io** (dead-man's-switch) · a log sink — **Cloudflare R2**
-(rclone sync riding the existing backup container) or **Loki** — over **SMTP** for mail. New
-dependencies this system introduces: **`pino`** and **`prom-client`**; everything else is
-already in the stack.
+`pino` (structured JSON logs) · Postgres SQL views (the metrics source — no metrics library) ·
+`nodemailer` (alert email, already present) · **Healthchecks.io** (dead-man's-switch) · Docker
+`json-file` logging + rotation with rclone sync to **Cloudflare R2** as the log sink · **SMTP**
+for mail. New dependency this system introduces: **`pino`**; everything else is already in the
+stack.
 
 ## Current vs Target
 
@@ -185,11 +209,11 @@ already in the stack.
 |---|---|
 | Unstructured text to `logs/app.log` in an ephemeral container (OBS-3) | `pino` JSON via the `LogEvent` shape ([§5.6](readme.md#56-structured-log--correlation-system-7)) |
 | No `correlationId`; a workflow can't be joined across services | `correlationId` per cron-run / per request, threaded crawl→workflow→outbox→Zalo |
-| Logs die on redeploy, never shipped | Ship off-box (R2 sync via backup container, or Loki) |
-| No metrics library at all (OBS-4) | `prom-client` counters/histograms on internal `/metrics` |
-| Fail-rate recomputed on demand from rows | Event tables + `scheduler_run_log` exposed as gauges |
+| Logs die on redeploy, never shipped | `json-file` + rotation; rclone syncs rotated logs to R2 |
+| No metrics at all (OBS-4) | SQL views over the event tables, folded into report + digest |
+| Fail-rate recomputed on demand from rows | Named SQL views over the same rows; the digest is the trend surface |
 | Probes degrade to a **healthy** default (OBS-1/2/5/7) | Probe-can't-check ⇒ `down`; `{value, degraded}` everywhere |
-| Alerting = once-daily 24h-aggregate poll (OBS-6) | Event-driven `down`-transition + dead-letter alerts |
+| Alerting = once-daily 24h-aggregate poll (OBS-6) | 10-min transition loop in the scheduler (`health_state`) + digest + dead-man's-switch |
 | No process-level handlers in 4 entrypoints (ERR-2) | `unhandledRejection`/`uncaughtException` → logger + non-zero exit |
 | 9 fire-and-forget run-log writes (ERR-8) | `.catch(log)` each; alert on run-log write failure |
 | Boot crash-loop invisible (CRAWL-4) | Readiness gate on first successful run |

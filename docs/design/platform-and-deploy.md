@@ -126,22 +126,35 @@ The platform already provides a **liveness** backstop: `backend-scheduler` has a
 `healthcheck` that returns 503 when the crawler is wedged (incremental refresh stale) or during
 the nightly hygiene-restart window, and `clinic_autoheal` (commit `4a0768e`) restarts any
 container that flips unhealthy. Keep autoheal as the backstop for a wedged process the
-in-process timeout cannot clear. This design adds three platform-level capabilities the
+in-process timeout cannot clear. This design adds the platform-level capabilities the
 observability system (System 7) depends on:
 
-- **Log shipping (OBS-3).** Logs currently die with the ephemeral container on redeploy. Reuse
-  the `backup` container pattern: a small `rclone`-sync (or a lightweight Loki) sidecar that
-  pushes structured JSON logs off-box to R2. Cheap, single-node, no broker.
-- **Readiness gate (CRAWL-4).** Add a Docker `healthcheck` **readiness** probe — distinct from
-  liveness — that passes only after the first successful crawler run. A boot crash-loop that
-  never completes a run is currently invisible (it relies on `start_period`); a readiness gate
-  makes it loud.
-- **Internal metrics port (System 7).** Expose a `prom-client` `/metrics` scrape endpoint on an
-  **internal-only** port. It is never given a Traefik label and never routed through the tunnel
-  — scraping stays inside `prodnet`.
+- **Liveness stays the ONLY Docker healthcheck.** The Docker `healthcheck` remains wired to
+  the existing `/health/liveness` and nothing else. Autoheal restarts whatever that probe marks
+  unhealthy — which is exactly why **readiness must never feed it**: a readiness-as-healthcheck
+  gate that stays red until the first successful crawl would have autoheal kill
+  `backend-scheduler` *mid-first-crawl*, every time (restart → not-ready-yet → restart, a
+  self-inflicted crash loop). Liveness and readiness are different questions with different
+  consumers, and only liveness may drive restarts.
+- **Readiness endpoint (CRAWL-4) — for scripts and humans, never autoheal.** `backend-scheduler`
+  gains an internal `/health/ready` that turns 200 only once the first successful crawler run
+  since boot has completed (first `ok = true` `scheduler_run_log` row). Consumers: deploy
+  verification scripts ("did the new image actually complete a run?"), operators over SSH, and
+  the System 7 health report — **never** the Docker `healthcheck`. A boot crash-loop that never
+  completes a run stops being invisible, without becoming a restart loop.
+- **Log shipping (OBS-3) — committed, minimal.** Docker `json-file` logging with rotation
+  (`max-size`/`max-file`) on every container, plus an `rclone` sync of the rotated files to R2
+  riding the existing `backup` container pattern. No dedicated log store, no log broker — at
+  single-clinic volume, grep over synced JSON files is the query engine.
+- **Metrics — SQL views, not a metrics stack.** No metrics library, no scrape endpoint, no
+  extra port. The append-only tables (`scheduler_run_log`, `patient_workflow_events`,
+  `zalo_messages`, `outbox_messages`) already hold the numbers; System 7 defines SQL views over
+  them and folds the results into the existing health report + daily digest (see
+  [`observability.md`](observability.md)). One less dependency, one less unwatched port, same
+  answers.
 
-None of these change the topology's shape: they are sidecars and extra probes on the existing
-single node.
+None of these change the topology's shape: they are logging options, one internal endpoint,
+and SQL views on the existing single node.
 
 ## The single-instance constraint (why, and what to guard before scaling out)
 
@@ -173,10 +186,10 @@ stepping stone (readme §1 goal 5, non-goals).
 
 | Today | Target (this design) |
 |---|---|
-| Liveness probe + autoheal on `backend-scheduler` (exists) | Keep as the wedge backstop |
-| No readiness gate; boot crash-loop invisible (CRAWL-4) | Docker `healthcheck` readiness probe on first successful run |
-| Unstructured logs to a container file, gone on redeploy (OBS-3) | `rclone`/Loki sidecar ships structured JSON logs to R2 |
-| No metrics endpoint (OBS-4) | Internal-only `prom-client` `/metrics` port, not routed via Traefik |
+| Liveness probe + autoheal on `backend-scheduler` (exists) | Keep as the wedge backstop — and keep it the *only* Docker healthcheck |
+| No readiness gate; boot crash-loop invisible (CRAWL-4) | Internal `/health/ready` after first successful run — read by scripts/report, never by autoheal |
+| Unstructured logs to a container file, gone on redeploy (OBS-3) | `json-file` logging + rotation; `rclone` syncs rotated logs to R2 |
+| No metrics (OBS-4) | SQL views over the event tables, folded into the health report + daily digest |
 | Single-instance assumption load-bearing but implicit (DEL-7) | Documented hard constraint; atomic-claim work (Systems 3/4) gates any 2nd replica |
 | Nightly `pg_dump` → local + R2 (exists) | Unchanged — correct and cheap |
 | SOPS-encrypted secrets in Git; GitHub-pull deploy (exists) | Unchanged — the reproducibility guarantee |
