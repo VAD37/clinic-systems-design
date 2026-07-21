@@ -5,7 +5,8 @@ import { getTokenExpiry, refreshTokens } from "./shared/zalo/auth";
 import { insertSchedulerRun, getLastJobRun } from "./shared/db/scheduler-log";
 import { evaluateSchedulerLiveness, isRefreshWedged } from "./services/scheduler/liveness";
 import { ensureBucket } from "./services/db-sync/minio";
-import { logger } from "./shared/logger";
+import { logger, setDbLogger } from "./shared/logger";
+import { ensureOpsLogTable, insertOpsLog } from "./shared/db/ops-log";
 
 const app = express();
 const port = config.app.port;
@@ -79,6 +80,18 @@ app.listen(port, () => {
 });
 
 (async () => {
+  // Startup init — wire the warn/error severity sink to ops_log FIRST, so any
+  // failure logged during the rest of boot (MinIO, token refresh) is captured.
+  // Self-creates the table (make prod-deploy restarts without db:init); a failure
+  // here just leaves the DB sink off — file/console logging is unaffected.
+  try {
+    await ensureOpsLogTable();
+    setDbLogger(insertOpsLog);
+    logger.info("scheduler", "ops_log severity sink wired");
+  } catch (err) {
+    logger.warn("scheduler", "ops_log ensure failed — severity DB sink disabled", { err: String(err) });
+  }
+
   // Startup init — ensure MinIO bucket exists before any crawler job runs.
   // Idempotent: fast no-op when bucket already present. Recreates on fresh
   // MinIO volumes (e.g. after a server wipe) so uploads don't fail with
