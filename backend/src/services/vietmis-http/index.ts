@@ -13,7 +13,7 @@
  * as typed VietmisErrors.
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { config } from "../../shared/config";
 import { logger } from "../../shared/logger";
@@ -26,8 +26,9 @@ import type {
   CrawlerPrescriptionListRow,
 } from "../../shared/schema";
 
-import { VietmisSession, type CookieLike } from "./session";
-import type { HttpContext } from "./http-client";
+import { VietmisSession, serializeCookies, type CookieLike } from "./session";
+import { httpPostForm, type HttpContext } from "./http-client";
+import { httpLogin } from "./http-login";
 import { fetchActivities, type ActivityTab } from "./activity";
 import { fetchPatientProfile, type PatientListDates } from "./patient";
 import {
@@ -35,7 +36,7 @@ import {
   fetchPrescriptionListFirstPage,
   fetchPrescriptionListNextPage,
 } from "./prescription";
-import { VietmisAuthError, toResult, type Result } from "./errors";
+import { VietmisAuthError, VietmisError, toResult, type Result } from "./errors";
 
 const SVC = "vietmis-http";
 
@@ -61,7 +62,18 @@ function loadCachedCookies(): CookieLike[] | null {
   }
 }
 
-/** Headless login → cookies. The ONLY browser use in this library. */
+/** Persist cookies to the session file so other processes reuse them (no re-login). */
+function persistCookies(cookies: CookieLike[]): void {
+  try {
+    // path:"/" keeps the file loadable by both this lib and vietmis-crawler/auth.ts.
+    const enriched = cookies.map((c) => ({ ...c, path: "/" }));
+    writeFileSync(resolve(config.vietmis.sessionFile), JSON.stringify(enriched, null, 2), "utf-8");
+  } catch (e) {
+    logger.warn(SVC, `failed to persist session file: ${String(e)}`);
+  }
+}
+
+/** Headless-browser login → cookies. Fallback only (browser used here). */
 async function headlessLogin(): Promise<CookieLike[]> {
   const context = await getBrowserContext();
   try {
@@ -70,6 +82,30 @@ async function headlessLogin(): Promise<CookieLike[]> {
     return cookies.map((c) => ({ name: c.name, value: c.value, domain: c.domain }));
   } finally {
     await closeBrowser();
+  }
+}
+
+/**
+ * Default login: pure HTTP (no browser). Falls back to the headless browser
+ * only if the HTTP form replay fails (e.g. the login markup changed), so the
+ * client keeps working even then — just without the RAM win for that login.
+ */
+async function defaultLogin(): Promise<CookieLike[]> {
+  try {
+    const cookies = await httpLogin({
+      baseUrl: config.vietmis.baseUrl,
+      username: config.vietmis.username(),
+      password: config.vietmis.password(),
+    });
+    persistCookies(cookies);
+    logger.info(SVC, "logged in via HTTP (no browser)");
+    return cookies;
+  } catch (e) {
+    logger.warn(
+      SVC,
+      `HTTP login failed (${e instanceof Error ? e.message : String(e)}); falling back to headless browser`,
+    );
+    return headlessLogin();
   }
 }
 
@@ -93,7 +129,25 @@ export class VietmisClient {
     session?: VietmisSession,
   ) {
     this.session =
-      session ?? new VietmisSession({ loadCached: loadCachedCookies, login: headlessLogin });
+      session ?? new VietmisSession({ loadCached: loadCachedCookies, login: defaultLogin });
+  }
+
+  /**
+   * Is the currently-cached identity cookie still valid? Cheap authed probe
+   * (one activity POST) — does NOT trigger a login. Returns false when there is
+   * no cached cookie or the site serves the login page.
+   */
+  async checkAuth(): Promise<boolean> {
+    const cookieHeader = this.session.cookieHeader() || serializeCookies(loadCachedCookies() ?? []);
+    if (!cookieHeader) return false;
+    const ctx: HttpContext = { baseUrl: config.vietmis.baseUrl, cookieHeader, retries: 0 };
+    try {
+      await httpPostForm(ctx, "/ajaxh.axd", "action=activity&t=1");
+      return true;
+    } catch (e) {
+      if (e instanceof VietmisError && e.kind === "auth") return false;
+      throw e; // network/timeout/etc. are not a definitive "invalid"
+    }
   }
 
   private async context(): Promise<HttpContext> {
@@ -192,6 +246,13 @@ export {
   looksLikeLoginHtml,
   DEFAULT_USER_AGENT,
 } from "./http-client";
+export {
+  httpLogin,
+  parseLoginForm,
+  DEFAULT_LOGIN_PATH,
+  type HttpLoginConfig,
+  type LoginForm,
+} from "./http-login";
 export { fetchActivities, parseActivityHtml, type ActivityTab } from "./activity";
 export { fetchPatientProfile, toSchemaProfile, type PatientListDates } from "./patient";
 export {
