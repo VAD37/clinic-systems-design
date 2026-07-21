@@ -10,17 +10,26 @@ description: System 1 — the Playwright crawler that scrapes vietmis.vn into ty
 ## Role
 
 Ingestion is the clinic's only bridge to **vietmis.vn**, the paid SaaS that is the source of
-record for patients, prescriptions, and medicines. It drives a headless browser, reads the
-site's WebForms pages and XHR responses, turns them into typed `Crawler*` structs, and lands
-them as **idempotent upserts** in Postgres plus blobs in MinIO. It is a pure *acquisition*
-layer: it decides nothing about patient communication and sends no messages. Its single
-promise to the rest of the system is that **every record present upstream is landed
-downstream, validated, exactly as observed — or the run fails loudly**.
+record for patients, prescriptions, and medicines. The **path of record is `vietmis-http`**
+(`services/vietmis-http/`, see [`../services/vietmis-http.md`](../services/vietmis-http.md)):
+a browser-free client that replays the WebForms login over `fetch` for the `__s__` identity
+cookie, reads every page and XHR fragment as plain authenticated HTTP, parses with cheerio
+into typed `Crawler*` structs, and lands them as **idempotent upserts** in Postgres plus
+blobs in MinIO. The client is built and **live-parity-verified** (`npm run http:parity` —
+structs byte-identical to the browser path); the headless browser is **retained only** where
+an HTTP equivalent does not yet exist — image/attachment downloads, the medicines-sync
+catalog scrape, and the daily-maintenance sweep — and as the login fallback if the form
+markup ever changes. Ingestion is a pure *acquisition* layer: it decides nothing about
+patient communication and sends no messages. Its single promise to the rest of the system is
+that **every record present upstream is landed downstream, validated, exactly as observed —
+or the run fails loudly**.
 
 ## Domain (what it owns)
 
-- The Playwright session (`browser.ts`, `auth.ts`) and all navigation/pagination of the
-  vietmis WebForms UI (`page-helpers.ts`, `intercept.ts`).
+- The vietmis HTTP session (`vietmis-http/session.ts`, `http-login.ts` — browser-free login,
+  cookie persistence, login-page detection) and, for the jobs still on the browser path, the
+  Playwright session (`browser.ts`, `auth.ts`) with its navigation/pagination of the WebForms
+  UI (`page-helpers.ts`, `intercept.ts`).
 - The scrape → parse contract for each entity: patient profiles, prescription list + detail,
   the medicines catalog, and the dashboard activity feed (new-patient/new-presc detection).
 - The write path into the `vietmis_*` tables and the patient-file bucket. It **owns the
@@ -33,21 +42,30 @@ decision about what to do with a new record (System 3), or anything Zalo.
 
 | Job | Cadence | What it scrapes | Delegates to |
 |---|---|---|---|
-| `cron-incremental-prescription-refresh` | every 5 min | activity-gated new/changed prescriptions (list → detail) | `crawler/single.ts` → `db-sync/upsert-prescriptions.ts` |
-| `cron-daily-maintenance` | daily 02:00 VN | patient sweep + DB repair + gap detection (missing BN/DT codes) | `crawler/refresh.ts`, `crawler/integrity-check.ts` |
-| `cron-medicines-sync` | daily 04:00 VN | medicines catalog (list → detail) | `crawler/medicines.ts` → `db-sync` |
+| `cron-incremental-prescription-refresh` | every 5 min | activity-gated new/changed prescriptions (list → detail) | **Target:** `vietmis-http` `VietmisClient` (activity feed, list pagination, detail — all over `fetch`) → `db-sync/upsert-prescriptions.ts`. Today: `crawler/single.ts` (Playwright). |
+| `cron-daily-maintenance` | daily 02:00 VN | patient sweep + DB repair + gap detection (missing BN/DT codes) | `crawler/refresh.ts`, `crawler/integrity-check.ts` (Playwright — until HTTP equivalents exist) |
+| `cron-medicines-sync` | daily 04:00 VN | medicines catalog (list → detail) | `crawler/medicines.ts` → `db-sync` (Playwright — until an HTTP list parser exists) |
 | CLI migrations — `migrate:patients` / `migrate:prescriptions` / `migrate:medicines`, `refresh:*` | on demand | full backfill / bounded re-scrape | `services/crawler/index.ts` |
+
+**The migration step that matters:** wire `cron-incremental-prescription-refresh` to
+`createVietmisClient()` — activity check, list pagination, and prescription detail are already
+supported over HTTP — so the every-5-min heartbeat stops booting Chromium (~288 launches/day
+today, the dominant scheduler-RAM spike). **Chromium comes off the 5-min path**; it remains
+only on the two nightly jobs and the image/attachment download path, and can leave the
+scheduler image entirely once those grow HTTP equivalents.
 
 ## Inputs (what it receives, from whom, contract)
 
-- **vietmis.vn HTML + XHR** (the source of record). Untyped DOM and an in-page
-  `fetch("/ajaxh.axd")` activity call. **Contract: none upstream** — every field is `unknown`
-  until an Ingestion `parse*` validates it. This is the boundary the whole system's data
-  integrity rests on.
+- **vietmis.vn HTML + XHR** (the source of record). Untyped server-rendered HTML fetched over
+  authenticated HTTP (the `/ajaxh.axd` activity fragment, list pages, detail pages) — and, on
+  the remaining browser jobs, untyped DOM. **Contract: none upstream** — every field is
+  `unknown` until an Ingestion `parse*` validates it. This is the boundary the whole system's
+  data integrity rests on.
 - **Scheduler trigger** (System 3): a cron tick under a per-job lock and a wall-clock guard.
   Ingestion is single-writer per role by construction (one browser per process).
-- **Session cookie file** (`.vietmis-session.json`, via `auth.ts`): restore-or-relogin; path
-  from `shared/config.ts`.
+- **Session cookie file** (`.vietmis-session.json`): restore-or-relogin, shared by the HTTP
+  client (`vietmis-http/session.ts`) and the browser fallback (`auth.ts`); path from
+  `shared/config.ts`.
 - **Config**: all env through `shared/config.ts` (never `process.env`).
 
 ## Outputs (what it emits, to whom, contract)
@@ -100,6 +118,22 @@ decision about what to do with a new record (System 3), or anything Zalo.
   force-closes the browser (`scheduler/crawler-guard.ts:31-40`); `closeBrowser` nulls the
   singletons **first** so a wedged Chromium can't be handed to the next run (`browser.ts:44-46`).
 
+**Named failure modes the HTTP path must surface (new health dimensions — see
+[`observability.md`](observability.md)):**
+
+- **vietmis login failure.** The HTTP login (form replay → `__s__` cookie) is the first domino
+  of every run, and it gets its **own health dimension**, distinct from "crawler wedged": one
+  failed login is a retry; **two consecutive failed logins classify `down`** — that shape means
+  changed credentials, changed form markup, or a vietmis outage, and the operator must hear
+  about it before it silently starves every downstream job. The browser-login fallback firing
+  at all is a `warn` (the drift it papers over must still be fixed).
+- **Zero-rows / volume-floor.** An **empty-but-parseable result is NOT a green run.** A vietmis
+  markup change that "successfully" parses to zero rows would otherwise starve the pipeline
+  while every run reports `ok` — the exact failure the parse-at-boundary rule can't catch,
+  because nothing failed to parse. The rule: **no new prescriptions in 48 h, counted over
+  clinic working days** (the clinic writes prescriptions every working day), classifies the
+  ingestion dimension `down`. A volume invariant backstops the shape invariant.
+
 **Defects this design closes (see [`../dev/audit.md`](../dev/audit.md)):**
 
 - **DATA-2** — scraper DOM is `as`-asserted onto `Crawler*` structs with no field validation
@@ -131,19 +165,26 @@ decision about what to do with a new record (System 3), or anything Zalo.
 
 ## Stack
 
-Playwright (headless Chromium, `--no-sandbox`), cheerio, TypeScript (`strict`, `tsx` → `dist`),
-Postgres via `pg`, MinIO. **New:** **`zod`** for the `parse*` boundary — the one dependency
-this system adds, shared with System 2.
+Native `fetch` + cheerio via `vietmis-http` — the path of record: browser-free HTTP login,
+typed `VietmisError`s (`auth|http|not_found|network|timeout|parse`), per-call deadlines
+(`AbortSignal.timeout`), bounded retries on transient failures. Playwright (headless Chromium,
+`--no-sandbox`) only for image/attachment downloads, medicines-sync, and the daily-maintenance
+sweep — and as the login fallback. TypeScript (`strict`, `tsx` → `dist`), Postgres via `pg`,
+MinIO. **New:** **`zod`** for the `parse*` boundary — the one dependency this system adds,
+shared with System 2.
 
 ## Current vs Target
 
 | Today | Target |
 |---|---|
-| Three-layer boundary (`vietmis-crawler` pure Playwright · `crawler` sole bridge · `db-sync` pure SQL) — a real strength | Keep as-is; the boundary is the design |
+| Three-layer boundary (`vietmis-crawler` pure Playwright · `crawler` sole bridge · `db-sync` pure SQL) — a real strength | Keep the layering; acquisition moves to `vietmis-http` (fetch), reusing the `vietmis-crawler` pure parsers as the parse layer |
+| Every crawl job boots Chromium; `vietmis-http` built + parity-verified but **unwired** | `VietmisClient` is the path of record; incremental refresh HTTP-only, Chromium off the 5-min path |
+| Login failure indistinguishable from a wedged crawl | Distinct login-failure health dimension; 2 consecutive fails ⇒ `down` |
+| An empty scrape result counts as a green run | Volume floor: no new DTs in 48 h of clinic working days ⇒ `down` |
 | DOM `as`-asserted onto `Crawler*` structs; `activities.ts` returns `any[]` (DATA-2) | `parse*(unknown): Result<T>` per struct, zod-backed |
 | `parsePrice` breaks on dot-grouped VND (DATA-6); `parseViDate` no month bound (DATA-7) | Locale-aware price parse + bound; per-month date validation |
 | Run-setup outside the per-item try, no backoff (CRAWL-1) | Bounded retry + backoff around setup |
-| Unbounded `page.evaluate` / in-browser fetch (CRAWL-2) | `withTimeout` on every browser call |
+| Unbounded `page.evaluate` / in-browser fetch (CRAWL-2) | `withTimeout` on every browser call (the HTTP path already deadlines via `AbortSignal.timeout`) |
 | Boot crash-loop invisible to liveness (CRAWL-4) | Readiness gate on first successful run |
 | CLI actions swallow `runService` failure, exit 0 (ERR-1) | Check `result.ok`; non-zero exit on failure |
 | Raw scrape faults thrown/null, untyped | `AppError{kind:"crawl"\|"parse"}` + `Result<T>` |

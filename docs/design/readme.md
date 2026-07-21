@@ -77,7 +77,7 @@ a **public mini-app** for self-service booking.
                                │  scrape
                                ▼
    ┌───────────────────────────────────────────────────────────────────┐
-   │ 1. INGESTION (Crawler)   Playwright → typed records → DB + MinIO    │
+   │ 1. INGESTION (Crawler)   vietmis-http (fetch) → typed records → DB + MinIO │
    └───────────────────────────────────────────────────────────────────┘
                                │ writes patients / prescriptions / files
                                ▼
@@ -285,7 +285,7 @@ interface LogEvent {
 
 | System | Language/runtime | Key libs | Storage/infra | External |
 |---|---|---|---|---|
-| Ingestion | Node/TS (tsx→dist) | Playwright, cheerio | Postgres, MinIO | vietmis.vn |
+| Ingestion | Node/TS (tsx→dist) | native fetch + cheerio (`vietmis-http`); Playwright only for images/medicines/daily sweep | Postgres, MinIO | vietmis.vn |
 | Data & Contracts | TS | `pg`, chosen schema lib (zod), ioredis, minio | Postgres, Redis, MinIO | — |
 | Workflow | Node/TS | node-cron | Postgres (events, outbox) | — |
 | Delivery | Node/TS | (outbox worker) | Postgres (outbox), `zalo_messages` | Zalo OA/ZBS API |
