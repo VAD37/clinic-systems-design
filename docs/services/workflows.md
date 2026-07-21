@@ -1,30 +1,140 @@
 ---
 name: workflows-service
-description: Service contract for patient workflow runners — STUB pending rewrite; the previous body described a file map and state model that do not exist.
+description: Service contract for the patient workflow runners — the 3-stage message cycle over patient_workflow_events, the notifications_enabled gate, and the real handler semantics.
 ---
 
-# Workflows Service
+# workflows — Status: CURRENT (verified 2026-07-21)
 
-> Status: STALE — DO NOT TRUST the previous versions of this doc. Full rewrite pending
-> (resilience-roadmap Task A.6). Until then trust the source in
-> `backend/src/services/workflows/` (and its `AGENTS.md`) and `CLAUDE.md`.
+> Full rewrite from `backend/src/services/workflows/` source (the previous doc body was
+> fiction; the interim stub is superseded by this). Template: [_template.md](_template.md).
 
-The prior body of this doc was fiction: its file map (`post-exam.ts`, `admin-digest.ts`)
-matched zero real files, it named `patient_workflows` as the source of truth for state,
-and it omitted the `notifications_enabled` gate.
+## PURPOSE
 
-## The 5-line truth (verified 2026-07-21 against `backend/src/services/workflows/`)
+The patient-journey state machine: for each new prescription cycle, send up to three
+Zalo messages — prescription notification, return reminder, post-checkup follow-up —
+tracked as rows in `patient_workflow_events`. If it dies (or its scheduler triggers
+stop), patients silently stop receiving messages while events pile up `pending`.
 
-1. **Real files:** `run-workflow.ts` (runners the scheduler calls:
-   `runPendingReturnReminders`, `runPendingPostCheckups`, `runPendingPrescriptionDeliveries`),
-   `handle-prescription-delivery.ts`, `handle-return-reminder.ts`, `handle-post-checkup.ts`
-   (the three event handlers), `zalo-delivery.ts` (send-path selection),
-   `message-formatters.ts`, `event-schemas.ts`.
-2. **State lives in `patient_workflow_events`** — workflow state is derived by querying
-   events (see `backend/src/db/schema.sql`); `patient_workflows` is the parent row, not
-   the state machine, and `clients.tags` is at best a derived cache.
-3. Each handler is gated by the single `notifications_enabled` settings row: when off,
-   the event is marked `skipped` and no message is sent (the cycle is still recorded).
-4. Dedup: events are unique per `(workflow_id, prescription_code, event_type)`; stale
-   pending events are superseded by `supersedePendingEvents`.
-5. Full rewrite pending; trust the `services/workflows/` source and `CLAUDE.md`.
+## MUST / MUST NOT
+
+- **Every send is gated by the single `notifications_enabled` settings row**, read
+  per event inside each handler (`shared/db/notifications.ts`). Off ⇒ event marked
+  `skipped` (cycle recorded, nothing sent). ⚠ The read **defaults to false on DB
+  error** — a Postgres blip looks identical to "operator muted notifications"
+  (audit OBS-1; [../operations/runbook.md](../operations/runbook.md)).
+- Handlers **never throw** — every outcome is persisted as a status transition.
+- Dedup is the DB constraint `UNIQUE (workflow_id, prescription_code, event_type)`
+  (`db/schema.sql:239`) + `ON CONFLICT DO NOTHING` — one event per stage per cycle.
+- Once an event is `done`, a post-send scheduling failure **must not** flip it back
+  (re-driving would duplicate-send) — the scheduling step is isolated outside the send
+  try/catch in both chaining handlers.
+- MUST NOT import from `services/scheduler/` or `services/zalo/` — sends go through
+  `shared/zalo/` via the injectable `ZaloSendFn` (`zalo-delivery.ts`).
+- Triggered only by the scheduler (or the manual runner) — no timers of its own.
+
+## LOGIC
+
+State lives in **`patient_workflow_events`** (append-per-stage; status is updated in
+place: `pending → running → done | failed | skipped`). `patient_workflows` is just the
+one-per-patient parent row; `clients.tags` is at best a derived cache.
+
+**The cycle** (per prescription code):
+
+1. **`prescription_delivery`** — created and fired immediately by the scheduler's
+   incremental refresh when a new DT appears
+   (`incremental-prescription-refresh.ts:175-210`). Handler
+   (`handle-prescription-delivery.ts:50-183`):
+   `markEventRunning` (:54) → gate check (:63) → **stale guard**: prescription created
+   > 24 h ago ⇒ `skipped` — protects against backlog blasts after downtime (:43,96) →
+   send ZBS template `examConfirm` 563442; a null `next_exam_date` substitutes a fake
+   +7-day date so the message still goes out, but then **no** downstream events are
+   created (:45-48,151-153) → `done`, then schedule `return_reminder` at
+   `next_exam_date − 1 day` keeping the prescription's original clock time (:156-174).
+2. **`return_reminder`** — drained due-by-now by `cron-reminder-check`
+   (`run-workflow.ts:95-119`; also drains legacy `appointment_reminder` rows :99-103).
+   Handler (`handle-return-reminder.ts`): re-reads fresh `next_exam_date_at` from the DB
+   (the nurse may have edited it) (:52-77); missing exam date ⇒ `failed` (:79-82); sends
+   template `postCheckup` 563759 (deliberately — 550633 is reserved for mini-app booking
+   reminders, :93-94) → `done`, then schedule `post_checkup` at `next_exam_date + 3 days`
+   (:125-147).
+3. **`post_checkup`** — drained by `cron-post-exam-check` (`run-workflow.ts:121-140`).
+   Handler (`handle-post-checkup.ts`): gate → send `postCheckup` → `done`. Final stage;
+   creates nothing.
+
+**Cross-cutting:**
+- Runners drain up to **1000** events per tick (`run-workflow.ts:39`), each event
+  isolated in try/catch; the returned `{processed, failed}` becomes the
+  `scheduler_run_log` summary.
+- New prescription for the same patient ⇒ `supersedePendingEvents` marks older-cycle
+  pending events `skipped` (`shared/db/workflows.ts:97-110`).
+- Send-path guard (`zalo-delivery.ts:61-89`): no phone / unregistered template ID /
+  any empty template param ⇒ returns null ⇒ handler marks `failed` (empty ZBS DATE
+  params would fail -1124 mid-batch otherwise).
+- Manual: `runWorkflowForPrescription(code)` fires a whole cycle immediately,
+  ignoring schedules (`run-workflow.ts:144-193`).
+
+**Known defect modes (open, by design of this doc to be honest):** `running` orphan on
+crash (no reaper — audit DEL-1); **`failed` is terminal** — no retry/attempts, transient
+Zalo errors permanently drop the stage and its downstream (DEL-2); `skipped` at stage 1
+dead-ends the cycle even if notifications are re-enabled later (DEL-3).
+
+## DATA IN / OUT
+
+| Boundary | Type | Defined in |
+|---|---|---|
+| in (drained events) | `WorkflowEventWithPatient` (event + patient join: name, normalized phone, zalo contact) | `shared/db/workflows.ts:17-23` |
+| state rows | `PatientWorkflowEvent` / `PatientWorkflowEventInsert`, `WorkflowEventStatus` | `shared/schema.ts:462-476` |
+| event payload | per-type parsed by `parseEventPayload` (e.g. `{next_exam_date_iso}`) | `event-schemas.ts` |
+| out (send) | `ZaloSendFn` → ZBS `sendTemplate`; params built by `buildFollowupTemplateParams` | `zalo-delivery.ts:33`, `message-formatters.ts` |
+| side effect | outbound row in `zalo_messages` (written inside `shared/zalo/send.ts`) | `shared/schema.ts:394` |
+| reads | `vietmis_prescriptions` (fresh dates/doctor), `settings` (gate) | `db/schema.sql` |
+
+## RUN ALONE
+
+No standalone entrypoint — the runners are library functions. Closest equivalents:
+
+```bash
+cd backend && npm run scheduler:once -- --job=reminder-check    # runPendingReturnReminders once
+cd backend && npm run scheduler:once -- --job=post-exam-check   # runPendingPostCheckups once
+```
+
+(`prescription_delivery` drains inside `--job=incremental-prescription-refresh`, which
+needs vietmis + browser env.) In tests, inject `createMockZaloSend` — no real sends.
+
+## HEALTHY RUN LOOKS LIKE
+
+Most 5-min ticks drain nothing: the runner returns `{processed: 0, failed: 0}` with only
+the `runService` started/completed pair. A tick that sends, per event ~3 lines:
+
+```
+INFO [workflow:run] Processing 1 pending return_reminder event(s)
+INFO [workflow:return-reminder] <event-uuid> done — return reminder sent {"msgId":"..."}
+INFO [workflow:return-reminder] <event-uuid> post_checkup scheduled {"scheduledAt":"..."}
+INFO [cron:reminder-check] completed {"durationMs":1200}
+```
+
+Rows: the event flips `pending → done` with `executed_at` set; a follow-up event
+appears `pending` with its `scheduled_at`; one `zalo_messages` row `direction='out'`;
+one `scheduler_run_log` row with `summary = {"processed":1,"failed":0}`. Duration:
+seconds (dominated by the Zalo HTTP call). When the gate is off, the same shape but
+`skipped: notifications_enabled is off` lines and **no** `zalo_messages` row.
+
+## VALIDATE
+
+Dev — dedicated vitest projects (DB-backed tests need Postgres + `clinic_test`):
+
+```bash
+cd backend && npm run test:workflows          # tests/integration/workflows/ (clinic_test DB)
+cd backend && npx vitest run --project=unit tests/unit/workflows/
+```
+
+Prod — outcome distribution over the last day
+([../operations/runbook.md](../operations/runbook.md) `zalo-delivery` row):
+
+```bash
+docker exec clinic_db_prod psql -U "$DB_USER" -d clinic -c \
+  "SELECT event_type, status, count(*) FROM patient_workflow_events
+    WHERE created_at > now() - interval '24 hours' GROUP BY 1,2 ORDER BY 1,2;"
+# healthy: mostly done; skipped only if the gate is off; failed should be rare — every
+# failed row is a patient who was NOT messaged and will NOT be retried (DEL-2).
+```
