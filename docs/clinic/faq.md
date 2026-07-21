@@ -9,7 +9,7 @@ This document collects all common patient questions and clinic information. It i
 | Field                 | Value                                                     |
 | --------------------- | --------------------------------------------------------- |
 | Clinic name           | Phòng Khám Cơ Xương Khớp (Musculoskeletal & Spine Clinic) |
-| Address               | 907/9 Trần Hưng Đạo, Phường 1, Quận 5, TP.HCM             |
+| Address               | 907/9 Trần Hưng Đạo, Phường Chợ Quán, TP.HCM              |
 | Google Maps link      | https://maps.app.goo.gl/9VG1WsJjKuugpnwf8                 |
 | Primary phone/Hotline | 0968945045                                                |
 | Facebook Group        | https://www.facebook.com/share/p/1DGnRuV6vH/              |

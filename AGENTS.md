@@ -74,4 +74,4 @@ See `docs/services/backend-api.md` for full contract.
 ## Notes
 
 - Service docs live in `docs/services/` — there are no AGENTS.md files in service folders.
-- Clinic quick reference: 907/9 Tran Hung Dao, Q5, TP.HCM · 0968945045 · https://zalo.me/0968945045
+- Clinic quick reference: 907/9 Tran Hung Dao, Phuong Cho Quan, TP.HCM · 0968945045 · https://zalo.me/0968945045

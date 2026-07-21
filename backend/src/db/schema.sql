@@ -267,6 +267,21 @@ CREATE TABLE IF NOT EXISTS scheduler_run_log (
 CREATE INDEX IF NOT EXISTS srl_job_started_idx
   ON scheduler_run_log (job_name, started_at DESC);
 
+-- ── 10b. Health alert dedup state ────────────────────────────────────────────
+-- Remembers which health checks are currently `down` and when each was last
+-- emailed, so the ~15-min health job (services/healthcheck) alerts on transition
+-- + at most once per HEALTHCHECK_ALERT_REPEAT_HOURS instead of every run, and can
+-- send a one-shot recovery notice. Also self-created on backend-api startup
+-- (ensureAlertStateTable) because `make prod-deploy` restarts without db:init.
+CREATE TABLE IF NOT EXISTS alert_state (
+  check_name      TEXT        PRIMARY KEY,   -- e.g. 'zalo-payment', 'service:nocodb'
+  severity        TEXT        NOT NULL,      -- always 'down' while tracked
+  detail          TEXT,                      -- latest detail line for the email
+  since           TIMESTAMPTZ NOT NULL DEFAULT now(),  -- when this incident began
+  last_alerted_at TIMESTAMPTZ,               -- last time an email went out for it
+  updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- ── 11. Vietmis Medicines catalog ────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS vietmis_medicines (

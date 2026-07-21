@@ -30,6 +30,7 @@ import { isNotificationsEnabled }         from "../../shared/db/notifications";
 import { parseEventPayload }              from "./event-schemas";
 import { defaultZaloSend, type ZaloSendFn } from "./zalo-delivery";
 import { formatVnDate }                    from "./message-formatters";
+import { recordSendFailure }               from "./send-failure";
 
 const SVC = "workflow:prescription-delivery";
 
@@ -134,9 +135,10 @@ export async function handlePrescriptionDelivery(
     sendSucceeded = true;
     logger.info(SVC, `${event.id} done — prescription notification sent`, { msgId });
   } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
-    await markEventFailed(event.id, error);
-    logger.error(SVC, `${event.id} failed: ${error}`);
+    // Transient failures (missing/unwritten token file, network, retryable Zalo
+    // errors) are reset to 'pending' and re-driven on the next tick instead of
+    // terminally failing — see recordSendFailure. -137/-1124/etc. stay terminal.
+    await recordSendFailure(event, err);
     return;
   }
 

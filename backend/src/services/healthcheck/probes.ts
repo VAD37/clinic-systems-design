@@ -159,6 +159,41 @@ export async function getTokenExpiryMs(): Promise<number | null> {
   return expiry ? expiry.getTime() : null;
 }
 
+// ZBS/OA billing error codes: a message this template send could not be charged.
+// -137 ZBS charge failure, -115 ZBS out of balance, -126 out of quota (dev mode),
+// -320/-321 Zalo Cloud Account payment issues. Persisted on failed events by
+// recordSendFailure → lets the report distinguish "billing down" from a generic
+// send failure (the fail-rate check can't). Kept in sync with errors.ts categories.
+const ZBS_PAYMENT_CODES = [-137, -115, -126, -321, -320];
+
+export interface ZaloPaymentInput {
+  /** Failed messaging events in the last 24h whose error_code is a payment code. */
+  count: number;
+  /** Most recent such error message, for the alert body; null when none. */
+  lastDetail: string | null;
+}
+
+// error_code is persisted as a JSON number, so `payload->>'error_code'` reads back
+// as text — compare against text codes to avoid a ::int cast in the WHERE clause
+// (Postgres may evaluate the cast before the filter and error on legacy/odd rows).
+const ZBS_PAYMENT_CODES_TEXT = ZBS_PAYMENT_CODES.map(String);
+
+/** Count Zalo billing/charge failures (by persisted error_code) in the last 24h. */
+export async function getZaloPaymentFailures24h(): Promise<ZaloPaymentInput> {
+  const res = await query<{ count: number; last_detail: string | null }>(
+    `SELECT COUNT(*)::int AS count,
+            (ARRAY_AGG(payload->>'error' ORDER BY created_at DESC))[1] AS last_detail
+       FROM patient_workflow_events
+      WHERE event_type = ANY($1)
+        AND status = 'failed'
+        AND created_at > NOW() - INTERVAL '24 hours'
+        AND payload->>'error_code' = ANY($2)`,
+    [MESSAGING_EVENT_TYPES, ZBS_PAYMENT_CODES_TEXT],
+  );
+  const row = res.rows[0];
+  return { count: row?.count ?? 0, lastDetail: row?.last_detail ?? null };
+}
+
 /**
  * Health of the every-4h `cron-zalo-token-refresh` job from scheduler_run_log:
  * the last *successful* run and whether the most recent run errored. Drives the
@@ -202,12 +237,18 @@ export interface ProbeTargets {
 }
 
 /**
- * Assemble the full HealthInput. Every collector is defensive: a probe failure
- * degrades to "down"/null rather than throwing, so one dead dependency can't
- * abort the whole report (which would itself look like a total outage).
+ * Assemble the full HealthInput. Every probe/collector is INDEPENDENT and runs
+ * concurrently in a single Promise.all: the low-level probes never reject (each
+ * try/catch → false/null internally) and every SQL collector is wrapped in
+ * `.catch(fallback)`, so no single failing/slow check can block or abort the
+ * others (the batch is bounded by the slowest probe's timeout, not the sum). One
+ * dead dependency degrades to its own "down"/null slice — never a total outage.
  */
 export async function collectHealthInput(targets: ProbeTargets): Promise<HealthInput> {
+  const nowMs = Date.now();
+
   const [dbUp, redisUp, minioUp, nocodbUp, apiUp, scheduler] = await Promise.all([
+    // ── service probes (self-guarding, never throw) ──
     probePostgres(),
     probeRedis(targets.redisUrl),
     probeHttp(targets.minioHealthUrl),
@@ -216,15 +257,18 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
     probeScheduler(targets.schedulerHealthUrl),
   ]);
 
-  const [lastSuccessStartedAtMs, notifyLastSuccessMs, zalo, tokenExpiresAtMs, refresh] = await Promise.all([
-    getCrawlerLastSuccessMs().catch(() => null),
-    getLastNotificationSuccessMs().catch(() => null),
-    getZalo24hCounts().catch((): Zalo24hCounts => ({ delivered: 0, failed: 0 })),
-    getTokenExpiryMs().catch(() => null),
-    getZaloRefreshStatus().catch(
-      (): ZaloRefreshInput => ({ lastSuccessAtMs: null, latestRunFailed: false, latestError: null }),
-    ),
-  ]);
+  const [lastSuccessStartedAtMs, notifyLastSuccessMs, zalo, tokenExpiresAtMs, refresh, payment] =
+    await Promise.all([
+      // ── SQL collectors (each isolated with .catch → fallback) ──
+      getCrawlerLastSuccessMs().catch(() => null),
+      getLastNotificationSuccessMs().catch(() => null),
+      getZalo24hCounts().catch((): Zalo24hCounts => ({ delivered: 0, failed: 0 })),
+      getTokenExpiryMs().catch(() => null),
+      getZaloRefreshStatus().catch(
+        (): ZaloRefreshInput => ({ lastSuccessAtMs: null, latestRunFailed: false, latestError: null }),
+      ),
+      getZaloPaymentFailures24h().catch((): ZaloPaymentInput => ({ count: 0, lastDetail: null })),
+    ]);
 
   const services: ServiceProbe[] = [
     { name: "db", up: dbUp },
@@ -236,7 +280,7 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
   ];
 
   return {
-    nowMs: Date.now(),
+    nowMs,
     services,
     crawler: { lastSuccessStartedAtMs },
     notify: { lastSuccessfulSendAtMs: notifyLastSuccessMs },
@@ -245,6 +289,7 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
       failed24h: zalo.failed,
       tokenExpiresAtMs,
       refresh,
+      payment,
     },
     schedulerUptimeSeconds: scheduler.uptimeSeconds,
   };
