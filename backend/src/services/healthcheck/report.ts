@@ -61,6 +61,11 @@ export interface HealthInput {
     tokenExpiresAtMs: number | null;
     /** Health of the every-4h token-refresh cron — the real "refresh failing" signal. */
     refresh: ZaloRefreshInput;
+    /**
+     * Billing/charge failures (-137/-115/…) in the last 24h, by persisted error_code.
+     * Optional so older callers/fixtures still compile — absent = treated as none.
+     */
+    payment?: { count: number; lastDetail: string | null };
   };
   /** backend-scheduler process uptime; null = couldn't reach it (service probe covers that). */
   schedulerUptimeSeconds: number | null;
@@ -185,6 +190,21 @@ function classifyZaloDelivery(delivered: number, failed: number, t: HealthThresh
   return { name: "zalo-delivery", severity: "ok", detail: `${delivered}/${total} Zalo sends delivered in 24h` };
 }
 
+function classifyZaloPayment(
+  payment: { count: number; lastDetail: string | null } | undefined,
+): HealthCheck {
+  const count = payment?.count ?? 0;
+  if (count > 0) {
+    const why = payment?.lastDetail ? `: ${payment.lastDetail}` : "";
+    return {
+      name: "zalo-payment",
+      severity: "down",
+      detail: `Zalo billing failing — ${count} charge/balance failure(s) in 24h${why} — top up the ZBS account`,
+    };
+  }
+  return { name: "zalo-payment", severity: "ok", detail: "no Zalo billing failures in 24h" };
+}
+
 function classifyDailyReset(uptimeSeconds: number, maxSeconds: number): HealthCheck {
   const uptimeH = Math.round(uptimeSeconds / 3600);
   if (uptimeSeconds > maxSeconds) {
@@ -206,6 +226,7 @@ export function buildHealthReport(
     classifyCrawler(input.crawler.lastRunStartedAtMs, input.nowMs, t.crawlerStaleMs),
     classifyZaloToken(input.zalo.tokenExpiresAtMs, input.zalo.refresh, input.nowMs, t),
     classifyZaloDelivery(input.zalo.delivered24h, input.zalo.failed24h, t),
+    classifyZaloPayment(input.zalo.payment),
   ];
 
   // Only meaningful when we could read the scheduler's uptime; if not, the

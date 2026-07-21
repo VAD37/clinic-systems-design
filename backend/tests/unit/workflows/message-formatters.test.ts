@@ -11,6 +11,7 @@ import {
   formatAppointmentReminder,
   formatPostCheckup,
   buildFollowupTemplateParams,
+  isValidZbsDate,
 } from "../../../src/services/workflows/message-formatters";
 import { parseEventPayload } from "../../../src/services/workflows/event-schemas";
 import { TEST_EXAM_MEDICINES } from "../patient/bn260225002.expected";
@@ -156,6 +157,37 @@ describe("buildFollowupTemplateParams — DATE fields never empty", () => {
     expect(params.id).toBe(PRESC);
     expect(params.next_date).toBe("15/05/2026");
     expect(params.date).toBe("10/05/2026");
+  });
+});
+
+// ── isValidZbsDate (ZBS type-11 DATE guard against -1124) ─────────────────────
+
+describe("isValidZbsDate", () => {
+  test("accepts a strict zero-padded DD/MM/YYYY calendar date", () => {
+    expect(isValidZbsDate("15/05/2026")).toBe(true);
+    expect(isValidZbsDate("01/01/2026")).toBe(true);
+    expect(isValidZbsDate("29/02/2028")).toBe(true); // leap year
+  });
+
+  test("rejects wrong separators / order / non-padded", () => {
+    expect(isValidZbsDate("2026-05-15")).toBe(false);
+    expect(isValidZbsDate("15-05-2026")).toBe(false);
+    expect(isValidZbsDate("1/5/2026")).toBe(false);
+    expect(isValidZbsDate("15/05/26")).toBe(false);
+  });
+
+  test("rejects empty and non-date strings", () => {
+    expect(isValidZbsDate("")).toBe(false);
+    expect(isValidZbsDate("   ")).toBe(false);
+    expect(isValidZbsDate("tái khám")).toBe(false);
+  });
+
+  test("rejects impossible calendar dates", () => {
+    expect(isValidZbsDate("31/02/2026")).toBe(false);
+    expect(isValidZbsDate("00/05/2026")).toBe(false);
+    expect(isValidZbsDate("15/13/2026")).toBe(false);
+    expect(isValidZbsDate("32/01/2026")).toBe(false);
+    expect(isValidZbsDate("29/02/2027")).toBe(false); // non-leap year
   });
 });
 

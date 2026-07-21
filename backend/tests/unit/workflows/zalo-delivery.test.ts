@@ -112,3 +112,32 @@ describe("defaultZaloSend — F3: rejects empty template params", () => {
     expect(mockSendTemplate).not.toHaveBeenCalled();
   });
 });
+
+describe("defaultZaloSend — rejects malformed DATE params (pre-empts ZBS -1124)", () => {
+  test("rejects when next_date is not DD/MM/YYYY (ISO leaked through)", async () => {
+    const result = await defaultZaloSend(
+      null, "+84900000000", "txt", "examConfirm",
+      { ...VALID_PARAMS, next_date: "2026-05-15" },
+    );
+    expect(result).toBeNull();
+    expect(mockSendTemplate).not.toHaveBeenCalled();
+  });
+
+  test("rejects an impossible calendar date", async () => {
+    const result = await defaultZaloSend(
+      null, "+84900000000", "txt", "examConfirm",
+      { ...VALID_PARAMS, next_date: "31/02/2026" },
+    );
+    expect(result).toBeNull();
+    expect(mockSendTemplate).not.toHaveBeenCalled();
+  });
+
+  test("still forwards a valid DD/MM/YYYY date", async () => {
+    const result = await defaultZaloSend(
+      null, "+84900000000", "txt", "examConfirm",
+      { ...VALID_PARAMS, next_date: "15/05/2026" },
+    );
+    expect(result).toBe("fake-msg-id");
+    expect(mockSendTemplate).toHaveBeenCalledTimes(1);
+  });
+});

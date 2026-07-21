@@ -101,6 +101,12 @@ export const config = {
     // The refresh_token is single-use on Zalo's side — a failed write after a
     // successful OAuth call burns it permanently. Other services read-only.
     canRefreshTokens: optional("ZALO_CAN_REFRESH_TOKENS", "false") === "true",
+    // Transient send failures (missing/unwritten token file, network blips, or a
+    // retryable ZaloApiError — auth/rate_limit/server) are retried up to this many
+    // times before the workflow event is marked terminally 'failed'. Stops a
+    // boot-ordering blip (token file not yet written after a host migration) from
+    // permanently killing a send.
+    sendMaxAttempts: Number(optional("ZALO_SEND_MAX_ATTEMPTS", "5")),
   },
 
   // Reuses the Gmail SMTP already configured for NocoDB invite emails
@@ -118,6 +124,14 @@ export const config = {
   healthcheck: {
     enabled:             optional("HEALTHCHECK_ENABLED", "false") === "true",
     alertEmail:          optional("HEALTHCHECK_ALERT_EMAIL", ""),
+    // How often the health job runs. Was daily; now near-real-time so critical
+    // conditions (Zalo billing down, token refresh failing/stale, a service down)
+    // page within one interval. Deduped via the alert_state table so an ongoing
+    // incident never re-emails every run — see services/healthcheck/alert-state.ts.
+    // Set the Healthchecks.io monitor period to ~2× this interval.
+    cron:                optional("HEALTHCHECK_CRON", "*/15 * * * *"),
+    // While a check stays down, re-send its alert at most once per this many hours.
+    alertRepeatHours:    Number(optional("HEALTHCHECK_ALERT_REPEAT_HOURS", "6")),
     // Healthchecks.io dead-man's-switch — pinged on every completed run. Empty = disabled.
     pingUrl:             optional("HEALTHCHECK_PING_URL", ""),
     // Internal probe targets (container DNS on prodnet). Defaults match docker-compose.prod.yml.

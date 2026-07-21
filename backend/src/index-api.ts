@@ -659,18 +659,21 @@ app.listen(port, () => {
   logger.info("api", `Clinic public API running on port ${port}`);
 });
 
-// ── Daily health report ───────────────────────────────────────────────────────
-// 00:00 UTC = 07:00 VN — well clear of the scheduler's midnight-VN hygiene
-// restart, so a transient restart never looks like a wedge. Emails the operator
-// only when something is `down`, and pings the Healthchecks.io dead-man's-switch
-// on every run (so a healthy run still proves the monitor is alive). Schedule is
-// code-baked (redeploy to change) and the container runs UTC like the scheduler.
-const HEALTHCHECK_CRON = "0 0 * * *";
+// ── Health report + near-real-time critical alerting ────────────────────────────
+// Runs every ~15 min (HEALTHCHECK_CRON) so a critical condition — Zalo billing
+// down (-137), token refresh failing/stale, or a service down — pages within one
+// interval instead of waiting for a daily digest. Dedup + recovery live in
+// alert_state (see services/healthcheck/alert-state.ts), so an ongoing incident
+// re-emails at most once per HEALTHCHECK_ALERT_REPEAT_HOURS. The Healthchecks.io
+// dead-man's-switch is pinged on every run; set its monitor period to ~2× the cron.
+const HEALTHCHECK_CRON = config.healthcheck.cron;
 if (config.healthcheck.enabled) {
+  // The dedup table (alert_state) self-creates inside reconcileAlerts on first
+  // run — no db:init needed after `make prod-deploy`.
   cron.schedule(HEALTHCHECK_CRON, () => {
     void runHealthReportJob().catch((err: unknown) => {
-      logger.error("api", "daily health report job failed", { message: String(err) });
+      logger.error("api", "health report job failed", { message: String(err) });
     });
   });
-  logger.info("api", "daily health report scheduled", { cron: HEALTHCHECK_CRON });
+  logger.info("api", "health report scheduled", { cron: HEALTHCHECK_CRON });
 }
