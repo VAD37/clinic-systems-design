@@ -1,0 +1,154 @@
+---
+name: backup-restore
+description: Standing backup + restore reference — what is backed up where, R2 off-site status, full restore procedure, RPO/RTO, and the (not yet executed) restore-rehearsal procedure.
+---
+
+# Backup & Restore
+
+> Status: CURRENT — verified 2026-07-21 against `infra/backup/backup.sh`,
+> `infra/backup/Dockerfile`, `docker-compose.prod.yml`, and this branch's R2-fix commits.
+> Extracted from the one-time migration runbook (`docs/dev/migration-do.md`) so restore
+> knowledge no longer lives only inside a HISTORICAL doc.
+
+---
+
+## What is backed up — and what is NOT
+
+| Data | Backed up? | Where | Notes |
+|---|---|---|---|
+| Postgres `clinic` + `noco` | **Yes** — nightly | local + R2 (below) | The only actively backed-up state |
+| MinIO patient images/files (`./minio-data/`) | **No** | — | Re-scrapable from vietmis (slow; URLs 404 until re-scraped). Copy `minio-data/` manually before risky host work |
+| Zalo tokens (`./.secrets/`) | **No** | — | Loss = manual OA re-auth (`npm run zalo:auth`, Zalo API Explorer) — single-person SPOF, must-fix M8/M10 |
+| vietmis session cache (`cache_data` volume) | No | — | Regenerates on next login |
+| NocoDB metadata | Yes (inside the `noco` dump) | with Postgres | The `nocodb_data` volume is not needed for restore |
+| `.env.production` | Yes (as SOPS `secrets.production.env` in git) | GitHub | `make secrets-decrypt` regenerates it; needs an age key registered in `.sops.yaml` |
+| `logs/app.log` | No | — | Ephemeral inside containers; gone on rebuild (see [data-retention.md](data-retention.md)) |
+
+## Mechanism
+
+The `clinic_backup` container (Alpine + `postgresql16-client` + `rclone`, `TZ=Asia/Ho_Chi_Minh`)
+runs crond; `/backup.sh` fires **nightly at 23:00 VN**:
+
+1. `pg_dump clinic` + `pg_dump noco` → gzip → `/backups/postgres/daily/YYYYMMDD/` — a
+   host **bind-mount** at `<repo>/backups/` (ignore the misleading legacy
+   `clinic-backend_backup_data` Docker volume — see [troubleshooting.md](troubleshooting.md)).
+2. 1st of month: copy the daily set → `monthly/YYYYMM/` (local only).
+3. Local rotation: **7 daily** dirs kept (`DAILY_KEEP`), **monthly kept 90 days**
+   (`MONTHLY_KEEP`).
+4. rclone upload → R2 `r2:clinic-backups/db/daily/YYYYMMDD/`; Sundays additionally
+   `weekly/YYYY-Www/`.
+5. R2 retention is enforced by **bucket lifecycle rules** (daily 30 d, weekly 84 d) —
+   the script never deletes from R2.
+
+Typical sizes: `clinic.sql.gz` ~2.5 MB, `noco.sql.gz` ~80 KB.
+Manual trigger: `make prod-backup-now`. Inspect R2:
+
+```bash
+docker exec clinic_backup rclone lsl r2:clinic-backups/db/daily/ | tail
+```
+
+> `make prod-deploy` does **not** rebuild the backup container — changes to
+> `infra/backup/` need a manual `docker compose … build backup && … up -d --force-recreate backup`.
+
+## R2 off-site status (honest accounting)
+
+- The R2 leg failed `AccessDenied 403` on **every run** from first deploy until
+  **2026-07-21** — for that whole period the only real copies were local disk on the
+  same host (i.e., no true DR).
+- Fixed 2026-07-21 by three commits that rode along on this docs branch:
+  `354e0e6` (new object-scoped R&W token + `RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true` —
+  object-scoped tokens can't do rclone's bucket pre-check), `f8bb66b` (correct token
+  value in secrets), `76666af` (create `monthly/` up front so `set -e` didn't abort the
+  script before the upload on a fresh host).
+- **Verified working** on 2026-07-21: daily + weekly objects observed landing in
+  `r2:clinic-backups/db/` (recorded in `docs/dev/migration-do.md` cutover item 3).
+- **Not verified:** any restore from R2. No restore rehearsal has ever been executed
+  (must-fix R10 residual). There are **no R2 objects from before 2026-07-21** — do not
+  expect historical off-site dumps.
+
+## RPO / RTO
+
+- **RPO: 24 hours.** One dump per night at 23:00 VN. Worst case loses a full day of
+  writes. In practice the *unrecoverable* loss is smaller: `vietmis_*` tables re-scrape
+  from vietmis; what is truly gone is up to a day of `miniapp_appointments`,
+  `patient_workflow_events`, `zalo_messages`, `scheduler_run_log`, and NocoDB edits.
+- **RTO (rough, never rehearsed):** on an already-bootstrapped host (docker, repo clone,
+  age key in `.sops.yaml`): **~30–60 min** — restore + image build dominate. From bare
+  metal (fresh Pi/VM): **several hours** — OS + `gcp-bootstrap.sh` + backend image builds
+  on aarch64 + Cloudflare tunnel handover. Treat these as estimates until a rehearsal
+  produces measured numbers.
+
+## Full restore procedure
+
+This is the standing procedure (same as `deploy.md` → "Boot a new host — FAST"; kept in
+both places deliberately — this file owns the detail).
+
+Prereqs: bootstrapped host, repo cloned, host age key in `.sops.yaml` (re-encrypt + push
+from the dev box if new).
+
+```bash
+cd ~/clinic-backend
+git pull --ff-only
+make secrets-decrypt                 # writes .env.production
+source .env.production
+COMPOSE="docker compose -f docker-compose.prod.yml --env-file .env.production"
+
+# 1. Postgres only — a fresh volume creates empty clinic + noco (+ legacy authentik)
+#    via infra/db/init-prod-dbs.sql.
+$COMPOSE up -d db && sleep 8
+
+# 2. Create the clinic_api role BEFORE restoring. It is cluster-global — a single-DB
+#    pg_dump does not contain it, but the clinic dump has GRANT … TO clinic_api lines
+#    that error without it.
+docker exec -i clinic_db_prod psql -U "$DB_USER" -d clinic \
+  -c "CREATE USER clinic_api WITH PASSWORD '$DB_API_PASSWORD';"
+
+# 3. Get the dumps. Local if the disk survived; else pull from R2:
+docker exec clinic_backup rclone lsl r2:clinic-backups/db/daily/          # pick <date>
+docker exec clinic_backup rclone copy r2:clinic-backups/db/daily/<date>/ \
+  /backups/postgres/daily/<date>/
+LATEST=$(ls -d backups/postgres/daily/* | sort | tail -1)
+
+# 4. Restore into the empty DBs.
+gunzip -c $LATEST/clinic.sql.gz | docker exec -i clinic_db_prod psql -U "$DB_USER" -d clinic
+gunzip -c $LATEST/noco.sql.gz   | docker exec -i clinic_db_prod psql -U "$DB_USER" -d noco
+
+# 5. MinIO images: restore a minio-data.tgz copy into ./minio-data/ if you have one,
+#    else accept 404s until the crawler re-scrapes.
+# 6. Zalo tokens: restore ./.secrets/ if you have it, else re-auth (npm run zalo:auth)
+#    BEFORE the scheduler's first refresh attempt.
+
+# 7. Bring everything up.
+$COMPOSE up -d
+```
+
+Then run the full [verification.md](verification.md) checklist — pay special attention
+to step 9 (row counts vs. the source's last numbers) and step 5 (a **successful token
+refresh on boot** in scheduler logs; a `-501`/burn error here is the single most
+important failure to catch).
+
+Notes:
+- Prefer the explicit `CREATE USER` above over running `db:init` around a restore —
+  `db:init` is additive-idempotent but there is no reason to let it near a
+  just-restored schema (`docs/dev/migration-do.md:267-269`; must-fix M1).
+- Rollback economics of a host move (old host intact = trivial rollback) live in
+  `docs/dev/migration-do.md` — that part stays a migration concern.
+
+## Restore rehearsal — **TODO: never executed**
+
+No restore from R2 has ever been performed end-to-end (must-fix R10). Until one is, the
+off-site leg is "verified uploading", not "verified recoverable". Planned procedure —
+run it quarterly, on a workstation or throwaway host, never against prod:
+
+1. `rclone copy r2:clinic-backups/db/daily/<latest>/ ./rehearsal/` (with a read-scoped
+   token from a machine that is *not* the prod host — that also proves the credentials
+   work off-box).
+2. `docker run -d --name rehearsal-pg -e POSTGRES_PASSWORD=x postgres:16-alpine`, create
+   the `clinic_api` role, restore both dumps.
+3. Verify: row counts within expectation of `verification.md` step 9; `schema_version`
+   in `clinic_config` matches prod; spot-open one `raw_data` JSONB.
+4. Record date + duration here (this becomes the measured RTO input) and tear down.
+
+| Rehearsal date | Dump restored | Duration | Result |
+|---|---|---|---|
+| *(none yet)* | — | — | — |
