@@ -1,0 +1,157 @@
+import { describe, it, expect, beforeAll, afterEach } from "vitest";
+import { v7 as uuidv7 } from "uuid";
+import { query, withTransaction } from "../../../src/db/client";
+import { ensureOutboxTable } from "../../../src/shared/db/outbox";
+import {
+  insertAppointmentWithConfirms,
+  enqueueBookingConfirms,
+} from "../../../src/shared/db/booking";
+import type { MiniAppAppointmentInsert } from "../../../src/shared/schema";
+
+// Test-only OA uids — never collide with the real ZALO_ADMINS allowlist.
+const ADMIN_A = "TESTADMIN99A";
+const ADMIN_B = "TESTADMIN99B";
+// Fixed test booker so afterEach can scope its cleanup. BN99/DT99-style test marker.
+const TEST_UID = "TESTUID99BOOKING";
+
+function sampleRow(overrides: Partial<MiniAppAppointmentInsert> = {}): MiniAppAppointmentInsert {
+  return {
+    id:              uuidv7(),
+    zalo_user_id:    TEST_UID,
+    zalo_name:       "Zalo Tester",
+    name:            "Nguyen Van Test",
+    phone:           "0900000000",
+    address:         "907/9 Tran Hung Dao",
+    symptoms:        "đau lưng",
+    scheduled_at:    new Date("2026-08-01T09:30:00+07:00"),
+    additional_help: null,
+    ...overrides,
+  };
+}
+
+async function countOutbox(dedupKey: string): Promise<number> {
+  const r = await query<{ n: number }>(
+    "SELECT count(*)::int AS n FROM outbox_messages WHERE dedup_key = $1",
+    [dedupKey],
+  );
+  return r.rows[0]!.n;
+}
+
+describe("booking producer — enqueue schedule-confirm + admin-notify in the appointment transaction (F3b)", () => {
+  beforeAll(async () => {
+    await ensureOutboxTable();
+  });
+
+  afterEach(async () => {
+    // Remove outbox rows first (they reference the appointment id), then appointments.
+    await query(
+      `DELETE FROM outbox_messages
+        WHERE aggregate_id IN (SELECT id FROM miniapp_appointments WHERE zalo_user_id = $1)`,
+      [TEST_UID],
+    );
+    await query("DELETE FROM miniapp_appointments WHERE zalo_user_id = $1", [TEST_UID]);
+  });
+
+  it("writes the appointment row + BOTH outbox kinds atomically in one transaction", async () => {
+    const saved = await withTransaction((c) =>
+      insertAppointmentWithConfirms(c, sampleRow(), [ADMIN_A, ADMIN_B]),
+    );
+
+    const appt = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM miniapp_appointments WHERE id = $1",
+      [saved.id],
+    );
+    expect(appt.rows[0]!.n).toBe(1);
+
+    // Patient scheduleConfirm — exactly one appointment:{id}:confirm row, template payload.
+    expect(await countOutbox(`appointment:${saved.id}:confirm`)).toBe(1);
+    const confirm = await query<{ aggregate_type: string; channel: string; kind: string }>(
+      `SELECT aggregate_type, channel, payload->>'kind' AS kind
+         FROM outbox_messages WHERE dedup_key = $1`,
+      [`appointment:${saved.id}:confirm`],
+    );
+    expect(confirm.rows[0]!.aggregate_type).toBe("appointment");
+    expect(confirm.rows[0]!.channel).toBe("zbs");
+    expect(confirm.rows[0]!.kind).toBe("template");
+
+    // Admin fan-out — one oa_text row per uid.
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}`)).toBe(1);
+    const admin = await query<{ channel: string; kind: string }>(
+      `SELECT channel, payload->>'kind' AS kind
+         FROM outbox_messages WHERE dedup_key = $1`,
+      [`admin_notify:${saved.id}:${ADMIN_A}`],
+    );
+    expect(admin.rows[0]!.channel).toBe("oa");
+    expect(admin.rows[0]!.kind).toBe("oa_text");
+  });
+
+  it("a forced rollback leaves NO appointment row and NO outbox rows", async () => {
+    const row = sampleRow();
+    await expect(
+      withTransaction(async (c) => {
+        await insertAppointmentWithConfirms(c, row, [ADMIN_A, ADMIN_B]);
+        throw new Error("forced rollback");
+      }),
+    ).rejects.toThrow("forced rollback");
+
+    const appt = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM miniapp_appointments WHERE zalo_user_id = $1",
+      [TEST_UID],
+    );
+    expect(appt.rows[0]!.n).toBe(0);
+    expect(await countOutbox(`appointment:${row.id}:confirm`)).toBe(0);
+  });
+
+  it("RISK-5: same user + same day booked twice keeps ONE confirm row (stable id)", async () => {
+    const first = await withTransaction((c) =>
+      insertAppointmentWithConfirms(c, sampleRow(), [ADMIN_A]),
+    );
+    // Rebook: new request row (new candidate id + fields) but same user + same VN day.
+    const second = await withTransaction((c) =>
+      insertAppointmentWithConfirms(c, sampleRow({ name: "Rebooked Name" }), [ADMIN_A]),
+    );
+
+    // The upsert's DO UPDATE keeps the original row id → dedup_key is stable.
+    expect(second.id).toBe(first.id);
+    expect(await countOutbox(`appointment:${first.id}:confirm`)).toBe(1);
+
+    const appts = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM miniapp_appointments WHERE zalo_user_id = $1",
+      [TEST_UID],
+    );
+    expect(appts.rows[0]!.n).toBe(1);
+  });
+
+  it("RISK-6: two active admins → two rows, each idempotent on re-enqueue", async () => {
+    const saved = await withTransaction((c) =>
+      insertAppointmentWithConfirms(c, sampleRow(), [ADMIN_A, ADMIN_B]),
+    );
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}`)).toBe(1);
+
+    // Re-enqueue with the SAME persisted id → ON CONFLICT (dedup_key) no-op, still 2.
+    await withTransaction((c) =>
+      enqueueBookingConfirms(
+        c,
+        saved,
+        {
+          customer_name:   "Nguyen Van Test",
+          phone:           "0900000000",
+          scheduled_at:    new Date("2026-08-01T09:30:00+07:00"),
+          symptoms:        "đau lưng",
+          additional_help: null,
+        },
+        [ADMIN_A, ADMIN_B],
+      ),
+    );
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}`)).toBe(1);
+    const total = await query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM outbox_messages
+        WHERE aggregate_type = 'admin_notify' AND aggregate_id = $1`,
+      [saved.id],
+    );
+    expect(total.rows[0]!.n).toBe(2);
+  });
+});
