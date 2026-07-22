@@ -41,6 +41,25 @@ describe("deriveTags (F5 tag vocabulary)", () => {
     ).toContain("muted");
   });
 
+  it("muted + furthest done stage in a multi-event cycle (structural recency, not temporal)", () => {
+    // delivery done, then return_reminder skipped: the furthest-stage event (return_reminder)
+    // is skipped -> muted; the furthest DONE stage is prescription_delivery. No pending/running
+    // event -> NOT cycle:active. Order-independent.
+    expect(
+      deriveTags([
+        { eventType: "prescription_delivery", status: "done" },
+        { eventType: "return_reminder", status: "skipped" },
+      ]),
+    ).toEqual(["muted", "stage:prescription_delivery"]);
+    // same multiset, reversed input order -> identical output (determinism)
+    expect(
+      deriveTags([
+        { eventType: "return_reminder", status: "skipped" },
+        { eventType: "prescription_delivery", status: "done" },
+      ]),
+    ).toEqual(["muted", "stage:prescription_delivery"]);
+  });
+
   it("empty cycle → no tags", () => {
     expect(deriveTags([])).toEqual([]);
   });
