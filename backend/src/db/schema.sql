@@ -1,6 +1,6 @@
 -- ============================================================
 -- Clinic Database Schema
--- Version: 0.19.0
+-- Version: 0.20.0
 --
 -- All statements use IF NOT EXISTS / ON CONFLICT — safe to run multiple times.
 -- Run via: npm run db:init (from backend/) or make db-init (from root)
@@ -244,6 +244,42 @@ CREATE INDEX IF NOT EXISTS pwe_status_sched_idx   ON patient_workflow_events (st
   WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS pwe_type_status_idx    ON patient_workflow_events (event_type, status);
 
+-- ── 8c. Outbox Messages (transactional outbox — System 4) ─────────────────────
+-- Durable outbound-intent queue. Producers (workflow handlers, booking route) INSERT
+-- a row IN THE SAME TRANSACTION as their state change; the delivery worker claims it
+-- (FOR UPDATE SKIP LOCKED), sends via shared/zalo, and records the outcome. This table
+-- is the ONLY retry/backoff/dead-letter machinery in the system — patient_workflow_events
+-- carry none (single retry stack). dedup_key is stable (type:id:stage), never a timestamp,
+-- so a re-enqueue is a no-op and can be handed to Zalo as an idempotency hint.
+-- Also self-created on scheduler startup (ensureOutboxTable) — make prod-deploy restarts
+-- without db:init. The DDL text here and in ensureOutboxTable() MUST stay identical.
+CREATE TABLE IF NOT EXISTS outbox_messages (
+  id              UUID         PRIMARY KEY,                 -- UUIDv7, generated in app code
+  dedup_key       TEXT         UNIQUE NOT NULL,             -- stable idempotency key (NOT a timestamp)
+  aggregate_type  TEXT         NOT NULL,                    -- 'workflow_event' | 'appointment' | 'admin_notify'
+  aggregate_id    TEXT         NOT NULL,
+  channel         TEXT         NOT NULL,                    -- 'zbs' | 'oa'
+  template_id     TEXT,
+  payload         JSONB        NOT NULL,                    -- validated OutboxPayload
+  status          TEXT         NOT NULL DEFAULT 'pending'
+                  CHECK (status IN ('pending', 'claimed', 'sent', 'failed', 'dead')),
+  attempts        INT          NOT NULL DEFAULT 0,
+  next_attempt_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  claimed_at      TIMESTAMPTZ,                              -- set by the atomic claim; reaper resets stale ones
+  last_error      JSONB,                                    -- structured ZaloApiError-derived record
+  created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+  sent_at         TIMESTAMPTZ
+);
+
+-- Claim scan: cheapest lookup of the next due 'pending' batch.
+CREATE INDEX IF NOT EXISTS outbox_claim_idx     ON outbox_messages (next_attempt_at)
+  WHERE status = 'pending';
+-- Reaper scan: stale 'claimed' rows by age.
+CREATE INDEX IF NOT EXISTS outbox_reap_idx      ON outbox_messages (claimed_at)
+  WHERE status = 'claimed';
+-- Health/backlog scans + dead-letter counts.
+CREATE INDEX IF NOT EXISTS outbox_status_idx    ON outbox_messages (status, created_at);
+
 -- ── 9. Activity cursor key ───────────────────────────────────────────────────
 -- Seed data (clinic_config defaults + settings toggles) lives in backend/src/db/seed.ts.
 -- Only the poll cursor is omitted from that file because its value changes at runtime.
@@ -451,5 +487,5 @@ VALUES (
 )
 ON CONFLICT (key_name) DO NOTHING;
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.19.0')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.20.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

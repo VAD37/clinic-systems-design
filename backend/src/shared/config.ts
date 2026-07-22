@@ -155,6 +155,28 @@ export const config = {
     sendMaxAttempts: Number(optional("ZALO_SEND_MAX_ATTEMPTS", "5")),
   },
 
+  // Transactional outbox (services/delivery + shared/db/outbox.ts). The delivery
+  // worker drains outbox_messages on an interval; the reaper resets rows a crashed
+  // worker left 'claimed'. Retry/backoff/dead-letter live ONLY here (single retry
+  // stack) — patient_workflow_events carry none.
+  outbox: {
+    // How often the worker drains the queue. Sub-minute so a fresh 'pending' row (enqueued
+    // by a producer) is delivered within seconds at this clinic's volume.
+    workerIntervalMs: Number(optional("OUTBOX_WORKER_INTERVAL_MS", "15000")),
+    // Rows claimed per tick (FOR UPDATE SKIP LOCKED LIMIT).
+    batchSize: Number(optional("OUTBOX_BATCH_SIZE", "20")),
+    // A row 'claimed' longer than this (worker crashed mid-send) is reaped → 'pending'.
+    claimTtlMinutes: Number(optional("OUTBOX_CLAIM_TTL_MINUTES", "10")),
+    // How often the reaper runs.
+    reaperIntervalMs: Number(optional("OUTBOX_REAPER_INTERVAL_MS", "60000")),
+    // Attempts ceiling before a retryable failure dead-letters. Reuses the existing
+    // send-attempts semantics (config.zalo.sendMaxAttempts default 5).
+    maxAttempts: Number(optional("OUTBOX_MAX_ATTEMPTS", "5")),
+    // Bounded exponential backoff: min(baseMs * 2^(attempts-1), capMs) + jitter.
+    backoffBaseMs: Number(optional("OUTBOX_BACKOFF_BASE_MS", "60000")),   // 1 min
+    backoffCapMs: Number(optional("OUTBOX_BACKOFF_CAP_MS", "3600000")),   // 1 h
+  },
+
   // Reuses the Gmail SMTP already configured for NocoDB invite emails
   // (NC_SMTP_*). Used by the daily health-report alert (services/healthcheck).
   smtp: {

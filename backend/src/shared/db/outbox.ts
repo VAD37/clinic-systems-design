@@ -1,0 +1,232 @@
+/**
+ * shared/db/outbox.ts — the transactional outbox (System 4).
+ *
+ * outbox_messages is a durable outbound-intent queue. Producers (the 3 workflow
+ * handlers + the mini-app booking route) INSERT a row IN THE SAME TRANSACTION as
+ * their state change (Invariant 7) — `enqueueOutbox` takes an optional `exec` so the
+ * caller can run the INSERT on their own open transaction. The F2 delivery worker
+ * claims rows with FOR UPDATE SKIP LOCKED, sends via shared/zalo, and records the
+ * outcome. This table is the ONLY retry/backoff/dead-letter machinery in the system
+ * (single retry stack) — patient_workflow_events carry none.
+ *
+ * dedup_key is stable (type:id:stage), never a timestamp, so a re-enqueue is a no-op
+ * (ON CONFLICT (dedup_key) DO NOTHING).
+ *
+ * The table self-creates on scheduler startup (ensureOutboxTable) because prod
+ * `make prod-deploy` restarts WITHOUT running db:init — same pattern as
+ * services/healthcheck/alert-state.ts `ensureAlertStateTable`. The DDL text here and
+ * the canonical block in db/schema.sql section 8c MUST stay identical.
+ */
+
+import { v7 as uuidv7 } from "uuid";
+import { getPool, query, type Queryable } from "../../db/client";
+import type {
+  OutboxAggregateType,
+  OutboxChannel,
+  OutboxEnqueue,
+  OutboxMessage,
+  OutboxPayload,
+  OutboxStatus,
+} from "../schema";
+
+/** Stable idempotency key. Deterministic in the tuple — NEVER a timestamp. */
+export function buildDedupKey(type: OutboxAggregateType, id: string, stage: string): string {
+  return `${type}:${id}:${stage}`;
+}
+
+/**
+ * Validate untrusted JSON (DB JSONB or a caller-supplied object) into an OutboxPayload.
+ * Boundary parse — no `as` on the domain shape, returns null on any malformation.
+ */
+export function parseOutboxPayload(raw: unknown): OutboxPayload | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const o = raw as Record<string, unknown>;
+  if (o["kind"] === "template") {
+    const r = o["recipient"];
+    const params = o["params"];
+    if (typeof o["templateId"] !== "string") return null;
+    if (typeof r !== "object" || r === null) return null;
+    if (typeof params !== "object" || params === null) return null;
+    for (const v of Object.values(params as Record<string, unknown>)) {
+      if (typeof v !== "string") return null;
+    }
+    const rec = r as Record<string, unknown>;
+    const phone = rec["phone"];
+    const zaloId = rec["zaloId"];
+    if (phone !== null && phone !== undefined && typeof phone !== "string") return null;
+    if (zaloId !== null && zaloId !== undefined && typeof zaloId !== "string") return null;
+    return {
+      kind: "template",
+      recipient: {
+        phone: typeof phone === "string" ? phone : null,
+        zaloId: typeof zaloId === "string" ? zaloId : null,
+      },
+      templateId: o["templateId"],
+      params: params as Record<string, string>,
+    };
+  }
+  if (o["kind"] === "oa_text") {
+    const r = o["recipient"];
+    if (typeof o["text"] !== "string") return null;
+    if (typeof r !== "object" || r === null) return null;
+    const zaloId = (r as Record<string, unknown>)["zaloId"];
+    if (typeof zaloId !== "string") return null;
+    return { kind: "oa_text", recipient: { zaloId }, text: o["text"] };
+  }
+  return null;
+}
+
+/**
+ * Idempotent — create outbox_messages + its indexes if absent. Safe on every boot.
+ * MUST stay byte-identical to db/schema.sql section 8c.
+ */
+export async function ensureOutboxTable(): Promise<void> {
+  await query(`
+    CREATE TABLE IF NOT EXISTS outbox_messages (
+      id              UUID         PRIMARY KEY,                 -- UUIDv7, generated in app code
+      dedup_key       TEXT         UNIQUE NOT NULL,             -- stable idempotency key (NOT a timestamp)
+      aggregate_type  TEXT         NOT NULL,                    -- 'workflow_event' | 'appointment' | 'admin_notify'
+      aggregate_id    TEXT         NOT NULL,
+      channel         TEXT         NOT NULL,                    -- 'zbs' | 'oa'
+      template_id     TEXT,
+      payload         JSONB        NOT NULL,                    -- validated OutboxPayload
+      status          TEXT         NOT NULL DEFAULT 'pending'
+                      CHECK (status IN ('pending', 'claimed', 'sent', 'failed', 'dead')),
+      attempts        INT          NOT NULL DEFAULT 0,
+      next_attempt_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
+      claimed_at      TIMESTAMPTZ,                              -- set by the atomic claim; reaper resets stale ones
+      last_error      JSONB,                                    -- structured ZaloApiError-derived record
+      created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+      sent_at         TIMESTAMPTZ
+    )
+  `);
+  await query(`CREATE INDEX IF NOT EXISTS outbox_claim_idx  ON outbox_messages (next_attempt_at) WHERE status = 'pending'`);
+  await query(`CREATE INDEX IF NOT EXISTS outbox_reap_idx   ON outbox_messages (claimed_at)      WHERE status = 'claimed'`);
+  await query(`CREATE INDEX IF NOT EXISTS outbox_status_idx ON outbox_messages (status, created_at)`);
+}
+
+/**
+ * INSERT ... ON CONFLICT (dedup_key) DO NOTHING. Returns the new row id, or null if
+ * the dedup_key already existed (re-enqueue is a no-op). `exec` lets the caller run
+ * it inside their own transaction (Invariant 7); defaults to the shared pool.
+ */
+// Default executor = the shared pool (a Pool satisfies Queryable). Callers pass their
+// own PoolClient to run the INSERT inside an open transaction (Invariant 7).
+export async function enqueueOutbox(row: OutboxEnqueue, exec: Queryable = getPool()): Promise<string | null> {
+  const id = uuidv7();
+  const res = await exec.query<{ id: string }>(
+    `INSERT INTO outbox_messages
+       (id, dedup_key, aggregate_type, aggregate_id, channel, template_id, payload, status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'pending')
+     ON CONFLICT (dedup_key) DO NOTHING
+     RETURNING id`,
+    [id, row.dedupKey, row.aggregateType, row.aggregateId, row.channel,
+     row.templateId, JSON.stringify(row.payload)],
+  );
+  return res.rows[0]?.id ?? null;
+}
+
+// ── Row → typed OutboxMessage, validating every column (no `as` on domain shape) ──
+
+function reqString(v: unknown, col: string): string {
+  if (typeof v !== "string") throw new Error(`outbox row: column ${col} is not a string`);
+  return v;
+}
+
+function reqDate(v: unknown, col: string): Date {
+  if (!(v instanceof Date)) throw new Error(`outbox row: column ${col} is not a Date`);
+  return v;
+}
+
+function optDate(v: unknown, col: string): Date | null {
+  if (v === null || v === undefined) return null;
+  return reqDate(v, col);
+}
+
+function reqAggregateType(v: unknown): OutboxAggregateType {
+  if (v === "workflow_event" || v === "appointment" || v === "admin_notify") return v;
+  throw new Error(`outbox row: invalid aggregate_type ${String(v)}`);
+}
+
+function reqChannel(v: unknown): OutboxChannel {
+  if (v === "zbs" || v === "oa") return v;
+  throw new Error(`outbox row: invalid channel ${String(v)}`);
+}
+
+function reqStatus(v: unknown): OutboxStatus {
+  if (v === "pending" || v === "claimed" || v === "sent" || v === "failed" || v === "dead") return v;
+  throw new Error(`outbox row: invalid status ${String(v)}`);
+}
+
+function optJsonObject(v: unknown): Record<string, unknown> | null {
+  if (v === null || v === undefined) return null;
+  if (typeof v !== "object") throw new Error("outbox row: last_error is not an object");
+  return v as Record<string, unknown>;
+}
+
+/** Map a raw DB row to a typed OutboxMessage; throws if the payload is unparseable. */
+function rowToOutbox(r: Record<string, unknown>): OutboxMessage {
+  const payload = parseOutboxPayload(r["payload"]);
+  if (payload === null) throw new Error(`outbox row ${String(r["id"])}: payload failed validation`);
+  const attempts = Number(r["attempts"]);
+  if (!Number.isInteger(attempts)) throw new Error("outbox row: attempts is not an integer");
+  const templateId = r["template_id"];
+  return {
+    id: reqString(r["id"], "id"),
+    dedup_key: reqString(r["dedup_key"], "dedup_key"),
+    aggregate_type: reqAggregateType(r["aggregate_type"]),
+    aggregate_id: reqString(r["aggregate_id"], "aggregate_id"),
+    channel: reqChannel(r["channel"]),
+    template_id: templateId === null || templateId === undefined ? null : reqString(templateId, "template_id"),
+    payload,
+    status: reqStatus(r["status"]),
+    attempts,
+    next_attempt_at: reqDate(r["next_attempt_at"], "next_attempt_at"),
+    claimed_at: optDate(r["claimed_at"], "claimed_at"),
+    last_error: optJsonObject(r["last_error"]),
+    created_at: reqDate(r["created_at"], "created_at"),
+    sent_at: optDate(r["sent_at"], "sent_at"),
+  };
+}
+
+/**
+ * Atomic claim — used by the F2 worker. Marks a due 'pending' batch 'claimed' with
+ * FOR UPDATE SKIP LOCKED so concurrent drains never hand out the same row. Exported
+ * here so F1 can integration-test the claim SQL.
+ */
+export async function claimOutboxBatch(limit: number): Promise<OutboxMessage[]> {
+  const res = await query(
+    `UPDATE outbox_messages
+        SET status = 'claimed', claimed_at = now()
+      WHERE id IN (
+        SELECT id FROM outbox_messages
+         WHERE status = 'pending' AND next_attempt_at <= now()
+         ORDER BY next_attempt_at
+         FOR UPDATE SKIP LOCKED
+         LIMIT $1
+      )
+      RETURNING *`,
+    [limit],
+  );
+  return res.rows.map(rowToOutbox);
+}
+
+/**
+ * Reset rows stuck in 'claimed' older than ttlMinutes → 'pending', attempts+1
+ * (Invariant 3 — the outbox reaper). A crashed worker leaves a row 'claimed'; this
+ * makes it eligible again. Returns the number of rows reaped.
+ */
+export async function reapStaleOutboxClaims(ttlMinutes: number): Promise<number> {
+  const res = await query(
+    `UPDATE outbox_messages
+        SET status = 'pending',
+            attempts = attempts + 1,
+            claimed_at = NULL,
+            next_attempt_at = now(),
+            last_error = jsonb_build_object('reaped', true, 'message', 'claim exceeded TTL')
+      WHERE status = 'claimed'
+        AND claimed_at < now() - make_interval(mins => $1)`,
+    [ttlMinutes],
+  );
+  return res.rowCount ?? 0;
+}

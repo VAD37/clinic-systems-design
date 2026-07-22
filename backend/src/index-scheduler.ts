@@ -8,6 +8,7 @@ import { ensureBucket } from "./services/db-sync/minio";
 import { logger, setDbLogger } from "./shared/logger";
 import { ensureOpsLogTable, insertOpsLog } from "./shared/db/ops-log";
 import { ensureMetricViews } from "./services/healthcheck/metrics";
+import { ensureOutboxTable } from "./shared/db/outbox";
 
 const app = express();
 const port = config.app.port;
@@ -102,6 +103,17 @@ app.listen(port, () => {
     logger.info("scheduler", "monitor metric views ensured");
   } catch (err) {
     logger.warn("scheduler", "ensureMetricViews failed — business metrics degraded", { err: String(err) });
+  }
+
+  // Startup init — self-create the transactional outbox table (System 4). The
+  // scheduler runs as the DB OWNER (clinic_user), so THIS container provisions it;
+  // make prod-deploy restarts without db:init. Idempotent + create-if-absent.
+  // Non-fatal: a failure here just degrades outbox delivery, not the whole boot.
+  try {
+    await ensureOutboxTable();
+    logger.info("scheduler", "outbox_messages table ensured");
+  } catch (err) {
+    logger.warn("scheduler", "ensureOutboxTable failed — outbox delivery degraded", { err: String(err) });
   }
 
   // Startup init — ensure MinIO bucket exists before any crawler job runs.

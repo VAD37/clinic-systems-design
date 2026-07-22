@@ -475,6 +475,57 @@ export type PatientWorkflowEvent = {
 
 export type PatientWorkflowEventInsert = Omit<PatientWorkflowEvent, "created_at">;
 
+// ── Outbox Messages — transactional outbound-intent queue (System 4) ───────────
+// Producers INSERT a row IN THE SAME TRANSACTION as their state change; the
+// delivery worker claims it (FOR UPDATE SKIP LOCKED), sends via shared/zalo, and
+// records the outcome. This table is the ONLY retry/backoff/dead-letter machinery
+// in the system (single retry stack). dedup_key is stable (type:id:stage), never a
+// timestamp, so a re-enqueue is a no-op. Mirrors schema.sql section 8c + ensureOutboxTable.
+
+export type OutboxStatus = "pending" | "claimed" | "sent" | "failed" | "dead";
+export type OutboxAggregateType = "workflow_event" | "appointment" | "admin_notify";
+export type OutboxChannel = "zbs" | "oa";
+
+/** Validated JSON payload stored in outbox_messages.payload. Discriminated by `kind`. */
+export type OutboxPayload =
+  | {
+      kind: "template";                                    // ZBS/OA registered-template send
+      recipient: { phone: string | null; zaloId: string | null };
+      templateId: string;
+      params: Record<string, string>;                      // already DD/MM/YYYY-formatted, non-empty
+    }
+  | {
+      kind: "oa_text";                                     // free-text OA CS message (admin notify)
+      recipient: { zaloId: string };
+      text: string;
+    };
+
+export type OutboxMessage = {
+  id: string;                    // UUIDv7
+  dedup_key: string;
+  aggregate_type: OutboxAggregateType;
+  aggregate_id: string;
+  channel: OutboxChannel;
+  template_id: string | null;
+  payload: OutboxPayload;
+  status: OutboxStatus;
+  attempts: number;
+  next_attempt_at: Date;
+  claimed_at: Date | null;
+  last_error: Record<string, unknown> | null;
+  created_at: Date;
+  sent_at: Date | null;
+};
+
+export type OutboxEnqueue = {
+  dedupKey: string;
+  aggregateType: OutboxAggregateType;
+  aggregateId: string;
+  channel: OutboxChannel;
+  templateId: string | null;
+  payload: OutboxPayload;
+};
+
 // ── Scheduler Run Log — persistent record of every cron job execution ─────────
 
 export type SchedulerRunLog = {
