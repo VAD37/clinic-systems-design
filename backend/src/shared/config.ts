@@ -194,6 +194,12 @@ export const config = {
     schedulerHealthUrl:  optional("HEALTHCHECK_SCHEDULER_URL", "http://backend-scheduler:3001/health"),
     minioHealthUrl:      optional("HEALTHCHECK_MINIO_URL", "http://minio:9000/minio/health/live"),
     nocodbHealthUrl:     optional("HEALTHCHECK_NOCODB_URL", "http://nocodb:8080/api/v1/health"),
+    // Filesystem the disk-usage probe watches (statfs). Default "/" — inside
+    // backend-api that is the overlay root, which on clinic-0's single-disk Docker
+    // setup reflects the host's underlying disk, so it's a good proxy for a
+    // full-VM disk (the single-VM's likeliest total-outage cause). Point it at a
+    // dedicated data-mount path via the env var if the data volume lives elsewhere.
+    diskPath:            optional("HEALTHCHECK_DISK_PATH", "/"),
   },
 
   // Daily business digest (Phase E monitor). A SEPARATE email from the critical

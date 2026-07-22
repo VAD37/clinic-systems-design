@@ -42,6 +42,7 @@ function probeTargets(): ProbeTargets {
     nocodbHealthUrl: config.healthcheck.nocodbHealthUrl,
     apiHealthUrl: `http://localhost:${config.app.port}/health`, // self
     redisUrl: config.redis.url,
+    diskPath: config.healthcheck.diskPath,
   };
 }
 

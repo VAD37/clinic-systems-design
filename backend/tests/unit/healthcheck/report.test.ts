@@ -34,6 +34,7 @@ const healthy: HealthInput = {
   },
   notify: { lastSuccessfulSendAtMs: NOW - 3 * HOUR }, // a patient notification went out 3h ago
   schedulerUptimeSeconds: 6 * 3600, // 6h — well under the daily-reset ceiling
+  diskUsedPercent: 40, // plenty of headroom
 };
 
 describe("buildHealthReport — healthy baseline", () => {
@@ -58,6 +59,7 @@ describe("buildHealthReport — healthy baseline", () => {
     expect(names).toContain("prescription-inflow");
     expect(names).toContain("crawler-crash-loop");
     expect(names).toContain("vietmis-login");
+    expect(names).toContain("disk-usage");
   });
 });
 
@@ -322,6 +324,70 @@ describe("vietmis login failure (own check_name so the alert says 'login broken'
   });
 });
 
+describe("disk usage (single-VM's likeliest total-outage cause — watched by nothing else)", () => {
+  test("well below the warn line is ok", () => {
+    const report = buildHealthReport({ ...healthy, diskUsedPercent: 40 });
+    expect(report.checks.find((c) => c.name === "disk-usage")?.severity).toBe("ok");
+    expect(shouldAlert(report)).toBe(false);
+  });
+
+  test("just under the warn line (74%) is still ok", () => {
+    const report = buildHealthReport({ ...healthy, diskUsedPercent: 74 });
+    expect(report.checks.find((c) => c.name === "disk-usage")?.severity).toBe("ok");
+  });
+
+  test("in the warn band (75–84%) warns without paging", () => {
+    const report = buildHealthReport({ ...healthy, diskUsedPercent: 80 });
+    expect(report.checks.find((c) => c.name === "disk-usage")?.severity).toBe("warn");
+    expect(shouldAlert(report)).toBe(false);
+  });
+
+  test("exactly at the warn threshold (75%) is warn", () => {
+    const report = buildHealthReport({ ...healthy, diskUsedPercent: 75 });
+    expect(report.checks.find((c) => c.name === "disk-usage")?.severity).toBe("warn");
+  });
+
+  test("at or above the down threshold (85%) is a serious alert", () => {
+    const report = buildHealthReport({ ...healthy, diskUsedPercent: 92 });
+    const chk = report.checks.find((c) => c.name === "disk-usage");
+    expect(chk?.severity).toBe("down");
+    expect(shouldAlert(report)).toBe(true);
+    expect(chk?.detail.toLowerCase()).toContain("disk");
+  });
+
+  test("exactly at the down threshold (85%) is down (boundary)", () => {
+    const report = buildHealthReport({ ...healthy, diskUsedPercent: 85 });
+    expect(report.checks.find((c) => c.name === "disk-usage")?.severity).toBe("down");
+  });
+
+  test("just below the down threshold (84%) is warn, not down (boundary)", () => {
+    const report = buildHealthReport({ ...healthy, diskUsedPercent: 84 });
+    expect(report.checks.find((c) => c.name === "disk-usage")?.severity).toBe("warn");
+  });
+
+  test("an unknown disk figure warns but does NOT page (missing signal must not false-page)", () => {
+    const report = buildHealthReport({ ...healthy, diskUsedPercent: null });
+    const chk = report.checks.find((c) => c.name === "disk-usage");
+    expect(chk?.severity).toBe("warn");
+    expect(chk?.detail.toLowerCase()).toContain("unknown");
+    expect(shouldAlert(report)).toBe(false);
+  });
+
+  test("an absent disk figure (older caller/fixture) is treated as unknown → warn, not down", () => {
+    const input: HealthInput = { ...healthy };
+    delete input.diskUsedPercent;
+    const report = buildHealthReport(input);
+    expect(report.checks.find((c) => c.name === "disk-usage")?.severity).toBe("warn");
+    expect(shouldAlert(report)).toBe(false);
+  });
+
+  test("the disk thresholds are configurable via thresholds", () => {
+    const t = { ...DEFAULT_THRESHOLDS, diskUsageDown: 60, diskUsageWarn: 50 };
+    const report = buildHealthReport({ ...healthy, diskUsedPercent: 65 }, t);
+    expect(report.checks.find((c) => c.name === "disk-usage")?.severity).toBe("down");
+  });
+});
+
 describe("zalo token refresh", () => {
   // The access token lives ~25h and is refreshed every 4h, so a HEALTHY token is
   // always ~21–25h from expiry. The down signal must therefore come from the
@@ -472,5 +538,7 @@ describe("DEFAULT_THRESHOLDS", () => {
     expect(DEFAULT_THRESHOLDS.prescriptionSilenceDownMs).toBe(72 * HOUR);
     expect(DEFAULT_THRESHOLDS.crawlerCrashLoopDown).toBe(6);
     expect(DEFAULT_THRESHOLDS.vietmisLoginFailuresDown).toBe(2);
+    expect(DEFAULT_THRESHOLDS.diskUsageDown).toBe(85);
+    expect(DEFAULT_THRESHOLDS.diskUsageWarn).toBe(75);
   });
 });

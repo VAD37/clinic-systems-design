@@ -11,6 +11,7 @@
  * so backend-api stays decoupled from the scheduler it observes.
  */
 
+import { statfs } from "node:fs/promises";
 import Redis from "ioredis";
 import { query } from "../../db/client";
 import { getLastSuccessfulJobRun } from "../../shared/db/scheduler-log";
@@ -100,6 +101,29 @@ export async function probeScheduler(
     return { up: false, uptimeSeconds: null };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * Used-disk percentage of the filesystem containing `path`, via fs.promises.statfs
+ * (Node 20). used% = (blocks − bavail) / blocks × 100 — bavail (free to an
+ * unprivileged user), not bfree, so the number matches what `df` reports. Returns
+ * null on any failure (statfs unsupported on the platform, path missing, empty
+ * filesystem) so a missing signal degrades to a warn in the classifier, never a
+ * false page. Never throws.
+ */
+export async function getDiskUsagePercent(path: string): Promise<number | null> {
+  try {
+    const fs = await statfs(path);
+    if (!Number.isFinite(fs.blocks) || fs.blocks <= 0) return null;
+    const used = ((fs.blocks - fs.bavail) / fs.blocks) * 100;
+    // Guard corrupted statfs (bavail NaN, negative, or > blocks): an out-of-range
+    // percentage would misclassify as "ok" and hide a full disk. Degrade to null
+    // (→ warn "unknown"), never a false ok.
+    if (!Number.isFinite(used) || used < 0 || used > 100) return null;
+    return used;
+  } catch {
+    return null;
   }
 }
 
@@ -339,6 +363,7 @@ export interface ProbeTargets {
   nocodbHealthUrl: string;    // http://nocodb:8080/api/v1/health
   apiHealthUrl: string;       // http://localhost:<port>/health (self)
   redisUrl: string;
+  diskPath: string;           // filesystem the disk-usage probe watches (statfs)
 }
 
 /**
@@ -352,7 +377,7 @@ export interface ProbeTargets {
 export async function collectHealthInput(targets: ProbeTargets): Promise<HealthInput> {
   const nowMs = Date.now();
 
-  const [dbUp, redisUp, minioUp, nocodbUp, apiUp, scheduler] = await Promise.all([
+  const [dbUp, redisUp, minioUp, nocodbUp, apiUp, scheduler, diskUsedPercent] = await Promise.all([
     // ── service probes (self-guarding, never throw) ──
     probePostgres(),
     probeRedis(targets.redisUrl),
@@ -360,6 +385,7 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
     probeHttp(targets.nocodbHealthUrl),
     probeHttp(targets.apiHealthUrl),
     probeScheduler(targets.schedulerHealthUrl),
+    getDiskUsagePercent(targets.diskPath).catch(() => null),
   ]);
 
   const [
@@ -413,5 +439,6 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
     },
     vietmisLogin,
     schedulerUptimeSeconds: scheduler.uptimeSeconds,
+    diskUsedPercent,
   };
 }

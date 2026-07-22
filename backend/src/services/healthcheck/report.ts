@@ -107,6 +107,13 @@ export interface HealthInput {
   };
   /** backend-scheduler process uptime; null = couldn't reach it (service probe covers that). */
   schedulerUptimeSeconds: number | null;
+  /**
+   * Used-disk percentage of the watched filesystem (0–100); null = couldn't read it
+   * (statfs unsupported / path missing). A single-VM's likeliest total-outage cause —
+   * watched by nothing else. null → warn (missing signal must not false-page), never down.
+   * Optional so older callers/fixtures still compile — absent = null (unknown).
+   */
+  diskUsedPercent?: number | null;
 }
 
 export interface HealthThresholds {
@@ -133,6 +140,10 @@ export interface HealthThresholds {
   tokenWarnMs: number;
   /** Scheduler uptime beyond this = the nightly liveness→autoheal reset never fired. */
   resetMaxUptimeSeconds: number;
+  /** Disk used% at or above this = serious (a full disk takes the whole VM down). */
+  diskUsageDown: number;
+  /** Disk used% at or above this (but below diskUsageDown) = warning only. */
+  diskUsageWarn: number;
 }
 
 const MIN = 60 * 1000;
@@ -172,6 +183,12 @@ export const DEFAULT_THRESHOLDS: HealthThresholds = {
   tokenDownMs: 3 * HOUR,  // backstop only: just above the scheduler's 2h "sends break" line
   tokenWarnMs: 6 * HOUR,
   resetMaxUptimeSeconds: 26 * 3600, // a day's restart + slack
+  // Disk fills silently and takes the whole single VM down (Postgres write errors,
+  // crawler artifacts, log rotation all fail at once). Plain constants — no
+  // per-environment tuning needed. 85% = page while there's still runway to clear
+  // space; 75% = early heads-up.
+  diskUsageDown: 85,
+  diskUsageWarn: 75,
 };
 
 function classifyServices(services: ServiceProbe[]): HealthCheck[] {
@@ -383,6 +400,24 @@ function classifyDailyReset(uptimeSeconds: number, maxSeconds: number): HealthCh
   return { name: "daily-reset", severity: "ok", detail: `scheduler up ${uptimeH}h` };
 }
 
+function classifyDiskUsage(usedPercent: number | null, t: HealthThresholds): HealthCheck {
+  // A single-VM's likeliest total-outage cause — a full disk breaks Postgres writes,
+  // crawler artifacts, and log rotation all at once, and nothing else watches it.
+  // A missing signal (statfs unsupported / path gone) must NOT page: report warn so
+  // it's visible on the board without false-alarming.
+  if (usedPercent === null) {
+    return { name: "disk-usage", severity: "warn", detail: "disk usage unknown — could not read filesystem stats" };
+  }
+  const pct = Math.round(usedPercent);
+  if (usedPercent >= t.diskUsageDown) {
+    return { name: "disk-usage", severity: "down", detail: `disk ${pct}% full — free space or the VM will fail (Postgres, crawler, logs)` };
+  }
+  if (usedPercent >= t.diskUsageWarn) {
+    return { name: "disk-usage", severity: "warn", detail: `disk ${pct}% full — approaching the ${t.diskUsageDown}% ceiling` };
+  }
+  return { name: "disk-usage", severity: "ok", detail: `disk ${pct}% full` };
+}
+
 export function buildHealthReport(
   input: HealthInput,
   t: HealthThresholds = DEFAULT_THRESHOLDS,
@@ -400,6 +435,7 @@ export function buildHealthReport(
       input.vietmisLogin ?? { consecutiveLoginFailures: 0, lastDetail: null },
       t.vietmisLoginFailuresDown,
     ),
+    classifyDiskUsage(input.diskUsedPercent ?? null, t),
   ];
 
   // Only meaningful when we could read the scheduler's uptime; if not, the
