@@ -14,10 +14,17 @@
 #   • DB_NAME=clinic_dev  → a dedicated dev database, never prod `clinic`/`noco`.
 #   • Distinct project name (clinic-dev), *_dev volumes and *_dev container
 #     names → cannot share or clobber the prod stack's volumes/containers.
-#   • BUILD_MODE=debug + NOTIFY_OVERRIDE_PHONE → any outbound patient message is
-#     rerouted to the dev phone. Notifications stay OFF by seed default (no flag
-#     here turns them on), so nothing is sent unless a nurse flips the settings
-#     row — and even then it can only reach the override phone, never a patient.
+#   • BUILD_MODE=debug + NOTIFY_OVERRIDE_PHONE/NOTIFY_OVERRIDE_ZALO_ID → in a debug
+#     build EVERY outbound Zalo destination is rerouted to the override, so nothing
+#     reaches a real patient OR the real clinic admin (the doctor). Two distinct paths:
+#       – workflow_event sends (prescription/return/post-checkup) are BOTH gated by the
+#         notifications_enabled settings row AND rerouted to the override; off → skipped.
+#       – booking sends (appointment scheduleConfirm + admin_notify fan-out) are UNGATED
+#         (they fire regardless of notifications_enabled) but are ALSO rerouted to the
+#         override in a debug build — the patient confirm to the override phone, and the
+#         admin PII notice to the override zaloId (or skipped if only a phone override is
+#         set, since the admin notice is OA free-text and has no phone channel).
+#     Net: a debug stack on a cloned-prod DB can never message a real patient or admin.
 #
 # Run it:
 #   cp .env.example.dev .env.dev            # then fill in the creds

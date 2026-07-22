@@ -175,15 +175,46 @@ export async function enqueueBookingConfirms(
   const chunks = formatScheduleMessages(notice);
 
   for (const uid of adminUids) {
+    // ── Debug-only recipient reroute (A2) ───────────────────────────────────────
+    // A debug/dev stack must NEVER contact the real clinic admin: worker.ts decideGate
+    // deliberately does NOT gate admin_notify (it sends regardless of
+    // notifications_enabled), so rerouting the DESTINATION is the only safe control. In
+    // a debug build every admin destination collapses to the override, so a cloned-prod
+    // booking's real patient PII can never reach the real doctor's Zalo. Inert in
+    // release: config.debug.* are null, routeRecipient passes the real admin uid through
+    // unchanged and the channel stays 'oa'. Swaps ONLY the destination — the dedup_key
+    // below stays keyed on the ORIGINAL admin uid + chunk index (never on the routed
+    // destination), so idempotency is unaffected even when N admins all reroute to one
+    // override (each row keeps its own original-uid key → no collision).
+    const routedAdmin = routeRecipient(
+      { zaloId: uid },
+      { zaloId: config.debug.notifyOverrideZaloId, phone: config.debug.notifyOverridePhone },
+    );
+    const adminDest = { phone: routedAdmin.phone ?? null, zaloId: routedAdmin.zaloId ?? null };
+    const channel = adminDest.zaloId ? "oa" : "zbs";
+
+    // The admin notice is an OA free-text message (oa_text requires an OA uid). A debug
+    // override that sets ONLY a phone (no zaloId) leaves no valid OA target once
+    // routeRecipient has REPLACED the real admin uid — so there is nothing safe to send.
+    // Skip rather than enqueue a guaranteed-dead row OR fall back to the real admin.
+    // Never fires in release (adminDest.zaloId === uid) or under a zaloId override.
+    if (!adminDest.zaloId) {
+      logger.warn(SVC, "Debug override has no zaloId — skipping admin_notify (oa_text needs an OA uid)", {
+        appointment_id: saved.id,
+        original_uid:   uid,
+      });
+      continue;
+    }
+
     for (let i = 0; i < chunks.length; i++) {
       await enqueueOutbox(
         {
           dedupKey:      buildDedupKey("admin_notify", saved.id, `${uid}:${i}`),
           aggregateType: "admin_notify",
           aggregateId:   saved.id,
-          channel:       "oa",
+          channel,
           templateId:    null,
-          payload:       buildOaTextPayload(uid, chunks[i]!),
+          payload:       buildOaTextPayload(adminDest.zaloId, chunks[i]!),
         },
         exec,
       );

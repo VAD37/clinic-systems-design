@@ -224,3 +224,79 @@ describe("enqueueBookingConfirms — debug recipient reroute (patient scheduleCo
     expect(spec.payload.recipient.zaloId).toBeNull();
   });
 });
+
+// ── booking.ts admin fan-out (A2 — reroute admin_notify to the debug override) ────
+// A debug/dev stack must NEVER contact the real clinic admin (the doctor). The
+// admin_notify rows carry the patient's real name + phone; on a cloned-prod DB one
+// booking POST would otherwise enqueue that PII addressed to the real doctor's OA uid.
+// worker.ts decideGate deliberately does NOT gate admin_notify, so the ONLY safe fix
+// is to REROUTE the admin destination in a debug build. These prove the reroute
+// redirects ONLY the destination, leaving the dedup_key (keyed on the ORIGINAL admin
+// uid + chunk index) untouched so idempotency is unaffected.
+describe("enqueueBookingConfirms — debug recipient reroute (admin fan-out, A2)", () => {
+  const fakeExec: Queryable = {
+    query: (async () => ({ rows: [], rowCount: 0 })) as unknown as Queryable["query"],
+  };
+  const saved = { id: "appt-777", confirmation_id: 3 };
+  const details = {
+    customer_name:   "Test Patient",
+    phone:           REAL_PHONE,
+    scheduled_at:    new Date("2026-05-15T02:00:00.000Z"),
+    symptoms:        "đau lưng",
+    additional_help: null,
+  };
+  // Real active OA admin uids (from shared/zalo/admin-notify.ts ZALO_ADMINS).
+  const ADMIN_A = "0000000000000000000";
+  const ADMIN_B = "0000000000000000000";
+
+  // The first captured row is the patient scheduleConfirm; the rest are admin_notify.
+  function adminRows(): CapturedEnqueue[] {
+    return enqueueCalls.filter((c) => c.dedupKey.startsWith("admin_notify:"));
+  }
+
+  test("release default → admin recipient is the REAL uid, channel 'oa', dedup keyed on original uid", async () => {
+    await enqueueBookingConfirms(fakeExec, saved, details, [ADMIN_A, ADMIN_B]);
+
+    const admins = adminRows();
+    expect(admins).toHaveLength(2);
+    expect(admins[0]!.dedupKey).toBe(`admin_notify:${saved.id}:${ADMIN_A}:0`);
+    expect(admins[0]!.channel).toBe("oa");
+    expect(admins[0]!.payload.recipient.zaloId).toBe(ADMIN_A);
+    expect(admins[1]!.dedupKey).toBe(`admin_notify:${saved.id}:${ADMIN_B}:0`);
+    expect(admins[1]!.channel).toBe("oa");
+    expect(admins[1]!.payload.recipient.zaloId).toBe(ADMIN_B);
+  });
+
+  test("zaloId override → every admin recipient becomes the override uid, dedup_key UNCHANGED (original uid)", async () => {
+    debugState.notifyOverrideZaloId = "OA_UID_DEBUG";
+
+    await enqueueBookingConfirms(fakeExec, saved, details, [ADMIN_A, ADMIN_B]);
+
+    const admins = adminRows();
+    expect(admins).toHaveLength(2);
+    // Both real admins reroute to the SINGLE override — but each row keeps its
+    // ORIGINAL-uid dedup_key, so there is no collision and idempotency is preserved
+    // (the override simply receives N messages in debug — acceptable).
+    expect(admins[0]!.dedupKey).toBe(`admin_notify:${saved.id}:${ADMIN_A}:0`);
+    expect(admins[1]!.dedupKey).toBe(`admin_notify:${saved.id}:${ADMIN_B}:0`);
+    expect(admins[0]!.channel).toBe("oa");
+    expect(admins[1]!.channel).toBe("oa");
+    expect(admins[0]!.payload.recipient.zaloId).toBe("OA_UID_DEBUG");
+    expect(admins[1]!.payload.recipient.zaloId).toBe("OA_UID_DEBUG");
+    // The real admin uids are NEVER an outbox recipient in a debug build.
+    expect(enqueueCalls.every((c) => c.payload.recipient.zaloId !== ADMIN_A)).toBe(true);
+    expect(enqueueCalls.every((c) => c.payload.recipient.zaloId !== ADMIN_B)).toBe(true);
+  });
+
+  test("phone-only override → no OA target → admin_notify skipped (real admin never enqueued)", async () => {
+    debugState.notifyOverridePhone = "0900000000";
+
+    await enqueueBookingConfirms(fakeExec, saved, details, [ADMIN_A]);
+
+    // The patient scheduleConfirm still enqueues (ZBS to the override phone), but the
+    // admin free-text (oa_text needs an OA uid) has no valid target once routeRecipient
+    // has replaced the real admin uid — so it is safely dropped, never sent to the real admin.
+    expect(adminRows()).toHaveLength(0);
+    expect(enqueueCalls.every((c) => c.payload.recipient.zaloId !== ADMIN_A)).toBe(true);
+  });
+});
