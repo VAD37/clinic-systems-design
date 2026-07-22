@@ -16,7 +16,7 @@
  * Never import from services/ — this is a shared library.
  */
 
-import { query }  from "../../db/client";
+import { query, withTransaction } from "../../db/client";
 import { logger } from "../logger";
 import { callOaApi, callZbsApi } from "./client";
 import { ZaloApiError, assertZaloSuccess } from "./errors";
@@ -77,15 +77,32 @@ export function normalizePhoneForZalo(phone: string): string {
  * Idempotent — add the sent-ledger `dedup_key` column + its partial unique index to
  * zalo_messages if absent. Wired at each service entrypoint boot (index-scheduler /
  * index-api / index.ts) because `make prod-deploy` restarts containers WITHOUT
- * running db:init. MUST stay byte-identical to the ALTER/CREATE INDEX in
- * db/schema.sql section 7b. Non-fatal at the call site (guard with try/catch) —
- * a failure only degrades dedup, it must not stop boot.
+ * running db:init. The two DDL statements MUST stay byte-identical to the ALTER/CREATE
+ * INDEX in db/schema.sql section 7b.
+ *
+ * B1 fix #3: the ALTER + CREATE INDEX run in ONE transaction, so a partial success can
+ * never leave the column present but the arbiter index absent — the exact state that
+ * makes logMessage's `ON CONFLICT (dedup_key)` insert fail 42P10 on every send. On
+ * failure we log LOUDLY (dedup then degrades to the SELECT-based skip in logMessage / the
+ * worker) and rethrow; the call site keeps it non-fatal so the worker stays available
+ * (fixes #1/#2 prevent the duplicate-send storm regardless).
  */
 export async function ensureZaloMessagesDedupKey(): Promise<void> {
-  await query(`ALTER TABLE zalo_messages ADD COLUMN IF NOT EXISTS dedup_key TEXT`);
-  await query(
-    `CREATE UNIQUE INDEX IF NOT EXISTS zm_dedup_key_uidx ON zalo_messages (dedup_key) WHERE dedup_key IS NOT NULL`,
-  );
+  try {
+    await withTransaction(async (c) => {
+      await c.query(`ALTER TABLE zalo_messages ADD COLUMN IF NOT EXISTS dedup_key TEXT`);
+      await c.query(
+        `CREATE UNIQUE INDEX IF NOT EXISTS zm_dedup_key_uidx ON zalo_messages (dedup_key) WHERE dedup_key IS NOT NULL`,
+      );
+    });
+  } catch (err) {
+    logger.error(
+      SVC,
+      "ensureZaloMessagesDedupKey failed — sent-ledger arbiter index absent; dedup degrades to SELECT-based skip",
+      { err: err instanceof Error ? err.message : String(err) },
+    );
+    throw err;
+  }
 }
 
 /**
@@ -104,25 +121,80 @@ export async function hasZaloMessageWithDedupKey(dedupKey: string): Promise<bool
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
+/** Base sent-ledger INSERT (no conflict clause). The ON CONFLICT arbiter is appended
+ *  only on the normal path; the 42P10 fallback re-runs this base form verbatim. */
+const ZM_INSERT_SQL =
+  `INSERT INTO zalo_messages (zalo_id, direction, message_type, content, raw_data, dedup_key, sent_at)
+     VALUES ($1, 'out', 'text', $2, $3, $4, NOW())`;
+
+/**
+ * True iff `err` is Postgres SQLSTATE 42P10 — "there is no unique or exclusion constraint
+ * matching the ON CONFLICT specification". Raised by logMessage's insert when the arbiter
+ * index `zm_dedup_key_uidx` is absent (a lock blip, or permanently when pre-existing
+ * duplicate dedup_key rows blocked its creation). The shared db/client.query() wrapper
+ * preserves the pg `.code`, so we branch on it directly (no fragile message parsing).
+ */
+function isNoConflictArbiterError(err: unknown): boolean {
+  return typeof err === "object" && err !== null && "code" in err && err.code === "42P10";
+}
+
 /**
  * Log one outbound message to zalo_messages. When `dedupKey` is provided (outbox-driven
  * sends), it is stamped into the sent-ledger and the INSERT is `ON CONFLICT (dedup_key)
  * DO NOTHING` so even a racing double-send cannot double-insert / double-count. Inbound
  * and non-outbox callers pass no dedupKey → dedup_key stays NULL (never in the partial
  * unique index, so the ON CONFLICT clause can never fire for them).
+ *
+ * B1 fix #2: if the arbiter index is absent the ON CONFLICT insert fails 42P10. Rather
+ * than throw (which, pre-fix, re-drove the row → duplicate patient spam), we degrade:
+ * record the row with a plain INSERT so the send is still ledgered (the SELECT-based
+ * hasZaloMessageWithDedupKey skip-before-send then blocks a resend). ONLY 42P10 falls
+ * back; every other error is rethrown for the caller (recordSent / fix #1) to handle.
+ *
+ * Exported for direct unit testing of the degradation path; not part of the public send API.
  */
-async function logMessage(
+export async function logMessage(
   zaloId:    string,
   content:   string,
   rawData:   unknown,
   dedupKey:  string | null = null,
 ): Promise<void> {
-  await query(
-    `INSERT INTO zalo_messages (zalo_id, direction, message_type, content, raw_data, dedup_key, sent_at)
-     VALUES ($1, 'out', 'text', $2, $3, $4, NOW())
-     ON CONFLICT (dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING`,
-    [zaloId || null, content, JSON.stringify(rawData), dedupKey],
-  );
+  const params = [zaloId || null, content, JSON.stringify(rawData), dedupKey];
+  try {
+    await query(`${ZM_INSERT_SQL}
+     ON CONFLICT (dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING`, params);
+  } catch (err) {
+    if (!isNoConflictArbiterError(err)) throw err;
+    logger.warn(SVC, "sent-ledger arbiter index absent (42P10) — recording without ON CONFLICT dedup", { dedupKey });
+    await query(ZM_INSERT_SQL, params);
+  }
+}
+
+/**
+ * Record a delivered message in the sent-ledger, swallowing any logging failure.
+ *
+ * B1 fix #1 (PRIMARY): callers invoke this ONLY after assertZaloSuccess has passed — i.e.
+ * Zalo has ALREADY accepted the message. A post-send ledger-write failure must therefore
+ * NEVER propagate: if it did, the outbox worker's decideOutcome would classify the throw
+ * retryable and re-send a message the patient already received (duplicate spam), and every
+ * send would also break message logging. We log loudly and treat the delivery as sent.
+ * Only the post-send logging is swallowed here — the actual Zalo send error path
+ * (assertZaloSuccess, upstream) is left untouched.
+ */
+async function recordSent(
+  zaloId:   string,
+  content:  string,
+  rawData:  unknown,
+  dedupKey: string | null,
+): Promise<void> {
+  try {
+    await logMessage(zaloId, content, rawData, dedupKey);
+  } catch (err) {
+    logger.warn(SVC, "post-send message log failed — delivery already succeeded, keeping outcome=sent", {
+      dedupKey,
+      err: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -147,7 +219,7 @@ export async function sendText(zaloUserId: string, text: string, dedupKey: strin
   assertZaloSuccess(data, `sendText to ${zaloUserId}`, "oa");
 
   const messageId = data.data?.message_id as string ?? "";
-  await logMessage(messageId, text, data, dedupKey);
+  await recordSent(messageId, text, data, dedupKey);
   logger.info(SVC, `Text sent to ${zaloUserId} msg_id=${messageId}`);
   return messageId;
 }
@@ -186,7 +258,7 @@ export async function sendTemplate(
   assertZaloSuccess(data, `sendTemplate to ${normalizedPhone}`, "zbs");
 
   const messageId = data.data?.message_id as string ?? "";
-  await logMessage(messageId, `[ZBS template ${templateId}]`, data, dedupKey);
+  await recordSent(messageId, `[ZBS template ${templateId}]`, data, dedupKey);
   logger.info(SVC, `Template sent to ${normalizedPhone} template=${templateId} msg_id=${messageId}`);
   return messageId;
 }
@@ -218,7 +290,7 @@ export async function sendTemplateByUid(
   assertZaloSuccess(data, `sendTemplateByUid to ${zaloUserId}`, "oa");
 
   const messageId = data.data?.message_id as string ?? "";
-  await logMessage(messageId, `[OA template ${templateId}]`, data, dedupKey);
+  await recordSent(messageId, `[OA template ${templateId}]`, data, dedupKey);
   logger.info(SVC, `Template sent to uid=${zaloUserId} template=${templateId} msg_id=${messageId}`);
   return messageId;
 }

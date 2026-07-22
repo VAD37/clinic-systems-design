@@ -44,7 +44,14 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
     return await getPool().query<T>(sql, params);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`DB query failed: ${msg}\nSQL: ${sql.slice(0, 200)}`);
+    const wrapped = new Error(`DB query failed: ${msg}\nSQL: ${sql.slice(0, 200)}`);
+    // Preserve the Postgres SQLSTATE (e.g. '42P10') so callers can branch on the error
+    // code — the raw pg error is otherwise dropped by this re-wrap. Additive: callers
+    // that don't read `.code` are unaffected.
+    if (typeof err === "object" && err !== null && "code" in err && typeof err.code === "string") {
+      Object.defineProperty(wrapped, "code", { value: err.code, enumerable: true });
+    }
+    throw wrapped;
   }
 }
 
