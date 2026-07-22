@@ -16,10 +16,16 @@
 # A HARD SAFETY GUARD (see guard_db_name below) runs as the very first thing after
 # argument parsing, BEFORE any database connection. It categorically refuses to
 # target a production / system database:
+#   • charset:   name MUST match ^[a-z0-9_]+$  → else refuse (blocks SQL injection
+#                via a name that smuggles quotes/semicolons past the shape check)
 #   • denylist:  clinic, noco, postgres, template0, template1  → refuse
 #   • shape:     name MUST end with "_dev" OR equal "clinic_test"  → else refuse
-# Either check failing exits non-zero having touched no database. There is no flag
+# Any check failing exits non-zero having touched no database. There is no flag
 # that disables the guard.
+#
+# After the dump loads, notifications are force-reset to OFF in the restored dev DB
+# (a prod dump seeds notifications_enabled=true) so a dev restore can never message
+# real patients.
 #
 # NOTE: a prod dump contains REAL patient phone numbers. Loading it into the dev
 # stack is only safe because that stack runs BUILD_MODE=debug + notifications OFF
@@ -99,6 +105,13 @@ guard_db_name() {
     exit 3
   fi
 
+  # (0) strict charset gate — MUST run before any check that interpolates $name
+  #     into SQL. A name may pass the shape check below (ends in "_dev") yet smuggle
+  #     quotes/semicolons to inject SQL into the later DROP/CREATE/GRANT statements
+  #     (e.g. 'x"; DROP DATABASE clinic; --_dev'). Restrict to a-z 0-9 _ so no such
+  #     name ever reaches a psql call.
+  [[ "$name" =~ ^[a-z0-9_]+$ ]] || { echo "FATAL: DB_NAME has illegal characters (allowed: a-z 0-9 _)" >&2; exit 3; }
+
   # (1) explicit denylist of prod / system database names
   case "$name" in
     clinic|noco|postgres|template0|template1)
@@ -120,6 +133,14 @@ guard_db_name() {
 }
 guard_db_name "$DB_NAME"
 echo "Guard OK: target DB '$DB_NAME' is a dev database."
+
+# Test hook: GUARD_ONLY=1 exits here — right after the guard passes and BEFORE any
+# database connection — so the guard can be exercised in isolation (see
+# restore-into-dev.guard.test.sh). Never set in normal operation.
+if [ -n "${GUARD_ONLY:-}" ]; then
+  echo "GUARD_ONLY set — guard passed for '$DB_NAME', exiting before any DB action."
+  exit 0
+fi
 
 # ── temp download cleanup ────────────────────────────────────────────────────
 TMP_DL=""
@@ -199,6 +220,16 @@ fi
 # ── load the dump ─────────────────────────────────────────────────────────────
 echo "Loading dump into '$DB_NAME' (this replaces existing data) ..."
 gunzip -c "$DUMP" | psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" --no-psqlrc
+
+# ── force notifications OFF in the restored dev DB (A3 safety) ─────────────────
+# A prod dump's `settings` row carries notifications_enabled=true (the live prod
+# value), which overwrites schema.sql's enabled=false seed. Re-assert OFF so a dev
+# restore can never send real Zalo messages to patients. Idempotent. ON_ERROR_STOP=1
+# so this fails LOUDLY rather than silently leaving notifications enabled.
+echo "Forcing notifications OFF in restored dev DB ..."
+psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DB_NAME" --no-psqlrc -q -v ON_ERROR_STOP=1 \
+  -c "UPDATE settings SET enabled = false WHERE key_name = 'notifications_enabled';"
+echo "reset notifications_enabled=false in restored dev DB"
 
 # ── (re)apply clinic_api grants, mirroring backend/src/db/init.ts ─────────────
 # Idempotent. Runs AFTER the load so table-level grants land on restored tables.

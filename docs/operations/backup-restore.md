@@ -152,13 +152,25 @@ is built so it **can never target production**.
 The first thing the script does after parsing args — **before any DB
 connection** — is validate `DB_NAME`:
 
+- **charset:** the name must match `^[a-z0-9_]+$` → else refuse. This runs first,
+  before the denylist/shape checks, so a name that ends in `_dev` can't smuggle
+  quotes/semicolons past the shape check and inject SQL into the later
+  `DROP`/`CREATE`/`GRANT` statements (e.g. `x"; DROP DATABASE clinic; --_dev`).
 - **denylist:** `clinic`, `noco`, `postgres`, `template0`, `template1` → refuse,
   exit non-zero.
 - **shape (belt & suspenders):** the name must end with `_dev` **or** equal
   `clinic_test`; anything else (or an explicitly empty value) → refuse.
 
-There is no flag that disables the guard. A prod name exits `3` having touched no
-database.
+There is no flag that disables the guard. A prod / malformed name exits `3` having
+touched no database. The guard is covered by `infra/db/restore-into-dev.guard.test.sh`
+(runs the script under `GUARD_ONLY=1`, which exits right after the guard passes —
+before any DB call — so the exit codes can be asserted without a database).
+
+**After the dump loads**, the script re-asserts notifications **OFF** in the
+restored dev DB (`UPDATE settings SET enabled=false WHERE
+key_name='notifications_enabled'`). A prod dump's `settings` row carries the live
+`enabled=true` value, which would otherwise overwrite `schema.sql`'s `false` seed;
+forcing it off means a dev restore can never message real patients. Idempotent.
 
 ### Prerequisites
 
