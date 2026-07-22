@@ -1,0 +1,249 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# LAN-only DEV / DEBUG stack  (stub S2)
+#
+# A local "debug build" = the SAME release image, run with BUILD_MODE=debug.
+# It reuses the existing Dockerfile `dev` target (tsx + devDeps + full source),
+# with a per-service command override so backend-api runs src/index-api.ts and
+# backend-scheduler runs src/index-scheduler.ts. No new Docker build target.
+#
+# SAFETY (why this file can never touch prod or real patients):
+#   • NO cloudflared, NO traefik  → nothing is exposed to the public internet.
+#   • Every published port binds ${LAN_BIND_ADDR:-127.0.0.1} → loopback by
+#     default. Set LAN_BIND_ADDR to the host's LAN/Tailscale IP to reach the
+#     stack from other machines on the local network ONLY (never 0.0.0.0).
+#   • DB_NAME=clinic_dev  → a dedicated dev database, never prod `clinic`/`noco`.
+#   • Distinct project name (clinic-dev), *_dev volumes and *_dev container
+#     names → cannot share or clobber the prod stack's volumes/containers.
+#   • BUILD_MODE=debug + NOTIFY_OVERRIDE_PHONE → any outbound patient message is
+#     rerouted to the dev phone. Notifications stay OFF by seed default (no flag
+#     here turns them on), so nothing is sent unless a nurse flips the settings
+#     row — and even then it can only reach the override phone, never a patient.
+#
+# Run it:
+#   cp .env.example.dev .env.dev            # then fill in the creds
+#   docker compose --env-file .env.dev -f docker-compose.dev.yml up -d
+#   #   --env-file .env.dev feeds BOTH the ${...} substitutions below AND the
+#   #   backend containers' env_file, so infra creds and app creds stay in sync.
+#
+# NOTE: the `dev` target does NOT bundle Playwright/Chromium, so the browser
+# crawler jobs will not run in this stack. Use the HTTP-only bootstrap
+# (`npm run crawler -- --action=http-bootstrap`, stub S4) for ingestion.
+# ─────────────────────────────────────────────────────────────────────────────
+name: clinic-dev
+
+services:
+  # ── Database ─────────────────────────────────────────────────────────────────
+  db:
+    container_name: clinic_db_dev
+    image: postgres:16.3-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: clinic_dev
+      POSTGRES_USER: ${DB_USER:-clinic_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-clinic_dev_password}
+    ports:
+      # Loopback by default; set LAN_BIND_ADDR for LAN psql access. Never 0.0.0.0.
+      - "${LAN_BIND_ADDR:-127.0.0.1}:5432:5432"
+    volumes:
+      - postgres_data_dev:/var/lib/postgresql/data
+      # Reused only to create the `noco` DB on a fresh volume (it also creates an
+      # unused `authentik` DB — harmless in dev). The main clinic_dev DB is
+      # created from POSTGRES_DB above.
+      - ./infra/db/init-prod-dbs.sql:/docker-entrypoint-initdb.d/10-init-dbs.sql:ro
+    networks:
+      - devnet
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-clinic_user} -d clinic_dev"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ── Redis (backend-api 5-min read cache) ─────────────────────────────────────
+  # Internal only — no published port needed for a dev stack.
+  redis:
+    container_name: clinic_redis_dev
+    image: redis:7-alpine
+    restart: unless-stopped
+    networks:
+      - devnet
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── NocoDB (admin UI over the dev DB) ────────────────────────────────────────
+  # LAN-only at :8010 — NO traefik label, NO public route.
+  nocodb:
+    container_name: clinic_nocodb_dev
+    image: nocodb/nocodb:0.301.5
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NC_ADMIN_EMAIL: ${ADMIN_USER:-admin@clinic.local}
+      NC_ADMIN_PASSWORD: ${ADMIN_PASSWORD:-change_me_dev}
+      NC_AUTH_JWT_SECRET: ${NC_AUTH_JWT_SECRET:-dev_jwt_secret_change_me}
+      NC_DISABLE_TELE: "true"
+      NC_INVITE_ONLY_SIGNUP: "true"
+      DATABASE_URL: "postgresql://${DB_USER:-clinic_user}:${DB_PASSWORD:-clinic_dev_password}@db:5432/noco"
+      DB_QUERY_LIMIT_DEFAULT: 100
+    ports:
+      - "${LAN_BIND_ADDR:-127.0.0.1}:8010:8080"
+    volumes:
+      - nocodb_data_dev:/usr/app/data
+    networks:
+      - devnet
+
+  # ── MinIO (S3-compatible object storage) ─────────────────────────────────────
+  # LAN-only — NO traefik label, NO public route. Console :9001, S3 API :9000.
+  minio:
+    container_name: clinic_minio_dev
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "${LAN_BIND_ADDR:-127.0.0.1}:9000:9000" # S3 API
+      - "${LAN_BIND_ADDR:-127.0.0.1}:9001:9001" # Console
+    volumes:
+      # Dev object store — distinct dir from prod's ./minio-data.
+      - ./minio-data-dev:/data
+    networks:
+      - devnet
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── Backend: Public API (Zalo mini app) ──────────────────────────────────────
+  # Reuses the Dockerfile `dev` target (tsx/devDeps/source); command override
+  # runs the API entrypoint under tsx watch. LAN-only — no traefik, no CF tunnel.
+  backend-api:
+    container_name: clinic_backend_api_dev
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: dev
+    command: ["npx", "tsx", "watch", "src/index-api.ts"]
+    restart: unless-stopped
+    env_file:
+      # Optional so `docker compose config` parses before you create .env.dev.
+      # Real creds live here; the literals in `environment:` below always win.
+      - path: .env.dev
+        required: false
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      # SAFETY: debug build → honours NOTIFY_OVERRIDE_PHONE reroute (see config.ts).
+      BUILD_MODE: debug
+      # Boot on injected env with no .env.dev file inside the container.
+      ENV_FILE_OPTIONAL: "1"
+      DB_NAME: clinic_dev
+      DB_HOST: db
+      REDIS_URL: redis://redis:6379
+      PORT: ${PORT_API:-3002}
+      # Reroute target — every patient-bound send is redirected here in a debug
+      # build. Notifications remain OFF by seed default; nothing is added to turn
+      # them on. Even if enabled, a send can only reach this dev phone.
+      NOTIFY_OVERRIDE_PHONE: "0900000000"
+      HEALTHCHECK_ALERT_EMAIL: you@example.com
+      # HEALTHCHECK_ENABLED / MONITOR_DIGEST_ENABLED left unset → false: no health
+      # cron, no email is scheduled or sent from the dev stack.
+    ports:
+      - "${LAN_BIND_ADDR:-127.0.0.1}:${PORT_API:-3002}:${PORT_API:-3002}"
+    volumes:
+      # Live source for tsx watch; anonymous volume keeps the image's node_modules
+      # (tsx + deps) from being shadowed by the host bind mount.
+      - ./backend:/app
+      - /app/node_modules
+    networks:
+      - devnet
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://localhost:'+(process.env.PORT||3002)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ── Backend: Scheduler (cron jobs) ───────────────────────────────────────────
+  # Reuses the Dockerfile `dev` target; command override runs the scheduler
+  # entrypoint under tsx watch. No public route (internal /health only).
+  # NOTE: `dev` target has no Chromium — browser crawls won't run here; use the
+  # HTTP-only bootstrap (stub S4) instead.
+  backend-scheduler:
+    container_name: clinic_backend_scheduler_dev
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: dev
+    command: ["npx", "tsx", "watch", "src/index-scheduler.ts"]
+    restart: unless-stopped
+    env_file:
+      - path: .env.dev
+        required: false
+    depends_on:
+      db:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      NODE_ENV: development
+      BUILD_MODE: debug
+      ENV_FILE_OPTIONAL: "1"
+      DB_NAME: clinic_dev
+      DB_HOST: db
+      REDIS_URL: redis://redis:6379
+      MINIO_ENDPOINT: http://minio:9000
+      PORT: ${PORT_SCHEDULER:-3001}
+      CACHE_DIR: /data/cache
+      VIETMIS_SESSION_FILE: /data/cache/.vietmis-session.json
+      NOTIFY_OVERRIDE_PHONE: "0900000000"
+      HEALTHCHECK_ALERT_EMAIL: you@example.com
+      # ZALO_CAN_REFRESH_TOKENS intentionally UNSET in dev — no single-use token
+      # rotation is attempted against Zalo from the dev stack.
+    ports:
+      - "${LAN_BIND_ADDR:-127.0.0.1}:${PORT_SCHEDULER:-3001}:${PORT_SCHEDULER:-3001}"
+    volumes:
+      - ./backend:/app
+      - /app/node_modules
+      - cache_data_dev:/data/cache
+    networks:
+      - devnet
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://localhost:'+(process.env.PORT||3001)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+networks:
+  devnet:
+    driver: bridge
+
+volumes:
+  postgres_data_dev:
+  nocodb_data_dev:
+  cache_data_dev:

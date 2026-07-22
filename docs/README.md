@@ -22,6 +22,7 @@ but not re-checked during the 2026-07-21 cleanup.
 | `operations/config-surface.md` | Every knob: env vars (config.ts), NocoDB live rows, redeploy-only code constants | CURRENT | 2026-07-21 |
 | `operations/data-retention.md` | Where patient data lives + current retention facts + operator decision list (no invented policy) | CURRENT | 2026-07-21 |
 | `operations/troubleshooting.md` | Known prod gotchas + deliberate trust trade-offs ("is this a bug?" FAQ) | CURRENT | 2026-07-21 |
+| `operations/dev-stack.md` | LAN-only dev/debug Docker stack (`docker-compose.dev.yml`): reuses the `dev` image target, `BUILD_MODE=debug`, `clinic_dev` DB, no cloudflared/traefik, notifications off + rerouted | CURRENT | 2026-07-22 |
 
 ## architecture/ — current-state architecture
 
