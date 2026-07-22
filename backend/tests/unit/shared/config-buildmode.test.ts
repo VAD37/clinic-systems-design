@@ -18,6 +18,14 @@ describe("deriveBuildMode (safety gate)", () => {
     expect(deriveBuildMode("production", undefined)).toBe("release");
   });
 
+  test("SAFETY: uppercase PRODUCTION + BUILD_MODE=debug → release (prod check fails safe)", () => {
+    expect(deriveBuildMode("PRODUCTION", "debug")).toBe("release");
+  });
+
+  test("SAFETY: whitespace-padded ' production ' + BUILD_MODE=debug → release", () => {
+    expect(deriveBuildMode(" production ", "debug")).toBe("release");
+  });
+
   test("development + BUILD_MODE=debug → debug (opt-in honoured outside prod)", () => {
     expect(deriveBuildMode("development", "debug")).toBe("debug");
   });

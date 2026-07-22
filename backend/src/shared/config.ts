@@ -50,7 +50,10 @@ export function deriveBuildMode(
   nodeEnv: string,
   buildModeEnv: string | undefined,
 ): "release" | "debug" {
-  if (nodeEnv === "production") return "release";
+  // Prod check must FAIL SAFE: normalize casing/whitespace so "PRODUCTION" or
+  // " production " still forces release. BUILD_MODE stays exact-match "debug" —
+  // that direction already fails safe (any unknown/odd casing → release).
+  if (nodeEnv.trim().toLowerCase() === "production") return "release";
   return buildModeEnv === "debug" ? "debug" : "release";
 }
 
