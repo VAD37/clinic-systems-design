@@ -20,7 +20,9 @@
  */
 
 import { query, withTransaction }         from "../../db/client";
+import { config }                         from "../../shared/config";
 import { logger }                         from "../../shared/logger";
+import { routeRecipient }                 from "../../shared/notify-route";
 import {
   markEventRunning,
   markEventDone,
@@ -127,8 +129,18 @@ export async function handlePrescriptionDelivery(
       return;
     }
 
+    // ── Debug-only recipient reroute (inert in release: config.debug.* are null,
+    //    so routeRecipient passes the real recipient through unchanged). The
+    //    reroute only swaps the DESTINATION — the dedup_key below stays keyed on
+    //    the stable (prescription_code, event_type) tuple, never on `routed.*`. ──
+    const routed = routeRecipient(recipient, {
+      zaloId: config.debug.notifyOverrideZaloId,
+      phone:  config.debug.notifyOverridePhone,
+    });
+    const dest = { phone: routed.phone ?? null, zaloId: routed.zaloId ?? null };
+
     // ── Durably capture intent: mark done + enqueue in ONE transaction ───────
-    const outboxPayload = buildTemplatePayload(recipient, "examConfirm", {
+    const outboxPayload = buildTemplatePayload(dest, "examConfirm", {
       customer_name: event.client_full_name ?? "Bệnh nhân",
       id:            event.prescription_code,
       doctor_name:   doctorName || "Bác sĩ phòng khám",
@@ -142,7 +154,7 @@ export async function handlePrescriptionDelivery(
           dedupKey:      buildDedupKey("workflow_event", event.prescription_code, event.event_type),
           aggregateType: "workflow_event",
           aggregateId:   event.prescription_code,
-          channel:       recipient.zaloId ? "oa" : "zbs",
+          channel:       dest.zaloId ? "oa" : "zbs",
           templateId:    outboxPayload.templateId,
           payload:       outboxPayload,
         },
