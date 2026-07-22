@@ -67,6 +67,7 @@ backups/
 
 # MinIO object storage (bind-mounted from minio container)
 minio-data/
+minio-data-dev/
 
 # private
 
