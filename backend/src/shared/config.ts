@@ -13,11 +13,15 @@ import { resolve } from "node:path";
 import { resolveHeadless } from "./headless";
 
 const _isProd = process.env["NODE_ENV"] === "production";
+// Dev CONTAINERS get their env injected by compose, so no .env.dev file exists on
+// disk. ENV_FILE_OPTIONAL=1 lets such a container boot instead of throwing on the
+// missing-file guard below. Local dev (no container) still requires .env.dev.
+const _envFileOptional = process.env["ENV_FILE_OPTIONAL"] === "1";
 const _envFile = _isProd ? ".env.production" : ".env.dev";
 const _envPath = resolve(__dirname, "../../..", _envFile);
 if (existsSync(_envPath)) {
   process.loadEnvFile(_envPath);
-} else if (!_isProd) {
+} else if (!_isProd && !_envFileOptional) {
   throw new Error(
     `[config] Missing required dev env file: ${_envPath}\n` +
       `Create it by copying .env.example and filling in .env.dev .Or you are not running NODE_ENV=production`
@@ -34,7 +38,33 @@ function optional(key: string, fallback: string): string {
   return process.env[key] || fallback;
 }
 
+/**
+ * Build-mode gate (SAFETY-CRITICAL). Derives the release/debug build mode so that
+ * NODE_ENV=production ALWAYS forces "release" — a stray BUILD_MODE=debug in a prod
+ * env is ignored. Debug is strictly opt-in and only honoured outside production
+ * (default still "release"). Pure so it can be unit-tested without importing this
+ * module (which reads env files on import). Single source of truth for the rule —
+ * config below calls it, so config.debug.* read the override env vars ONLY in debug.
+ */
+export function deriveBuildMode(
+  nodeEnv: string,
+  buildModeEnv: string | undefined,
+): "release" | "debug" {
+  // Prod check must FAIL SAFE: normalize casing/whitespace so "PRODUCTION" or
+  // " production " still forces release. BUILD_MODE stays exact-match "debug" —
+  // that direction already fails safe (any unknown/odd casing → release).
+  if (nodeEnv.trim().toLowerCase() === "production") return "release";
+  return buildModeEnv === "debug" ? "debug" : "release";
+}
+
 const nodeEnv = optional("NODE_ENV", "development");
+
+// SAFETY-CRITICAL: a release build ignores every debug/reroute setting even when
+// the env var is present. NODE_ENV=production forces "release" (see deriveBuildMode);
+// debug is opt-in only outside prod. Everything under config.debug stays null in
+// release, and its env vars are not even read.
+const _buildMode = deriveBuildMode(nodeEnv, process.env["BUILD_MODE"]);
+const _isDebugBuild = _buildMode === "debug";
 
 // Headed Chromium needs an X server; in a headless container a headed launch
 // aborts and takes the whole crawler down. Honour headed only with a real
@@ -77,6 +107,20 @@ export const config = {
     nodeEnv,
     isDev: nodeEnv === "development",
     isProd: nodeEnv === "production",
+    buildMode: _buildMode,
+    isDebugBuild: _isDebugBuild,
+  },
+
+  // Debug reroute (SAFETY GATE). Populated ONLY in a debug build — in release
+  // (always the case under NODE_ENV=production) every value is null and the env
+  // vars are not even read, so a stray NOTIFY_OVERRIDE_* in a prod env is inert.
+  // Consumed by shared/notify-route.ts to redirect an outbound send to a dev
+  // destination so a cloned-prod DB can be exercised without messaging a real
+  // patient. Never affects release behaviour.
+  debug: {
+    notifyOverrideZaloId: _isDebugBuild ? (process.env["NOTIFY_OVERRIDE_ZALO_ID"]?.trim() || null) : null,
+    notifyOverridePhone:  _isDebugBuild ? (process.env["NOTIFY_OVERRIDE_PHONE"]?.trim()  || null) : null,
+    notifyOverrideEmail:  _isDebugBuild ? (process.env["NOTIFY_OVERRIDE_EMAIL"]?.trim()  || null) : null,
   },
 
   // Structured-logger file rotation (shared/logger.ts). app.log rolls at maxBytes,
