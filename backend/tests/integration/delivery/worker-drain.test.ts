@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterEach } from "vitest";
 import { query } from "../../../src/db/client";
 import { ensureOutboxTable, enqueueOutbox } from "../../../src/shared/db/outbox";
+import { ensureZaloMessagesDedupKey } from "../../../src/shared/zalo/send";
 import { runOutboxDrainOnce } from "../../../src/services/delivery/worker";
 import { ZaloApiError } from "../../../src/shared/zalo/errors";
 import type { OutboxEnqueue } from "../../../src/shared/schema";
@@ -20,7 +21,7 @@ const row = (dedup: string): OutboxEnqueue => ({
 });
 
 describe("runOutboxDrainOnce", () => {
-  beforeAll(async () => { await ensureOutboxTable(); });
+  beforeAll(async () => { await ensureOutboxTable(); await ensureZaloMessagesDedupKey(); });
   afterEach(async () => { await query("DELETE FROM outbox_messages WHERE aggregate_id = 'DT99W01'"); });
 
   it("marks a delivered row 'sent'", async () => {

@@ -1088,3 +1088,97 @@ it("writes derived tags onto the client row from the newest cycle's events", asy
 - **No placeholder steps** — every DDL block (`outbox_messages`, `workflow_state`), the claim SQL (`FOR UPDATE SKIP LOCKED`), the reaper `UPDATE`, the backoff formula, the reconcile candidate `SELECT`, and the tag derivation are shown in full; each PR gives real failing-test code, the exact `vitest`/`tsc` commands, and the commit message.
 - **Design-doc contradictions resolved** (see "Scope boundaries"): (a) "one reaper, both tables" → outbox reaper only in these PRs, event-claim work explicitly deferred; (b) mute semantics → OFF means event `skipped` + no outbox row (matches today, gate stays producer-side); (c) `AppError` taxonomy absent in code → worker consumes `ZaloApiError.isRetryable` and stores a structured `last_error`; (d) post-cutover `done`=enqueued → existing send-truth health dimensions left as a volume-appropriate proxy with the new `outbox-deadletter` dimension as the real failure signal, full re-point deferred to an F6 follow-up note.
 - **Each PR ends green** — every PR's final step runs `tsc --noEmit && npm test` plus its matching `test:*` project, and touches only additive schema/`JobName`/config so a partially-landed sequence never breaks a prior green.
+
+---
+
+## Security review amendments (2026-07-22)
+
+A security review of the F2 delivery worker found the send happened **before** the durable
+`sent` write, with no idempotency token to Zalo and no local sent-ledger dedup — so a
+crash/restart/slow-Zalo in the send→mark window re-sent real patient messages. The review
+also surfaced requirements that **F3/F4/F6 builders MUST inherit**. This section is
+normative: treat each bullet as an acceptance requirement on the named PR.
+
+### Already implemented on `feat/outbox-f2` (PR #20 — this amendment's PR)
+
+These three fixes shipped with the F2 hardening and downstream PRs must not regress them:
+
+- **CRIT-2 — per-row send timeout + claim-lease invariant + fenced marks.**
+  `config.zalo.sendTimeoutMs` (default 20000) bounds the total wall-clock of one row's
+  `deliver()` via `withDeliveryTimeout` (a timeout is a retryable failure, never `sent`).
+  The invariant `batchSize × sendTimeoutMs + margin(30000) < claimTtlMinutes×60000` **with
+  ≥30% headroom** is asserted at scheduler startup (`assertClaimLeaseInvariant`, throws a
+  clear config error) and unit-tested against the real config. Shipped defaults:
+  `20 × 20000 + 30000 = 430000ms < 600000ms` lease, 33% headroom. Every terminal mark
+  (`markOutboxSent`/`markOutboxRetry`/`markOutboxDead`) fences on `AND status = 'claimed'`
+  and reports whether a row was updated; a 0-row match logs "claim lost to reaper" and does
+  **not** count as sent.
+- **CRIT-1 — stable dedup_key threaded to Zalo as the idempotency token.** The ZBS
+  `tracking_id` is now the row's `dedup_key` (was `clinic_${Date.now()}`), threaded
+  `deliver(payload, dedupKey)` → `sendTemplate`. **Zalo-side dedup on `tracking_id` is
+  UNVERIFIED** — the guarantee is **at-least-once** until a prod trial confirms it. The OA
+  paths (`sendText`, `sendTemplateByUid`) do **not** add an unverified tracking field to the
+  request body; their guard is the local sent-ledger (below).
+- **RISK-3 — sent-ledger dedup on `zalo_messages`.** New `dedup_key TEXT` column
+  (`ALTER ... ADD COLUMN IF NOT EXISTS` in `schema.sql` §7b **and** `ensureZaloMessagesDedupKey`,
+  wired at every entrypoint boot) + partial unique index `zm_dedup_key_uidx (dedup_key)
+  WHERE dedup_key IS NOT NULL`. The worker **skips-before-send** if the ledger already has
+  the key (marks the outbox row `sent`, no network call), and the outbox-driven `logMessage`
+  INSERT is `ON CONFLICT (dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING` so a racing
+  double-send cannot double-insert. Net: a re-drive of an already-sent `dedup_key` does NO
+  second Zalo send and writes NO second `zalo_messages` row (integration-tested).
+
+### F3 requirements (producer cutover) — MUST implement
+
+- **Gate at send, selectively by `aggregate_type`.** The worker (or send path) MUST
+  re-check `notifications_enabled` **at drain time** and suppress `workflow_event` sends
+  when OFF (mark the row `skipped`), while **NOT** suppressing `appointment`
+  (booking-confirm) or `admin_notify`. OFF must stop the **backlog drain** for gated message
+  types, not merely new enqueues — a gate checked only producer-side leaves a queued
+  `workflow_event` backlog that drains the moment the worker runs. Document exactly which
+  message types the gate covers.
+- **Booking `dedup_key` from the persisted `RETURNING id`.** Build the booking-confirm
+  `dedup_key` from the post-upsert appointment id (`type:appointment_id:confirm`), **never**
+  a per-request UUID. Test: the same user + same day rebooked twice produces **exactly one**
+  `appointment:*:confirm` outbox row.
+- **`admin_notify` fan-out = one outbox row per active admin uid.** Each active admin uid
+  gets its own row with `dedup_key = admin_notify:{id}:{uid}`; packed/multi-part safe. Test
+  with 2 active admins → 2 rows, each idempotent on re-enqueue.
+
+### F4 requirements (reconciler + retention) — MUST implement
+
+- **The reconciler's real idempotency backstop is `outbox_messages.dedup_key UNIQUE`** —
+  NOT the watermark and NOT event-existence. The watermark bounds *how far back* it looks;
+  the UNIQUE constraint is what makes a rebuilt delivery intent a no-op if it was already
+  enqueued/sent.
+- **Retention hard constraint.** `outbox_messages` (and `patient_workflow_events`) retention
+  MUST exceed the reconciler's re-examination window = `safetyLapMs` + reconciler cadence +
+  `failedLookbackDays`. If a prune deletes an outbox row (or event) still inside that window,
+  the reconciler will re-derive the intent and **resurrect an already-sent delivery**
+  (duplicate patient message). When F4 lands, add this as an explicit constraint to
+  `docs/operations/data-retention.md` (retention floor ≥ re-examination window, with the
+  concrete numbers).
+
+### F6 requirements (runbook) — MUST document
+
+- **Dead outbox rows are terminal, NOT auto-redriven.** The reconciler's event-existence
+  check masks a `dead` row (the event already exists), so nothing re-drives it. The operator
+  MUST act on the dead-letter email (fix token/billing/template, then re-enqueue or resolve
+  at source). The runbook must say so.
+- **Replicas MUST stay 1.** The Zalo refresh_token is single-use, the reconciler has a
+  candidate race, and dead-letter email dedup all assume a single writer. The in-process job
+  mutex (`tryAcquire`) does **not** cross containers — a second replica would double-send and
+  double-alert. Written down here so no future scaling change silently breaks it.
+
+### DB-as-source-of-truth delivery checklist (paste verbatim; future features inherit)
+
+1. Idempotent enqueue (ON CONFLICT (dedup_key) DO NOTHING; re-enqueue is a no-op).
+2. Deterministic dedup_key: type:aggregate_id:stage from persisted identifiers (post-upsert RETURNING id, never per-request UUID); no timestamp/attempt/random; all producers AND reconciler build the SAME key.
+3. Side-effect after commit, dedup on send: never send before success is durably committable in the same claim; thread the stable dedup_key to the provider as an idempotency token AND check a local sent-ledger (by dedup_key) before sending; honest default = at-least-once until provider dedup verified.
+4. Claim-lease > worst-case side-effect time: explicit per-call timeout T; assert batchSize × T + margin < claimTtl.
+5. Fenced mark: sent/retry/dead writes fence on claim ownership (WHERE status='claimed' or a claim token/generation).
+6. Sent-ledger idempotent + correlated: the "we sent this" table has a dedup_key/intent_id UNIQUE so resend can't double-insert and the worker can skip-before-send.
+7. Reconciler checks sent-state, not just event-existence; bound by watermark AND document retention > re-examination window.
+8. Gate before enqueue AND decide gate-at-send (selective by aggregate_type); document which messages the gate covers.
+9. Single-writer assumptions written down (replicas=1: token single-use, reconciler race, dead-letter email dedup); in-process mutex does not cross containers.
+10. Dead = alert + manual; a health dimension + alert surfaces terminal rows and the runbook says so.

@@ -28,7 +28,7 @@ import {
   runPendingPostCheckups,
 }                                        from "../workflows/run-workflow";
 import { refreshTokens }                 from "../../shared/zalo/auth";
-import { runOutboxDrainOnce }            from "../delivery/worker";
+import { runOutboxDrainOnce, assertClaimLeaseInvariant } from "../delivery/worker";
 import { reapStaleOutboxClaims }         from "../../shared/db/outbox";
 import { config }                        from "../../shared/config";
 import {
@@ -219,6 +219,11 @@ async function checkAndRecoverOnStartup(): Promise<void> {
 }
 
 export async function startCronScheduler(): Promise<void> {
+  // Fail fast if the outbox claim-lease invariant is violated (CRIT-2): the reaper must
+  // never be able to reclaim a row a live worker is still sending. Throws a clear config
+  // error before any interval is registered — see services/delivery/worker.ts.
+  assertClaimLeaseInvariant();
+
   // ── 1. daily-maintenance: full nightly sweep (02:00 VN) ──────────────────────
   cron.schedule(SCHEDULE_DAILY_MAINTENANCE, () => {
     const job: JobName = "cron-daily-maintenance";
@@ -385,7 +390,7 @@ export async function startCronScheduler(): Promise<void> {
     if (!tryAcquire(job)) return;
     runService("cron:outbox-worker", async () => {
       const r = await runOutboxDrainOnce();
-      if (r.sent + r.retried + r.dead > 0) logger.info(SVC, "outbox drain", r);
+      if (r.sent + r.retried + r.dead + r.skipped > 0) logger.info(SVC, "outbox drain", r);
     }).finally(() => releaseJob(job));
   }, config.outbox.workerIntervalMs);
 

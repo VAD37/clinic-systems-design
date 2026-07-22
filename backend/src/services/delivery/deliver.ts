@@ -17,32 +17,38 @@ import { sendText, sendTemplate, sendTemplateByUid } from "../../shared/zalo/sen
 import { ZaloApiError } from "../../shared/zalo/errors";
 import type { OutboxPayload } from "../../shared/schema";
 
-/** Deliver one payload; resolves to the Zalo message_id, throws ZaloApiError/Error on failure. */
-export type SendFn = (payload: OutboxPayload) => Promise<string>;
+/**
+ * Deliver one payload; resolves to the Zalo message_id, throws ZaloApiError/Error on
+ * failure. `dedupKey` is the outbox row's stable dedup_key, threaded to the send layer
+ * so a retry of the SAME logical message carries the SAME idempotency token (CRIT-1)
+ * and is recorded in the sent-ledger (RISK-3).
+ */
+export type SendFn = (payload: OutboxPayload, dedupKey: string) => Promise<string>;
 
 /** Production send: routes the payload through shared/zalo with the UID→phone fallback. */
-export const defaultDeliver: SendFn = async (payload) => {
+export const defaultDeliver: SendFn = async (payload, dedupKey) => {
   if (payload.kind === "oa_text") {
-    return sendText(payload.recipient.zaloId, payload.text);
+    return sendText(payload.recipient.zaloId, payload.text, dedupKey);
   }
 
   const { recipient, templateId, params } = payload;
   if (recipient.zaloId) {
     try {
-      return await sendTemplateByUid(recipient.zaloId, templateId, params);
+      return await sendTemplateByUid(recipient.zaloId, templateId, params, dedupKey);
     } catch (err) {
       // UID delivery/permission failure → fall back to the ZBS phone path
       // (mirrors shared/zalo/templates.ts dispatch). Any other error propagates
-      // so the worker's decideOutcome can classify it (retry vs dead).
+      // so the worker's decideOutcome can classify it (retry vs dead). The SAME
+      // dedupKey rides the fallback so the token/ledger stay stable across paths.
       const isFallback =
         err instanceof ZaloApiError && (err.isDeliveryError || err.isPermissionError);
       if (isFallback && recipient.phone) {
-        return sendTemplate(recipient.phone, templateId, params);
+        return sendTemplate(recipient.phone, templateId, params, dedupKey);
       }
       throw err;
     }
   }
 
   if (!recipient.phone) throw new Error("outbox payload has neither zaloId nor phone");
-  return sendTemplate(recipient.phone, templateId, params);
+  return sendTemplate(recipient.phone, templateId, params, dedupKey);
 };

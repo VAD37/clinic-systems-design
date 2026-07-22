@@ -1,6 +1,6 @@
 -- ============================================================
 -- Clinic Database Schema
--- Version: 0.20.0
+-- Version: 0.21.0
 --
 -- All statements use IF NOT EXISTS / ON CONFLICT — safe to run multiple times.
 -- Run via: npm run db:init (from backend/) or make db-init (from root)
@@ -205,6 +205,17 @@ CREATE TABLE IF NOT EXISTS zalo_messages (
 
 CREATE INDEX IF NOT EXISTS zm_contact_id_idx  ON zalo_messages (zalo_contact_id);
 CREATE INDEX IF NOT EXISTS zm_direction_idx   ON zalo_messages (direction, sent_at);
+
+-- Sent-ledger dedup (System 4 hardening, RISK-3): outbox-driven sends stamp the
+-- outbox row's stable dedup_key here. Lets the delivery worker skip-before-send on a
+-- re-drive (a prior attempt that delivered + logged but crashed before marking the
+-- outbox row 'sent') and lets logMessage's ON CONFLICT block a racing double-insert.
+-- Existing/inbound rows keep dedup_key NULL. Added via ALTER ... IF NOT EXISTS so a
+-- fresh db:init and the boot-time ensure path (ensureZaloMessagesDedupKey — make
+-- prod-deploy restarts WITHOUT db:init) agree byte-for-byte. The partial unique index
+-- excludes NULLs so it never collides with the legacy rows.
+ALTER TABLE zalo_messages ADD COLUMN IF NOT EXISTS dedup_key TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS zm_dedup_key_uidx ON zalo_messages (dedup_key) WHERE dedup_key IS NOT NULL;
 
 -- ── 8. Patient Workflows ───────────────────────────────────────────────────────
 -- One row per patient. Source of truth for workflow identity.
@@ -487,5 +498,5 @@ VALUES (
 )
 ON CONFLICT (key_name) DO NOTHING;
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.20.0')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.21.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

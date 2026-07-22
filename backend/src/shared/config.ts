@@ -153,6 +153,15 @@ export const config = {
     // boot-ordering blip (token file not yet written after a host migration) from
     // permanently killing a send.
     sendMaxAttempts: Number(optional("ZALO_SEND_MAX_ATTEMPTS", "5")),
+    // Hard ceiling (ms) on the TOTAL wall-clock the delivery worker waits for ONE
+    // outbox row's send — the whole deliver() including the client's internal
+    // auth-retry. On timeout the row is treated as a RETRYABLE failure (backs off),
+    // never 'sent'. This bounds the claim-lease invariant asserted at scheduler
+    // startup: batchSize × sendTimeoutMs + margin MUST stay < claimTtlMinutes×60000
+    // so the reaper can never reclaim a row a live worker is still sending. Default
+    // 20000 with batchSize=20 → 400s worst case, well under the 600s (10-min) lease.
+    // See services/delivery/worker.ts assertClaimLeaseInvariant().
+    sendTimeoutMs: Number(optional("ZALO_SEND_TIMEOUT_MS", "20000")),
   },
 
   // Transactional outbox (services/delivery + shared/db/outbox.ts). The delivery

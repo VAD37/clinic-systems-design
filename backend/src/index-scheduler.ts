@@ -9,6 +9,7 @@ import { logger, setDbLogger } from "./shared/logger";
 import { ensureOpsLogTable, insertOpsLog } from "./shared/db/ops-log";
 import { ensureMetricViews } from "./services/healthcheck/metrics";
 import { ensureOutboxTable } from "./shared/db/outbox";
+import { ensureZaloMessagesDedupKey } from "./shared/zalo/send";
 
 const app = express();
 const port = config.app.port;
@@ -114,6 +115,17 @@ app.listen(port, () => {
     logger.info("scheduler", "outbox_messages table ensured");
   } catch (err) {
     logger.warn("scheduler", "ensureOutboxTable failed — outbox delivery degraded", { err: String(err) });
+  }
+
+  // Startup init — self-create the zalo_messages sent-ledger dedup_key column + partial
+  // unique index (System 4 hardening, RISK-3). Same rationale as ensureOutboxTable:
+  // make prod-deploy restarts without db:init. Non-fatal — a failure only degrades the
+  // skip-before-send dedup guard, not the whole boot.
+  try {
+    await ensureZaloMessagesDedupKey();
+    logger.info("scheduler", "zalo_messages dedup_key column ensured");
+  } catch (err) {
+    logger.warn("scheduler", "ensureZaloMessagesDedupKey failed — send dedup degraded", { err: String(err) });
   }
 
   // Startup init — ensure MinIO bucket exists before any crawler job runs.

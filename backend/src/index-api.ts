@@ -39,6 +39,7 @@ import type { ZaloRecipient } from "./shared/zalo/templates";
 import { notifyAdminsOfNewSchedule } from "./shared/zalo/admin-notify";
 import { getHealthReportSnapshot, runHealthReportJob, getBusinessReport, runDailyDigestJob } from "./services/healthcheck/run";
 import { ensureMetricViews } from "./services/healthcheck/metrics";
+import { ensureZaloMessagesDedupKey } from "./shared/zalo/send";
 
 // ── Postgres (read-only) ──────────────────────────────────────────────────────
 
@@ -121,6 +122,20 @@ void (async () => {
     logger.info("api", "monitor metric views ensured");
   } catch (err) {
     logger.warn("api", "ensureMetricViews failed — business metrics degraded", { err: String(err) });
+  }
+})();
+
+// ── zalo_messages sent-ledger dedup column ──────────────────────────────────
+// Self-create the dedup_key column + partial unique index (System 4 hardening,
+// RISK-3). The API container also writes zalo_messages (admin-notify / inbound
+// webhook via logMessage), so the column must exist here too. make prod-deploy
+// restarts without db:init. Non-fatal — a failure only degrades send dedup.
+void (async () => {
+  try {
+    await ensureZaloMessagesDedupKey();
+    logger.info("api", "zalo_messages dedup_key column ensured");
+  } catch (err) {
+    logger.warn("api", "ensureZaloMessagesDedupKey failed — send dedup degraded", { err: String(err) });
   }
 })();
 
