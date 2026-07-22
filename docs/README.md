@@ -17,7 +17,7 @@ but not re-checked during the 2026-07-21 cleanup.
 | `operations/deploy.md` | Prod stack reference: containers, routes, backups, host boot (DR + from-scratch), deploy model, SSH/firewall, schema-change policy, rollback | CURRENT | 2026-07-21 |
 | `operations/verification.md` | Ordered "is prod operational?" checklist — exact commands + expected-healthy outputs, for any deploy | CURRENT | 2026-07-21 |
 | `operations/runbook.md` | Alert→action map per healthcheck dimension + dependency-down catalog (Postgres/Redis/vietmis/Zalo/tunnel/SMTP) | CURRENT | 2026-07-21 |
-| `operations/backup-restore.md` | Backup mechanism, R2 status, RPO/RTO, full restore steps, rehearsal (TODO — never executed) | CURRENT | 2026-07-21 |
+| `operations/backup-restore.md` | Backup mechanism, R2 status, RPO/RTO, full restore steps, restore-into-dev script, rehearsal (TODO — never executed) | CURRENT | 2026-07-22 |
 | `operations/conventions.md` | Timezone (UTC containers, VN-derived crons), DB timestamp policy, log-level semantics, ID/code naming | CURRENT | 2026-07-21 |
 | `operations/config-surface.md` | Every knob: env vars (config.ts), NocoDB live rows, redeploy-only code constants | CURRENT | 2026-07-21 |
 | `operations/data-retention.md` | Where patient data lives + current retention facts + operator decision list (no invented policy) | CURRENT | 2026-07-21 |
