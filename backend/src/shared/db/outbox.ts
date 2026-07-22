@@ -230,3 +230,94 @@ export async function reapStaleOutboxClaims(ttlMinutes: number): Promise<number>
   );
   return res.rowCount ?? 0;
 }
+
+// ── Outcome writers (used by the F2 delivery worker) ──────────────────────────
+// Each records one terminal/transitional outcome for a claimed row. The single
+// retry stack lives here: 'sent' | 'pending' (retry, attempts+1 + backoff) | 'dead'.
+//
+// CLAIM FENCE (CRIT-2): every write carries `AND status = 'claimed'` and reports
+// whether a row was actually updated. A slow worker whose claim the reaper already
+// reset to 'pending' (TTL exceeded) must NOT overwrite that row — its UPDATE matches
+// 0 rows and the worker treats the send as lost, not done. Without the fence a
+// tardy 'sent' write would silently mask a row the reaper legitimately re-queued
+// (and a tardy 'retry' would clobber the reaper's attempt bump).
+
+/**
+ * A delivered row → 'sent'. sent_at stamped, claim released. Returns true iff a
+ * still-'claimed' row was updated; false means the claim was lost to the reaper.
+ */
+export async function markOutboxSent(id: string): Promise<boolean> {
+  const res = await query(
+    `UPDATE outbox_messages
+        SET status = 'sent', sent_at = now(), claimed_at = NULL
+      WHERE id = $1 AND status = 'claimed'`,
+    [id],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
+/**
+ * A retryable failure → back to 'pending' with the bumped attempt count and the
+ * computed next_attempt_at (backoff). Claim released so the claim scan can re-hand
+ * it once next_attempt_at is due. last_error keeps the structured ZaloApiError record.
+ * Returns true iff a still-'claimed' row was updated; false means the claim was lost.
+ */
+export async function markOutboxRetry(
+  id: string,
+  attempts: number,
+  nextAttemptAt: Date,
+  lastError: Record<string, unknown> | null,
+): Promise<boolean> {
+  const res = await query(
+    `UPDATE outbox_messages
+        SET status = 'pending',
+            attempts = $2,
+            next_attempt_at = $3,
+            claimed_at = NULL,
+            last_error = $4::jsonb
+      WHERE id = $1 AND status = 'claimed'`,
+    [id, attempts, nextAttemptAt, lastError === null ? null : JSON.stringify(lastError)],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
+/** Enough context for the dead-letter alert email — one line per newly-dead row. */
+export interface DeadLetterRow {
+  id: string;
+  dedup_key: string;
+  aggregate_type: OutboxAggregateType;
+  aggregate_id: string;
+  last_error: Record<string, unknown> | null;
+}
+
+/**
+ * A permanent failure (non-retryable, or retryable at the attempts ceiling) → 'dead'.
+ * Fenced on `status = 'claimed'` (CRIT-2): returns the dead row's identity + last_error
+ * so the worker can dead-letter alert on it exactly once (a row transitions to 'dead'
+ * one time). null if the row vanished OR the claim was already lost to the reaper.
+ */
+export async function markOutboxDead(
+  id: string,
+  attempts: number,
+  lastError: Record<string, unknown> | null,
+): Promise<DeadLetterRow | null> {
+  const res = await query<Record<string, unknown>>(
+    `UPDATE outbox_messages
+        SET status = 'dead',
+            attempts = $2,
+            claimed_at = NULL,
+            last_error = $3::jsonb
+      WHERE id = $1 AND status = 'claimed'
+      RETURNING id, dedup_key, aggregate_type, aggregate_id, last_error`,
+    [id, attempts, lastError === null ? null : JSON.stringify(lastError)],
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    id: reqString(row["id"], "id"),
+    dedup_key: reqString(row["dedup_key"], "dedup_key"),
+    aggregate_type: reqAggregateType(row["aggregate_type"]),
+    aggregate_id: reqString(row["aggregate_id"], "aggregate_id"),
+    last_error: optJsonObject(row["last_error"]),
+  };
+}

@@ -153,6 +153,15 @@ export const config = {
     // boot-ordering blip (token file not yet written after a host migration) from
     // permanently killing a send.
     sendMaxAttempts: Number(optional("ZALO_SEND_MAX_ATTEMPTS", "5")),
+    // Hard ceiling (ms) on the TOTAL wall-clock the delivery worker waits for ONE
+    // outbox row's send — the whole deliver() including the client's internal
+    // auth-retry. On timeout the row is treated as a RETRYABLE failure (backs off),
+    // never 'sent'. This bounds the claim-lease invariant asserted at scheduler
+    // startup: batchSize × sendTimeoutMs + margin MUST stay < claimTtlMinutes×60000
+    // so the reaper can never reclaim a row a live worker is still sending. Default
+    // 20000 with batchSize=20 → 400s worst case, well under the 600s (10-min) lease.
+    // See services/delivery/worker.ts assertClaimLeaseInvariant().
+    sendTimeoutMs: Number(optional("ZALO_SEND_TIMEOUT_MS", "20000")),
   },
 
   // Transactional outbox (services/delivery + shared/db/outbox.ts). The delivery
@@ -202,6 +211,10 @@ export const config = {
     // list. Env-tunable via HEALTHCHECK_PRESCRIPTION_SILENCE_HOURS; raise during
     // multi-day clinic closures (e.g. Tet) to avoid a (deduped) false page.
     prescriptionSilenceHours: _prescriptionSilenceHours,
+    // Outbox messages dead-lettered in 24h at/above this = the delivery worker is
+    // permanently failing sends (bad token/billing/template) — page. Default 1 (any
+    // dead-letter is worth a look). Operator-tunable to quiet a known bad batch.
+    outboxDeadLetterDown: Number(optional("HEALTHCHECK_OUTBOX_DEADLETTER_DOWN", "1")),
     // How often the health job runs. Was daily; now near-real-time so critical
     // conditions (Zalo billing down, token refresh failing/stale, a service down)
     // page within one interval. Deduped via the alert_state table so an ongoing

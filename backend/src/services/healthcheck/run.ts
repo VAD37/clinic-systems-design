@@ -32,6 +32,7 @@ function thresholds(): HealthThresholds {
     ...DEFAULT_THRESHOLDS,
     notifySilenceDownMs: config.healthcheck.notifySilenceDays * DAY_MS,
     prescriptionSilenceDownMs: config.healthcheck.prescriptionSilenceHours * HOUR_MS,
+    outboxDeadLetterDown: config.healthcheck.outboxDeadLetterDown,
   };
 }
 

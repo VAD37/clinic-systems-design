@@ -28,6 +28,9 @@ import {
   runPendingPostCheckups,
 }                                        from "../workflows/run-workflow";
 import { refreshTokens }                 from "../../shared/zalo/auth";
+import { runOutboxDrainOnce, assertClaimLeaseInvariant } from "../delivery/worker";
+import { reapStaleOutboxClaims }         from "../../shared/db/outbox";
+import { config }                        from "../../shared/config";
 import {
   createSchedulerLockState,
   releaseJob as releaseScheduledJob,
@@ -216,6 +219,11 @@ async function checkAndRecoverOnStartup(): Promise<void> {
 }
 
 export async function startCronScheduler(): Promise<void> {
+  // Fail fast if the outbox claim-lease invariant is violated (CRIT-2): the reaper must
+  // never be able to reclaim a row a live worker is still sending. Throws a clear config
+  // error before any interval is registered — see services/delivery/worker.ts.
+  assertClaimLeaseInvariant();
+
   // ── 1. daily-maintenance: full nightly sweep (02:00 VN) ──────────────────────
   cron.schedule(SCHEDULE_DAILY_MAINTENANCE, () => {
     const job: JobName = "cron-daily-maintenance";
@@ -371,6 +379,45 @@ export async function startCronScheduler(): Promise<void> {
     }).finally(() => releaseJob(job));
   });
 
+  // ── 7. outbox worker: drain the delivery queue ──────────────────────────────
+  // High-frequency drainer. DELIBERATELY writes NO scheduler_run_log row per tick
+  // (~5760/day at 15s would flood the log); it only logs when a tick did work. The
+  // single retry stack lives on outbox_messages, so a crash mid-tick loses nothing
+  // (the reaper below reclaims stale claims). runService keeps a throw from crashing
+  // the process. On an empty table (no producers until F3) every tick is a no-op.
+  setInterval(() => {
+    const job: JobName = "cron-outbox-worker";
+    if (!tryAcquire(job)) return;
+    runService("cron:outbox-worker", async () => {
+      const r = await runOutboxDrainOnce();
+      if (r.sent + r.retried + r.dead + r.skipped > 0) logger.info(SVC, "outbox drain", r);
+    }).finally(() => releaseJob(job));
+  }, config.outbox.workerIntervalMs);
+
+  // ── 8. outbox reaper: reset stale claims ────────────────────────────────────
+  // Resets rows a crashed worker left 'claimed' past the TTL back to 'pending'
+  // (attempts+1). Runs at a 1-min cadence, so — unlike the worker — it DOES write a
+  // scheduler_run_log row per run (the volume is fine and the health board wants it).
+  setInterval(() => {
+    const job: JobName = "cron-outbox-reaper";
+    if (!tryAcquire(job)) return;
+    const startedAt = new Date();
+    runService("cron:outbox-reaper", async () => {
+      const n = await reapStaleOutboxClaims(config.outbox.claimTtlMinutes);
+      if (n > 0) logger.warn(SVC, "reaped stale outbox claims", { n });
+    }).then((result) => {
+      void insertSchedulerRun({
+        job_name:    job,
+        started_at:  startedAt,
+        finished_at: new Date(),
+        ok:          result.ok,
+        duration_ms: result.durationMs,
+        summary:     null,
+        error_msg:   result.error ?? null,
+      });
+    }).finally(() => releaseJob(job));
+  }, config.outbox.reaperIntervalMs);
+
   logger.info(SVC, "scheduler started", {
     dailyMaintenanceSchedule: `${SCHEDULE_DAILY_MAINTENANCE} (02:00 VN)`,
     medicinesSyncSchedule:    `${SCHEDULE_MEDICINES_SYNC} (04:00 VN)`,
@@ -378,6 +425,8 @@ export async function startCronScheduler(): Promise<void> {
     postExamCheckSchedule:    SCHEDULE_POST_EXAM_CHECK,
     zaloTokenRefreshSchedule: SCHEDULE_ZALO_TOKEN_REFRESH,
     prescriptionRefreshIntervalMs: INCREMENTAL_PRESCRIPTION_REFRESH_INTERVAL_MS,
+    outboxWorkerIntervalMs:   config.outbox.workerIntervalMs,
+    outboxReaperIntervalMs:   config.outbox.reaperIntervalMs,
   });
 
   // ── Startup recovery: re-run stale jobs immediately if server was down ─────
