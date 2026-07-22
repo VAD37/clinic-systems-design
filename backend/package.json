@@ -20,6 +20,7 @@
     "refresh:prescriptions": "tsx src/services/crawler/index.ts --action=refresh-prescriptions",
     "refresh:full": "tsx src/services/crawler/index.ts --action=full-refresh",
     "migrate:medicines": "tsx src/services/crawler/index.ts --action=migrate-medicines",
+    "crawler:http-bootstrap": "tsx src/services/crawler/index.ts --action=http-bootstrap",
     "crawler": "tsx src/services/vietmis-crawler/index.ts",
     "http:parity": "tsx src/services/vietmis-http/integration/run-http-parity.ts",
     "http:login": "tsx src/services/vietmis-http/integration/run-http-login.ts",
