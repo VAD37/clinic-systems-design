@@ -134,6 +134,75 @@ Notes:
 - Rollback economics of a host move (old host intact = trivial rollback) live in
   `docs/dev/migration-do.md` — that part stays a migration concern.
 
+## Restore into the dev database
+
+For the LAN-only debug stack ([dev-stack.md](dev-stack.md)) you often want a
+**real, cloned** dataset rather than an empty schema. `infra/db/restore-into-dev.sh`
+scripts the rehearsal procedure above but points it at an isolated **dev** DB, and
+is built so it **can never target production**.
+
+> ⚠️ **A prod dump contains REAL patient phone numbers.** Loading it into the dev
+> stack is only safe because that stack runs `BUILD_MODE=debug` + notifications
+> OFF (seed default) + a **full reroute** of every patient-bound send to the dev
+> phone — see [dev-stack.md](dev-stack.md) "Safety properties". Never load a prod
+> dump into anything that can message real patients.
+
+### The safety guard (why it can't hit prod)
+
+The first thing the script does after parsing args — **before any DB
+connection** — is validate `DB_NAME`:
+
+- **denylist:** `clinic`, `noco`, `postgres`, `template0`, `template1` → refuse,
+  exit non-zero.
+- **shape (belt & suspenders):** the name must end with `_dev` **or** equal
+  `clinic_test`; anything else (or an explicitly empty value) → refuse.
+
+There is no flag that disables the guard. A prod name exits `3` having touched no
+database.
+
+### Prerequisites
+
+- Dev Postgres up:
+  `docker compose --env-file .env.dev -f docker-compose.dev.yml up -d db`
+- `psql` + `gunzip` on PATH (or run the script inside the `clinic_db_dev`
+  container). `--from-r2` additionally needs `rclone` with the `r2` remote.
+- A dump to load: either a local one under
+  `./backups/postgres/daily/<YYYYMMDD>/clinic.sql.gz` (copy one over from the prod
+  host / your rehearsal dir, or point `BACKUP_DIR` at it), or pull from R2 with
+  `--from-r2`.
+
+### Config & flags
+
+Everything is read from env vars (documented at the top of the script):
+`DB_HOST` (default `localhost`), `DB_PORT` (`5432`), `DB_NAME` (`clinic_dev`),
+`DB_USER`/`DB_PASSWORD` (superuser to load as — **password from env, never
+hardcoded**), `DB_API_PASSWORD` (the `clinic_api` reader-role password — a dev
+placeholder by default), `BACKUP_DIR` (`./backups`), `R2_REMOTE`
+(`r2:clinic-backups/db/daily`).
+
+- `--from-r2` — fetch the newest dump from R2 via `rclone` instead of the local
+  `BACKUP_DIR`.
+- `--fresh` — `DROP` + `CREATE` the dev DB before loading (clean slate). Without
+  it a reload simply loads the dump on top of the existing dev DB.
+
+It creates the dev DB if absent, creates the `clinic_api` reader role if absent
+(the dump's `GRANT … TO clinic_api` lines need it — same role/grants as
+`backend/src/db/init.ts`), then `gunzip -c … | psql` loads the dump and re-applies
+the grants. Re-runs are safe (they replace the data).
+
+### Usage
+
+```bash
+# Newest local dump → clinic_dev
+DB_NAME=clinic_dev DB_PASSWORD=… infra/db/restore-into-dev.sh
+
+# Clean slate first
+DB_NAME=clinic_dev DB_PASSWORD=… infra/db/restore-into-dev.sh --fresh
+
+# Pull the newest dump straight from R2
+DB_NAME=clinic_dev DB_PASSWORD=… infra/db/restore-into-dev.sh --from-r2
+```
+
 ## Restore rehearsal — **TODO: never executed**
 
 No restore from R2 has ever been performed end-to-end (must-fix R10). Until one is, the
