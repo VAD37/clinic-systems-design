@@ -7,6 +7,7 @@ import { evaluateSchedulerLiveness, isRefreshWedged } from "./services/scheduler
 import { ensureBucket } from "./services/db-sync/minio";
 import { logger, setDbLogger } from "./shared/logger";
 import { ensureOpsLogTable, insertOpsLog } from "./shared/db/ops-log";
+import { ensureMetricViews } from "./services/healthcheck/metrics";
 
 const app = express();
 const port = config.app.port;
@@ -90,6 +91,17 @@ app.listen(port, () => {
     logger.info("scheduler", "ops_log severity sink wired");
   } catch (err) {
     logger.warn("scheduler", "ops_log ensure failed — severity DB sink disabled", { err: String(err) });
+  }
+
+  // Startup init — create the Phase E monitor SQL views. The scheduler runs as the
+  // DB OWNER (clinic_user), so THIS is the container that actually provisions them
+  // (backend-api's clinic_api is read-only and only reads them). Idempotent +
+  // create-if-absent; make prod-deploy restarts without db:init. Non-fatal.
+  try {
+    await ensureMetricViews();
+    logger.info("scheduler", "monitor metric views ensured");
+  } catch (err) {
+    logger.warn("scheduler", "ensureMetricViews failed — business metrics degraded", { err: String(err) });
   }
 
   // Startup init — ensure MinIO bucket exists before any crawler job runs.

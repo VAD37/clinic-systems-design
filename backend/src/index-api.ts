@@ -37,7 +37,8 @@ import { verifyZaloToken } from "./services/zalo/verify-token";
 import { sendScheduleConfirm } from "./shared/zalo/templates";
 import type { ZaloRecipient } from "./shared/zalo/templates";
 import { notifyAdminsOfNewSchedule } from "./shared/zalo/admin-notify";
-import { getHealthReportSnapshot, runHealthReportJob } from "./services/healthcheck/run";
+import { getHealthReportSnapshot, runHealthReportJob, getBusinessReport, runDailyDigestJob } from "./services/healthcheck/run";
+import { ensureMetricViews } from "./services/healthcheck/metrics";
 
 // ── Postgres (read-only) ──────────────────────────────────────────────────────
 
@@ -106,6 +107,20 @@ void (async () => {
     logger.info("api", "ops_log severity sink wired");
   } catch (err) {
     logger.warn("api", "ops_log ensure failed — severity DB sink disabled", { err: String(err) });
+  }
+})();
+
+// ── Monitor metric views ────────────────────────────────────────────────────
+// Self-create the four business/ops SQL views on startup (make prod-deploy
+// restarts without db:init). Same pattern as ensureOpsLogTable above. A failure
+// here just means /health/report's business section + the digest degrade to empty
+// slices — the collectors are each isolated and never throw.
+void (async () => {
+  try {
+    await ensureMetricViews();
+    logger.info("api", "monitor metric views ensured");
+  } catch (err) {
+    logger.warn("api", "ensureMetricViews failed — business metrics degraded", { err: String(err) });
   }
 })();
 
@@ -417,7 +432,16 @@ app.get("/health", (_req: Request, res: Response) => {
 app.get("/health/report", async (_req: Request, res: Response) => {
   try {
     const report = await getHealthReportSnapshot();
-    res.status(report.healthy ? 200 : 503).json(report);
+    // Additive `business` section (Phase E monitor) — new-patient trend, message
+    // outcomes, job health, backlog, cached ~5 min. Purely informational: a
+    // failure here degrades it to null and NEVER flips the health status code,
+    // and the {healthy, alerts[], checks[]} shape is preserved (field added, not
+    // reshaped).
+    const business = await getBusinessReport().catch((err: unknown) => {
+      logger.warn("api", "business section failed — omitting from /health/report", { message: String(err) });
+      return null;
+    });
+    res.status(report.healthy ? 200 : 503).json({ ...report, business });
   } catch (err) {
     logger.error("api", "health report failed", { message: String(err) });
     res.status(500).json({ ok: false, error: "health report failed" });
@@ -692,4 +716,20 @@ if (config.healthcheck.enabled) {
     });
   });
   logger.info("api", "health report scheduled", { cron: HEALTHCHECK_CRON });
+}
+
+// ── Daily business digest (Phase E monitor) ─────────────────────────────────
+// A DISTINCT cron from the alert loop: once a day (07:00 VN by default) it emails
+// the business block — new-patient trend, yesterday's messages, per-job health,
+// backlog — via renderBusinessDigest (its own subject/render path). Gated by
+// MONITOR_DIGEST_ENABLED so dev/test never schedule it or send mail. The alert
+// email above stays lean and alarm-only; business numbers live only here.
+const MONITOR_DIGEST_CRON = config.monitor.digestCron;
+if (config.monitor.digestEnabled) {
+  cron.schedule(MONITOR_DIGEST_CRON, () => {
+    void runDailyDigestJob().catch((err: unknown) => {
+      logger.error("api", "business digest job failed", { message: String(err) });
+    });
+  });
+  logger.info("api", "business digest scheduled", { cron: MONITOR_DIGEST_CRON });
 }
