@@ -21,6 +21,7 @@ import { handlePrescriptionDelivery } from "../../../src/services/workflows/hand
 import { handleReturnReminder }  from "../../../src/services/workflows/handle-return-reminder";
 import { handlePostCheckup }          from "../../../src/services/workflows/handle-post-checkup";
 import { runWorkflowForPrescription } from "../../../src/services/workflows/run-workflow";
+import { ensureOutboxTable } from "../../../src/shared/db/outbox";
 
 // ── Mock data constants ───────────────────────────────────────────────────────
 
@@ -80,6 +81,7 @@ async function seed(): Promise<void> {
 }
 
 async function cleanup(): Promise<void> {
+  await query("DELETE FROM outbox_messages WHERE aggregate_id IN ($1, $2)", [TEST_PRESC_CODE, TEST_PRESC_CODE2]);
   await query("DELETE FROM patient_workflow_events WHERE workflow_id IN (SELECT id FROM patient_workflows WHERE patient_code = $1)", [TEST_PATIENT_CODE]);
   await query("DELETE FROM patient_workflows WHERE patient_code = $1", [TEST_PATIENT_CODE]);
   await query("DELETE FROM vietmis_prescription_medicines WHERE prescription_code IN ($1, $2)", [TEST_PRESC_CODE, TEST_PRESC_CODE2]);
@@ -103,6 +105,7 @@ describe("workflow-cycle", () => {
   beforeEach(async () => {
     await cleanup();
     await seed();
+    await ensureOutboxTable();
   });
 
   afterAll(async () => {
@@ -136,8 +139,13 @@ describe("workflow-cycle", () => {
 
     // 1b. Fire prescription_delivery
     await handlePrescriptionDelivery(mine!, mockZalo);
-    expect(sent.length).toBe(1);
-    expect(sent[0]!.text).toContain(TEST_PRESC_CODE);
+    // Post-cutover: the handler enqueues an outbox row instead of sending inline.
+    const deliveryOutbox = await query<{ id: string }>(
+      "SELECT payload->'params'->>'id' AS id FROM outbox_messages WHERE dedup_key = $1",
+      [`workflow_event:${TEST_PRESC_CODE}:prescription_delivery`],
+    );
+    expect(deliveryOutbox.rows).toHaveLength(1);
+    expect(deliveryOutbox.rows[0]!.id).toBe(TEST_PRESC_CODE);
 
     const deliveryDone = await query<{ status: string }>(
       "SELECT status FROM patient_workflow_events WHERE id = $1", [mine!.id],
@@ -156,13 +164,16 @@ describe("workflow-cycle", () => {
     const reminderId = reminderRows.rows[0]!.id;
     await setEventDue(reminderId);
 
-    const sentBefore = sent.length;
     const reminderEvents = await getPendingEvents("return_reminder", { byDate: new Date() });
     const reminderMine = reminderEvents.find((e) => e.prescription_code === TEST_PRESC_CODE);
     expect(reminderMine).toBeDefined();
 
     await handleReturnReminder(reminderMine!, mockZalo);
-    expect(sent.length).toBe(sentBefore + 1);
+    const reminderOutbox = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM outbox_messages WHERE dedup_key = $1",
+      [`workflow_event:${TEST_PRESC_CODE}:return_reminder`],
+    );
+    expect(reminderOutbox.rows[0]!.n).toBe(1);
 
     const reminderDone = await query<{ status: string }>(
       "SELECT status FROM patient_workflow_events WHERE id = $1", [reminderId],
@@ -181,13 +192,16 @@ describe("workflow-cycle", () => {
     const postId = postRows.rows[0]!.id;
     await setEventDue(postId);
 
-    const sentBefore2 = sent.length;
     const postEvents = await getPendingEvents("post_checkup", { byDate: new Date() });
     const postMine = postEvents.find((e) => e.prescription_code === TEST_PRESC_CODE);
     expect(postMine).toBeDefined();
 
     await handlePostCheckup(postMine!, { zaloSend: mockZalo });
-    expect(sent.length).toBe(sentBefore2 + 1);
+    const postOutbox = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM outbox_messages WHERE dedup_key = $1",
+      [`workflow_event:${TEST_PRESC_CODE}:post_checkup`],
+    );
+    expect(postOutbox.rows[0]!.n).toBe(1);
 
     const postDone = await query<{ status: string }>(
       "SELECT status FROM patient_workflow_events WHERE id = $1", [postId],
@@ -266,7 +280,11 @@ describe("workflow-cycle", () => {
 
       await handlePostCheckup(mine!, { zaloSend: mockZalo });
 
-      expect(sent.length).toBe(0);
+      const offOutbox = await query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM outbox_messages WHERE dedup_key = $1",
+        [`workflow_event:${TEST_PRESC_CODE}:post_checkup`],
+      );
+      expect(offOutbox.rows[0]!.n).toBe(0);
 
       const status = await query<{ status: string }>(
         "SELECT status FROM patient_workflow_events WHERE id = $1", [mine!.id],
@@ -309,7 +327,11 @@ describe("workflow-cycle", () => {
 
     await handlePrescriptionDelivery(mine!, mockZalo);
 
-    expect(sent.length).toBe(1);
+    const nullDateOutbox = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM outbox_messages WHERE dedup_key = $1",
+      [`workflow_event:${TEST_PRESC_CODE}:prescription_delivery`],
+    );
+    expect(nullDateOutbox.rows[0]!.n).toBe(1);
 
     const deliveryStatus = await query<{ status: string }>(
       "SELECT status FROM patient_workflow_events WHERE id = $1", [mine!.id],
@@ -328,7 +350,11 @@ describe("workflow-cycle", () => {
       zaloSend: mockZalo,
     });
     expect(result.ok).toBe(true);
-    expect(sent.length).toBeGreaterThanOrEqual(1);
+    const manualOutbox = await query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM outbox_messages WHERE aggregate_id = $1",
+      [TEST_PRESC_CODE],
+    );
+    expect(manualOutbox.rows[0]!.n).toBeGreaterThanOrEqual(1);
 
     const deliveryExists = await query<{ status: string }>(
       `SELECT status FROM patient_workflow_events
