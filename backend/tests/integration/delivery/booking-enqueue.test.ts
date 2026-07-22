@@ -37,6 +37,23 @@ async function countOutbox(dedupKey: string): Promise<number> {
   return r.rows[0]!.n;
 }
 
+async function countAdminRows(apptId: string): Promise<number> {
+  const r = await query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM outbox_messages
+      WHERE aggregate_type = 'admin_notify' AND aggregate_id = $1`,
+    [apptId],
+  );
+  return r.rows[0]!.n;
+}
+
+async function countAppointments(): Promise<number> {
+  const r = await query<{ n: number }>(
+    "SELECT count(*)::int AS n FROM miniapp_appointments WHERE zalo_user_id = $1",
+    [TEST_UID],
+  );
+  return r.rows[0]!.n;
+}
+
 describe("booking producer — enqueue schedule-confirm + admin-notify in the appointment transaction (F3b)", () => {
   beforeAll(async () => {
     await ensureOutboxTable();
@@ -57,11 +74,7 @@ describe("booking producer — enqueue schedule-confirm + admin-notify in the ap
       insertAppointmentWithConfirms(c, sampleRow(), [ADMIN_A, ADMIN_B]),
     );
 
-    const appt = await query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM miniapp_appointments WHERE id = $1",
-      [saved.id],
-    );
-    expect(appt.rows[0]!.n).toBe(1);
+    expect(await countAppointments()).toBe(1);
 
     // Patient scheduleConfirm — exactly one appointment:{id}:confirm row, template payload.
     expect(await countOutbox(`appointment:${saved.id}:confirm`)).toBe(1);
@@ -74,13 +87,14 @@ describe("booking producer — enqueue schedule-confirm + admin-notify in the ap
     expect(confirm.rows[0]!.channel).toBe("zbs");
     expect(confirm.rows[0]!.kind).toBe("template");
 
-    // Admin fan-out — one oa_text row per uid.
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}`)).toBe(1);
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}`)).toBe(1);
+    // Admin fan-out — a short (single-chunk) notice → one :{uid}:0 oa_text row per uid.
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}:0`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}:0`)).toBe(1);
+    expect(await countAdminRows(saved.id)).toBe(2);
     const admin = await query<{ channel: string; kind: string }>(
       `SELECT channel, payload->>'kind' AS kind
          FROM outbox_messages WHERE dedup_key = $1`,
-      [`admin_notify:${saved.id}:${ADMIN_A}`],
+      [`admin_notify:${saved.id}:${ADMIN_A}:0`],
     );
     expect(admin.rows[0]!.channel).toBe("oa");
     expect(admin.rows[0]!.kind).toBe("oa_text");
@@ -95,12 +109,9 @@ describe("booking producer — enqueue schedule-confirm + admin-notify in the ap
       }),
     ).rejects.toThrow("forced rollback");
 
-    const appt = await query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM miniapp_appointments WHERE zalo_user_id = $1",
-      [TEST_UID],
-    );
-    expect(appt.rows[0]!.n).toBe(0);
+    expect(await countAppointments()).toBe(0);
     expect(await countOutbox(`appointment:${row.id}:confirm`)).toBe(0);
+    expect(await countAdminRows(row.id)).toBe(0);
   });
 
   it("RISK-5: same user + same day booked twice keeps ONE confirm row (stable id)", async () => {
@@ -112,23 +123,21 @@ describe("booking producer — enqueue schedule-confirm + admin-notify in the ap
       insertAppointmentWithConfirms(c, sampleRow({ name: "Rebooked Name" }), [ADMIN_A]),
     );
 
-    // The upsert's DO UPDATE keeps the original row id → dedup_key is stable.
+    // The upsert's DO UPDATE keeps the original row id → every dedup_key is stable.
     expect(second.id).toBe(first.id);
     expect(await countOutbox(`appointment:${first.id}:confirm`)).toBe(1);
-
-    const appts = await query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM miniapp_appointments WHERE zalo_user_id = $1",
-      [TEST_UID],
-    );
-    expect(appts.rows[0]!.n).toBe(1);
+    expect(await countOutbox(`admin_notify:${first.id}:${ADMIN_A}:0`)).toBe(1);
+    expect(await countAdminRows(first.id)).toBe(1);
+    expect(await countAppointments()).toBe(1);
   });
 
-  it("RISK-6: two active admins → two rows, each idempotent on re-enqueue", async () => {
+  it("RISK-6: two active admins, single-chunk → two rows, idempotent on re-enqueue", async () => {
     const saved = await withTransaction((c) =>
       insertAppointmentWithConfirms(c, sampleRow(), [ADMIN_A, ADMIN_B]),
     );
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}`)).toBe(1);
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}:0`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}:0`)).toBe(1);
+    expect(await countAdminRows(saved.id)).toBe(2);
 
     // Re-enqueue with the SAME persisted id → ON CONFLICT (dedup_key) no-op, still 2.
     await withTransaction((c) =>
@@ -145,13 +154,33 @@ describe("booking producer — enqueue schedule-confirm + admin-notify in the ap
         [ADMIN_A, ADMIN_B],
       ),
     );
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}`)).toBe(1);
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}`)).toBe(1);
-    const total = await query<{ n: number }>(
-      `SELECT count(*)::int AS n FROM outbox_messages
-        WHERE aggregate_type = 'admin_notify' AND aggregate_id = $1`,
-      [saved.id],
+    expect(await countAdminRows(saved.id)).toBe(2);
+  });
+
+  it("RISK-6: a multi-chunk admin notice fans out to one row per (uid, chunk)", async () => {
+    // Symptoms long enough that formatScheduleMessages splits into ≥2 chunks
+    // (the Bệnh line alone exceeds the ~1800-char pack limit).
+    const bigSymptoms = "x".repeat(1800);
+    const saved = await withTransaction((c) =>
+      insertAppointmentWithConfirms(c, sampleRow({ symptoms: bigSymptoms }), [ADMIN_A, ADMIN_B]),
     );
-    expect(total.rows[0]!.n).toBe(2);
+
+    // 2 uids × 2 chunks = 4 admin rows, keyed :{uid}:0 and :{uid}:1.
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}:0`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}:1`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}:0`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}:1`)).toBe(1);
+    expect(await countAdminRows(saved.id)).toBe(4);
+  });
+
+  it("a phoneless booking inserts the appointment but enqueues NO confirm and NO admin rows", async () => {
+    const saved = await withTransaction((c) =>
+      insertAppointmentWithConfirms(c, sampleRow({ phone: null }), [ADMIN_A, ADMIN_B]),
+    );
+
+    // Appointment still persisted + 201-worthy, but nothing to ZBS/OA-send.
+    expect(await countAppointments()).toBe(1);
+    expect(await countOutbox(`appointment:${saved.id}:confirm`)).toBe(0);
+    expect(await countAdminRows(saved.id)).toBe(0);
   });
 });

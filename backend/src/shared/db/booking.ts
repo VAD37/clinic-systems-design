@@ -23,8 +23,11 @@ import { buildDedupKey, enqueueOutbox } from "./outbox";
 import { buildTemplatePayload, buildOaTextPayload } from "../zalo/outbox-envelope";
 import { activeAdmins, formatScheduleMessages } from "../zalo/admin-notify";
 import type { AdminScheduleNotice } from "../zalo/admin-notify";
+import { logger } from "../logger";
 import type { Queryable } from "../../db/client";
 import type { MiniAppAppointmentInsert } from "../schema";
+
+const SVC = "booking";
 
 /** The id + confirmation_id the upsert returns — the persisted identity a rebook preserves. */
 export interface SavedAppointment {
@@ -107,6 +110,21 @@ export async function enqueueBookingConfirms(
   details:   BookingDetails,
   adminUids: readonly string[],
 ): Promise<void> {
+  // No phone → we can neither ZBS-send the patient confirm (channel 'zbs' needs a
+  // phone) nor give admins a callback number. Skip BOTH enqueues: an empty-recipient
+  // row would be a guaranteed send failure and dead-letter noise. The appointment row
+  // is already persisted by the caller and the 201 still succeeds. Same net outcome as
+  // the old post-201 silent-catch path, minus the dead-letter alert.
+  const phoneStripped = details.phone?.replace(/\s+/g, "") ?? "";
+  if (phoneStripped === "") {
+    logger.info(SVC, "Booking has no phone — skipping schedule-confirm + admin-notify enqueues", {
+      appointment_id:  saved.id,
+      confirmation_id: saved.confirmation_id,
+    });
+    return;
+  }
+
+  // ── Patient scheduleConfirm (channel 'zbs' — softZaloIdentify gives no OA uid) ──
   const patientPayload = buildTemplatePayload(
     { phone: details.phone, zaloId: null },
     "scheduleConfirm",
@@ -129,9 +147,12 @@ export async function enqueueBookingConfirms(
     exec,
   );
 
-  const phoneStripped = details.phone?.replace(/\s+/g, "") ?? "";
-  if (phoneStripped === "") return;
-
+  // ── Admin fan-out — ONE outbox row per (uid, chunk) ──────────────────────────
+  // formatScheduleMessages packs the notice into ≤1800-char chunks; the old inline
+  // path sent EACH chunk as a separate sendText. Mirror that here — joining the
+  // chunks into one oa_text could exceed Zalo OA's ~2000-char single-message limit
+  // and dead-letter the whole notification. dedup_key = admin_notify:{id}:{uid}:{i}
+  // is stable per (uid, chunk), so a re-enqueue (rebook / reconciler) is a no-op.
   const notice: AdminScheduleNotice = {
     customer_name:   details.customer_name,
     phone:           details.phone,
@@ -140,23 +161,22 @@ export async function enqueueBookingConfirms(
     additional_help: details.additional_help,
     confirmation_id: saved.confirmation_id,
   };
-  // The old inline path packed the notice into ≤1800-char chunks and sent each as a
-  // separate sendText. One outbox row carries one oa_text, so join the parts back
-  // into a single durable message — the wording (header / Bệnh / note) is identical.
-  const adminText = formatScheduleMessages(notice).join("\n");
+  const chunks = formatScheduleMessages(notice);
 
   for (const uid of adminUids) {
-    await enqueueOutbox(
-      {
-        dedupKey:      buildDedupKey("admin_notify", saved.id, uid),
-        aggregateType: "admin_notify",
-        aggregateId:   saved.id,
-        channel:       "oa",
-        templateId:    null,
-        payload:       buildOaTextPayload(uid, adminText),
-      },
-      exec,
-    );
+    for (let i = 0; i < chunks.length; i++) {
+      await enqueueOutbox(
+        {
+          dedupKey:      buildDedupKey("admin_notify", saved.id, `${uid}:${i}`),
+          aggregateType: "admin_notify",
+          aggregateId:   saved.id,
+          channel:       "oa",
+          templateId:    null,
+          payload:       buildOaTextPayload(uid, chunks[i]!),
+        },
+        exec,
+      );
+    }
   }
 }
 
