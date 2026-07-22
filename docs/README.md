@@ -28,6 +28,7 @@ but not re-checked during the 2026-07-21 cleanup.
 | Path | Purpose | Status | Last verified |
 |---|---|---|---|
 | `architecture/overview.md` | Containers, real cron jobs, watchdog layers, typed data-flow diagrams, invariants — replaces the deleted `dev/architecture.md` | CURRENT | 2026-07-21 |
+| `architecture/security.md` | Attack surface (NocoDB/MinIO/backend-api exposure), enforced controls, secrets/rotation, PII surfaces, out-of-repo hardening TODO — grounds must-fix M7 + M4 | CURRENT | 2026-07-22 |
 | `architecture/README.md` | Directory index | CURRENT | 2026-07-21 |
 
 ## services/ — per-service contracts
