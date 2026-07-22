@@ -30,6 +30,7 @@ import {
 import { refreshTokens }                 from "../../shared/zalo/auth";
 import { runOutboxDrainOnce, assertClaimLeaseInvariant } from "../delivery/worker";
 import { runReconcilePass }              from "../delivery/reconciler";
+import { rebuildAllClientTags }          from "../delivery/tags-rebuild";
 import { reapStaleOutboxClaims }         from "../../shared/db/outbox";
 import { config }                        from "../../shared/config";
 import {
@@ -87,6 +88,7 @@ const SCHEDULE_REMINDER_CHECK      = "*/5 * * * *";    // every 5 min
 const SCHEDULE_POST_EXAM_CHECK     = "*/5 * * * *";    // every 5 min
 const SCHEDULE_ZALO_TOKEN_REFRESH  = "0 */4 * * *";    // every 4h
 const SCHEDULE_RECONCILER          = "*/30 * * * *";   // every 30 min
+const SCHEDULE_TAGS_REBUILD        = "0 20 * * *";     // 03:00 VN
 const INCREMENTAL_PRESCRIPTION_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
 /** Acquire crawler-exclusive lock; logs and returns false if another crawler job is active. */
@@ -452,6 +454,33 @@ export async function startCronScheduler(): Promise<void> {
     }).finally(() => releaseJob(job));
   });
 
+  // ── 10. tags-rebuild: refresh the derived clients.tags cache (daily 03:00 VN) ──
+  // Rebuilds clients.tags from the newest prescription cycle's events for every client.
+  // A non-authoritative, rebuildable cache with no live consumer — deterministic, so a
+  // re-run yields byte-identical tags. Lightweight tryAcquire job (no crawler lock);
+  // writes a scheduler_run_log row per run (1-per-day volume is fine).
+  cron.schedule(SCHEDULE_TAGS_REBUILD, () => {
+    const job: JobName = "cron-tags-rebuild";
+    if (!tryAcquire(job)) return;
+    const startedAt = new Date();
+    let capturedSummary: Record<string, unknown> | undefined;
+    runService("cron:tags-rebuild", async () => {
+      const summary = await rebuildAllClientTags();
+      logger.info(SVC, "tags-rebuild complete", summary);
+      capturedSummary = summary as unknown as Record<string, unknown>;
+    }).then((result) => {
+      void insertSchedulerRun({
+        job_name:    job,
+        started_at:  startedAt,
+        finished_at: new Date(),
+        ok:          result.ok,
+        duration_ms: result.durationMs,
+        summary:     capturedSummary ?? null,
+        error_msg:   result.error ?? null,
+      });
+    }).finally(() => releaseJob(job));
+  });
+
   logger.info(SVC, "scheduler started", {
     dailyMaintenanceSchedule: `${SCHEDULE_DAILY_MAINTENANCE} (02:00 VN)`,
     medicinesSyncSchedule:    `${SCHEDULE_MEDICINES_SYNC} (04:00 VN)`,
@@ -462,6 +491,7 @@ export async function startCronScheduler(): Promise<void> {
     outboxWorkerIntervalMs:   config.outbox.workerIntervalMs,
     outboxReaperIntervalMs:   config.outbox.reaperIntervalMs,
     reconcilerSchedule:       `${SCHEDULE_RECONCILER} (every 30 min)`,
+    tagsRebuildSchedule:      `${SCHEDULE_TAGS_REBUILD} (03:00 VN)`,
   });
 
   // ── Startup recovery: re-run stale jobs immediately if server was down ─────
