@@ -91,7 +91,7 @@ export async function ensureOutboxTable(): Promise<void> {
       template_id     TEXT,
       payload         JSONB        NOT NULL,                    -- validated OutboxPayload
       status          TEXT         NOT NULL DEFAULT 'pending'
-                      CHECK (status IN ('pending', 'claimed', 'sent', 'failed', 'dead')),
+                      CHECK (status IN ('pending', 'claimed', 'sent', 'failed', 'dead', 'skipped')),
       attempts        INT          NOT NULL DEFAULT 0,
       next_attempt_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
       claimed_at      TIMESTAMPTZ,                              -- set by the atomic claim; reaper resets stale ones
@@ -100,6 +100,15 @@ export async function ensureOutboxTable(): Promise<void> {
       sent_at         TIMESTAMPTZ
     )
   `);
+  // Self-migrate the status CHECK on an EXISTING table (RISK-4). On a fresh boot the
+  // CREATE above installs the 6-value constraint, but prod `make prod-deploy` restarts
+  // WITHOUT db:init, so on an already-created table the CREATE-IF-NOT-EXISTS is a no-op
+  // and the OLD 5-value CHECK persists — inserting 'skipped' would violate it. DROP the
+  // auto-named constraint then re-ADD the 6-value one; DROP IF EXISTS + ADD is idempotent
+  // across boots (mirrors the F2 zalo_messages.dedup_key ALTER self-migration). MUST stay
+  // identical to the ALTER pair in db/schema.sql section 8c.
+  await query(`ALTER TABLE outbox_messages DROP CONSTRAINT IF EXISTS outbox_messages_status_check`);
+  await query(`ALTER TABLE outbox_messages ADD CONSTRAINT outbox_messages_status_check CHECK (status IN ('pending', 'claimed', 'sent', 'failed', 'dead', 'skipped'))`);
   await query(`CREATE INDEX IF NOT EXISTS outbox_claim_idx  ON outbox_messages (next_attempt_at) WHERE status = 'pending'`);
   await query(`CREATE INDEX IF NOT EXISTS outbox_reap_idx   ON outbox_messages (claimed_at)      WHERE status = 'claimed'`);
   await query(`CREATE INDEX IF NOT EXISTS outbox_status_idx ON outbox_messages (status, created_at)`);
@@ -154,7 +163,7 @@ function reqChannel(v: unknown): OutboxChannel {
 }
 
 function reqStatus(v: unknown): OutboxStatus {
-  if (v === "pending" || v === "claimed" || v === "sent" || v === "failed" || v === "dead") return v;
+  if (v === "pending" || v === "claimed" || v === "sent" || v === "failed" || v === "dead" || v === "skipped") return v;
   throw new Error(`outbox row: invalid status ${String(v)}`);
 }
 
@@ -250,6 +259,42 @@ export async function markOutboxSent(id: string): Promise<boolean> {
   const res = await query(
     `UPDATE outbox_messages
         SET status = 'sent', sent_at = now(), claimed_at = NULL
+      WHERE id = $1 AND status = 'claimed'`,
+    [id],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
+/**
+ * Drain-time mute suppression (RISK-4) → terminal 'skipped'. Distinct from 'dead'
+ * (delivery permanently failed) and from the sent-ledger skip (which resolves to
+ * 'sent'): the clinic muted notifications while this workflow_event row sat queued, so
+ * it is dropped WITHOUT any send and WITHOUT a retry. Fenced on `status = 'claimed'`
+ * exactly like markOutboxSent — a row the reaper already reset is not clobbered.
+ * Returns true iff a still-'claimed' row was updated; false means the claim was lost.
+ */
+export async function markOutboxSkipped(id: string): Promise<boolean> {
+  const res = await query(
+    `UPDATE outbox_messages
+        SET status = 'skipped', claimed_at = NULL
+      WHERE id = $1 AND status = 'claimed'`,
+    [id],
+  );
+  return (res.rowCount ?? 0) > 0;
+}
+
+/**
+ * Re-queue a claimed row for the next tick WITHOUT bumping attempts (RISK-4 "defer").
+ * Used when the notifications state is "unknown" (a transient settings-read failure): a
+ * workflow_event must neither send nor terminally skip, and — critically — must NOT be
+ * pushed toward the dead-letter ceiling by a settings blip, so `attempts` is left
+ * untouched (unlike the reaper, which bumps attempts+1). Fenced on `status = 'claimed'`.
+ * Returns true iff a still-'claimed' row was re-queued; false means the claim was lost.
+ */
+export async function releaseOutboxClaim(id: string): Promise<boolean> {
+  const res = await query(
+    `UPDATE outbox_messages
+        SET status = 'pending', claimed_at = NULL, next_attempt_at = now()
       WHERE id = $1 AND status = 'claimed'`,
     [id],
   );

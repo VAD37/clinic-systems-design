@@ -390,7 +390,7 @@ export async function startCronScheduler(): Promise<void> {
     if (!tryAcquire(job)) return;
     runService("cron:outbox-worker", async () => {
       const r = await runOutboxDrainOnce();
-      if (r.sent + r.retried + r.dead + r.skipped > 0) logger.info(SVC, "outbox drain", r);
+      if (r.sent + r.retried + r.dead + r.skipped + r.gated + r.deferred > 0) logger.info(SVC, "outbox drain", r);
     }).finally(() => releaseJob(job));
   }, config.outbox.workerIntervalMs);
 
