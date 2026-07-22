@@ -1,6 +1,6 @@
 -- ============================================================
 -- Clinic Database Schema
--- Version: 0.21.0
+-- Version: 0.23.0
 --
 -- All statements use IF NOT EXISTS / ON CONFLICT — safe to run multiple times.
 -- Run via: npm run db:init (from backend/) or make db-init (from root)
@@ -301,6 +301,20 @@ CREATE INDEX IF NOT EXISTS outbox_reap_idx      ON outbox_messages (claimed_at)
 -- Health/backlog scans + dead-letter counts.
 CREATE INDEX IF NOT EXISTS outbox_status_idx    ON outbox_messages (status, created_at);
 
+-- ── 8d. Workflow State (key-value singletons — System 3) ──────────────────────
+-- Holds the reconcile_watermark: the reconciler (services/delivery/reconciler.ts) only
+-- backfills prescription_delivery events for prescriptions created at/after this timestamp.
+-- Seeded to the DEPLOY timestamp on first read (shared/db/workflow-state.ts readOrSeedWatermark)
+-- so the first reconcile pass is a no-op for every historical prescription — the guard against
+-- a day-one mass notification. Also self-created on scheduler startup
+-- (ensureReconcileWatermarkTable) because make prod-deploy restarts WITHOUT db:init. The DDL
+-- text here and in ensureReconcileWatermarkTable() MUST stay identical.
+CREATE TABLE IF NOT EXISTS workflow_state (
+  key        TEXT         PRIMARY KEY,   -- e.g. 'reconcile_watermark'
+  value      JSONB        NOT NULL,      -- { "at": "<ISO timestamp>" }
+  updated_at TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
 -- ── 9. Activity cursor key ───────────────────────────────────────────────────
 -- Seed data (clinic_config defaults + settings toggles) lives in backend/src/db/seed.ts.
 -- Only the poll cursor is omitted from that file because its value changes at runtime.
@@ -508,5 +522,5 @@ VALUES (
 )
 ON CONFLICT (key_name) DO NOTHING;
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.22.0')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.23.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

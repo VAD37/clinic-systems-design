@@ -556,7 +556,8 @@ export type JobName =
   | "cron-admin-digest"
   | "cron-zalo-token-refresh"
   | "cron-outbox-worker"
-  | "cron-outbox-reaper";
+  | "cron-outbox-reaper"
+  | "cron-reconciler";
 
 // ── Log types (used by shared/logger.ts) ──────────────────────────────────────
 
