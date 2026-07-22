@@ -1,6 +1,6 @@
 -- ============================================================
 -- Clinic Database Schema
--- Version: 0.18.0
+-- Version: 0.19.0
 --
 -- All statements use IF NOT EXISTS / ON CONFLICT — safe to run multiple times.
 -- Run via: npm run db:init (from backend/) or make db-init (from root)
@@ -301,6 +301,84 @@ CREATE TABLE IF NOT EXISTS ops_log (
 CREATE INDEX IF NOT EXISTS ops_log_ts_idx    ON ops_log (ts);
 CREATE INDEX IF NOT EXISTS ops_log_level_idx ON ops_log (level);
 
+-- ── 10d. Monitor metric views (business + ops visibility) ────────────────────
+-- Read-only SQL views aggregating tables that already exist — the "no Prometheus"
+-- monitor system (Phase E). Feed the daily business digest email and the
+-- /health/report `business` section. Kept idempotent with CREATE OR REPLACE and
+-- ALSO self-created on backend-api startup (services/healthcheck/metrics.ts
+-- ensureMetricViews) because `make prod-deploy` restarts WITHOUT running db:init —
+-- same pattern as alert_state / ops_log above. The DDL text here and in
+-- ensureMetricViews() MUST stay identical.
+
+-- New patients per ISO week, last 12 weeks, zero-filled so the current + previous
+-- week always have a row (positional [0]=this week, [1]=last week). Source is the
+-- primary patient record `clients.created_at` — set once on first insert and never
+-- touched by the vietmis upsert's ON CONFLICT (only updated_at moves), so it marks
+-- when a patient first entered our system.
+CREATE OR REPLACE VIEW v_weekly_new_patients AS
+SELECT
+  w.week_start::date                    AS week_start,
+  to_char(w.week_start, 'IYYY-"W"IW')   AS iso_week,
+  COUNT(c.id)::int                      AS new_patients
+FROM generate_series(
+       date_trunc('week', now()) - interval '11 weeks',
+       date_trunc('week', now()),
+       interval '1 week'
+     ) AS w(week_start)
+LEFT JOIN clients c
+  ON date_trunc('week', c.created_at) = w.week_start
+GROUP BY w.week_start
+ORDER BY w.week_start DESC;
+
+-- Outbound patient-message outcomes per VN-local day, last 30 days.
+-- NOTE: sourced from patient_workflow_events, NOT zalo_messages — zalo_messages has
+-- no status column (only direction/message_type/sent_at), so sent/failed/skipped
+-- semantics live in patient_workflow_events.status ('done'=sent). Same source and
+-- event-type set the healthcheck delivery probe uses (services/healthcheck/probes.ts).
+CREATE OR REPLACE VIEW v_daily_messages AS
+SELECT
+  (COALESCE(executed_at, created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS day,
+  COUNT(*) FILTER (WHERE status = 'done')::int    AS sent,
+  COUNT(*) FILTER (WHERE status = 'failed')::int  AS failed,
+  COUNT(*) FILTER (WHERE status = 'skipped')::int AS skipped
+FROM patient_workflow_events
+WHERE event_type IN ('prescription_delivery', 'return_reminder', 'post_checkup')
+  AND COALESCE(executed_at, created_at) >= now() - interval '30 days'
+GROUP BY 1
+ORDER BY 1 DESC;
+
+-- Per-job health from scheduler_run_log: newest run, last successful run, its age,
+-- and 24h failure/run counts. Powers the digest's per-job table.
+CREATE OR REPLACE VIEW v_job_health AS
+SELECT
+  job_name,
+  MAX(started_at)                    FILTER (WHERE ok)  AS last_success_at,
+  EXTRACT(EPOCH FROM (now() - MAX(started_at) FILTER (WHERE ok)))::bigint
+                                                        AS last_success_age_seconds,
+  MAX(started_at)                                       AS last_run_at,
+  COUNT(*) FILTER (WHERE NOT ok AND started_at > now() - interval '24 hours')::int AS failures_24h,
+  COUNT(*) FILTER (WHERE started_at > now() - interval '24 hours')::int            AS runs_24h
+FROM scheduler_run_log
+GROUP BY job_name
+ORDER BY job_name;
+
+-- Pending patient_workflow_events bucketed by age (of scheduled_at, else created_at).
+-- Powers the digest's backlog count + breakdown.
+CREATE OR REPLACE VIEW v_workflow_backlog AS
+SELECT age_bucket, COUNT(*)::int AS pending_count
+FROM (
+  SELECT
+    CASE
+      WHEN now() - COALESCE(scheduled_at, created_at) < interval '1 hour' THEN '0-1h'
+      WHEN now() - COALESCE(scheduled_at, created_at) < interval '1 day'  THEN '1-24h'
+      WHEN now() - COALESCE(scheduled_at, created_at) < interval '7 days' THEN '1-7d'
+      ELSE '7d+'
+    END AS age_bucket
+  FROM patient_workflow_events
+  WHERE status = 'pending'
+) b
+GROUP BY age_bucket;
+
 -- ── 11. Vietmis Medicines catalog ────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS vietmis_medicines (
@@ -373,5 +451,5 @@ VALUES (
 )
 ON CONFLICT (key_name) DO NOTHING;
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.18.0')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.19.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

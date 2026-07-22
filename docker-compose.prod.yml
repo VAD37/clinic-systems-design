@@ -318,6 +318,10 @@ services:
       HEALTHCHECK_ENABLED: ${HEALTHCHECK_ENABLED:-false}
       HEALTHCHECK_ALERT_EMAIL: ${HEALTHCHECK_ALERT_EMAIL:-}
       HEALTHCHECK_PING_URL: ${HEALTHCHECK_PING_URL:-}
+      # Daily business digest (Phase E monitor) — a SEPARATE, informational email
+      # (new-patient trend, message outcomes, job health, backlog) built from SQL
+      # views. Arrives via env_file .env.production; MONITOR_DIGEST_ENABLED=true to
+      # turn the cron on (default off). Recipient = HEALTHCHECK_ALERT_EMAIL.
     volumes:
       - ./.secrets:/data/secrets:ro
     networks:

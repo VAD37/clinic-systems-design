@@ -18,9 +18,10 @@ import {
   type HealthReport,
   type HealthThresholds,
 } from "./report";
-import { renderAlertEmail } from "./render";
+import { renderAlertEmail, renderBusinessDigest } from "./render";
 import { sendAlertEmail, pingHealthchecks } from "./notify";
 import { reconcileAlerts } from "./alert-state";
+import { ensureMetricViews, getBusinessSnapshot, type BusinessSnapshot } from "./metrics";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -97,4 +98,43 @@ export async function runHealthReportJob(opts: { forceEmail?: boolean } = {}): P
     detail: report.alerts,
   });
   return report;
+}
+
+/**
+ * Read the business snapshot for GET /health/report. Thin re-export so the api
+ * endpoint doesn't reach into metrics.ts directly (keeps run.ts the single
+ * healthcheck facade). Cached ~5 min inside getBusinessSnapshot.
+ */
+export async function getBusinessReport(): Promise<BusinessSnapshot> {
+  return getBusinessSnapshot();
+}
+
+/**
+ * Daily business digest (07:00 VN) — the informational counterpart to the critical
+ * alert loop. Separate subject + render path (renderBusinessDigest); the alert
+ * email stays lean and alarm-only. Ensures the metric views exist (cheap self-heal,
+ * make prod-deploy skips db:init), reads a FRESH snapshot (bypasses the 5-min
+ * cache), renders, and emails. Best-effort — never throws past the caller.
+ */
+export async function runDailyDigestJob(): Promise<void> {
+  try {
+    await ensureMetricViews();
+  } catch (err) {
+    logger.warn("healthcheck", "ensureMetricViews failed before digest — views may be stale", { err: String(err) });
+  }
+
+  const snapshot = await getBusinessSnapshot({ force: true });
+  const email = renderBusinessDigest(snapshot, new Date());
+
+  try {
+    await sendAlertEmail(email);
+  } catch (err) {
+    logger.error("healthcheck", "failed to send business digest email", { err: String(err) });
+  }
+
+  logger.info("healthcheck", "business digest complete", {
+    thisWeekNewPatients: snapshot.weeklyNewPatients[0]?.newPatients ?? 0,
+    backlogTotal: snapshot.backlogTotal,
+    jobs: snapshot.jobHealth.length,
+  });
 }

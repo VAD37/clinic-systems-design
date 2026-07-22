@@ -195,4 +195,16 @@ export const config = {
     minioHealthUrl:      optional("HEALTHCHECK_MINIO_URL", "http://minio:9000/minio/health/live"),
     nocodbHealthUrl:     optional("HEALTHCHECK_NOCODB_URL", "http://nocodb:8080/api/v1/health"),
   },
+
+  // Daily business digest (Phase E monitor). A SEPARATE email from the critical
+  // health alert loop: new-patient trend, yesterday's message outcomes, per-job
+  // health, workflow backlog — over the SQL metric views (services/healthcheck/
+  // metrics.ts). Off unless explicitly enabled so dev/test never schedule it or
+  // send mail, exactly like HEALTHCHECK_ENABLED gates the alert loop. Reuses the
+  // same SMTP transport + HEALTHCHECK_ALERT_EMAIL recipient.
+  monitor: {
+    digestEnabled: optional("MONITOR_DIGEST_ENABLED", "false") === "true",
+    // Default 00:00 UTC = 07:00 VN (containers run UTC). Redeploy to change.
+    digestCron:    optional("MONITOR_DIGEST_CRON", "0 0 * * *"),
+  },
 } as const;

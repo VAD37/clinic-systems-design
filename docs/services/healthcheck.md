@@ -1,6 +1,6 @@
 # Service: healthcheck (near-real-time health report + alerting)
 
-> Status: CURRENT — verified 2026-07-22 (wiring spot-checked: `HEALTHCHECK_ENABLED` defaults **false** in compose; cadence env-driven `HEALTHCHECK_CRON`, default `*/15 * * * *`, scheduled in `index-api.ts:673`; `/health/report` served by `index-api.ts`. Added the C.3 critical-failure probes: prescription-inflow, crawler-crash-loop, vietmis-login.)
+> Status: CURRENT — verified 2026-07-22 (wiring spot-checked: `HEALTHCHECK_ENABLED` defaults **false** in compose; cadence env-driven `HEALTHCHECK_CRON`, default `*/15 * * * *`, scheduled in `index-api.ts:673`; `/health/report` served by `index-api.ts`. Added the C.3 critical-failure probes: prescription-inflow, crawler-crash-loop, vietmis-login. Added the Phase E monitor: four SQL metric views + daily business digest + `/health/report` `business` section.)
 
 **Role:** Every ~15 min, answer "is production healthy?" and email the operator
 promptly — but only once per incident — when something is seriously broken. Lives
@@ -67,10 +67,41 @@ ping.
 |---|---|
 | `report.ts` | **Pure** classifier — `buildHealthReport()`, `shouldAlert()`, incl. `classifyZaloPayment`, `classifyPrescriptionInflow`, `classifyCrawlerCrashLoop`, `classifyVietmisLogin`. Unit-tested like `scheduler/liveness.ts`. |
 | `probes.ts` | Impure collectors — concurrent HTTP probes + 24h SQL (`patient_workflow_events` incl. payment-coded failures, `scheduler_run_log`) + token expiry + new-prescription inflow (`getPrescriptionLastInsertMs`), crawler crash-loop (`getCrawlerConsecutiveFailures`), vietmis-login streak (`getVietmisLoginStatus`). Defensive: a dead dependency degrades to down/null, never throws. |
+| `metrics.ts` | **Phase E monitor** — `ensureMetricViews()` (self-creates the four SQL views, mirrors `ensureAlertStateTable`), typed collectors, and `getBusinessSnapshot()` (cached ~5 min). Impure DB side of the business digest + `/health/report` `business` section. |
 | `alert-state.ts` | Dedup + recovery — pure `decideAlerts()`, DB `reconcileAlerts()`, `ensureAlertStateTable()`. |
-| `render.ts` | Pure `renderAlertEmail()` → `{subject, text, html}`; deduped alert set + a Recovered section. |
+| `render.ts` | Pure `renderAlertEmail()` → `{subject, text, html}`; deduped alert set + a Recovered section. Also **`renderBusinessDigest()`** — the separate daily-digest email (pure, unit-tested). |
 | `notify.ts` | `sendAlertEmail()` (SMTP via NocoDB's `NC_SMTP_*` Gmail) + `pingHealthchecks()`. Best-effort. |
-| `run.ts` | `getHealthReportSnapshot()` (endpoint) + `runHealthReportJob()` (cron/script). Shared so they can't drift. |
+| `run.ts` | `getHealthReportSnapshot()` (endpoint) + `runHealthReportJob()` (alert cron/script) + `runDailyDigestJob()` (business digest cron) + `getBusinessReport()`. Shared so they can't drift. |
+
+## Business monitor (Phase E) — digest + metric views
+
+Separate from the alert loop above. Four read-only SQL views aggregate tables that
+already exist (no Prometheus/Grafana), self-created on `backend-api` startup by
+`ensureMetricViews()` (`make prod-deploy` restarts without `db:init`) and mirrored in
+`db/schema.sql` §10d:
+
+| View | Source | Content |
+|---|---|---|
+| `v_weekly_new_patients` | `clients.created_at` | new patients per ISO week, last 12 weeks, zero-filled (index 0 = current week) |
+| `v_daily_messages` | `patient_workflow_events` | sent/failed/skipped per VN-local day, last 30 days |
+| `v_job_health` | `scheduler_run_log` | per job: last-success age + 24h failure/run counts |
+| `v_workflow_backlog` | `patient_workflow_events` | pending events bucketed by age (`0-1h`/`1-24h`/`1-7d`/`7d+`) |
+
+> **`v_daily_messages` source note:** message outcomes come from
+> `patient_workflow_events.status` (`done`=sent), **not** `zalo_messages` — that table
+> has no status column (only `direction`/`message_type`/`sent_at`). Same source + event
+> types the delivery probe uses.
+
+**Daily digest:** a distinct cron (default `0 0 * * *` = 07:00 VN, `MONITOR_DIGEST_CRON`)
+emails the business block via `renderBusinessDigest()` — new patients this week vs last,
+yesterday's sent/failed/skipped, per-job health table, backlog. Gated by
+`MONITOR_DIGEST_ENABLED` (default off), reuses `sendAlertEmail` transport +
+`HEALTHCHECK_ALERT_EMAIL` recipient. The critical-alert email stays lean and
+alarm-only — business numbers live only here.
+
+**`/health/report`:** gains an additive `business` object (same snapshot, cached ~5 min).
+A collection failure degrades it to `null` and never changes the health status code;
+the existing `{ healthy, alerts[], checks[] }` shape is preserved.
 
 ## API
 
@@ -101,6 +132,8 @@ off in dev/test. Set the Healthchecks.io monitor period to ~2× the cron interva
 | `HEALTHCHECK_PRESCRIPTION_SILENCE_HOURS` | hours with **no new prescription row** before `prescription-inflow` goes `down` (default **72**). Conservative on purpose: the clinic is open Mon–Sat (Sun closed), so the longest *legit* no-new-row gap is ~52h (Sat noon → Mon 16:30 reopen) and ~70h on a quiet Saturday — a shorter window false-pages across a normal weekend. Raise during multi-day closures (e.g. Tet). No clean backend working-days signal exists (`working_hours` is only served as passthrough JSON to the miniapp), so this is a fixed window rather than a working-days count. |
 | `NC_SMTP_*` | reused from NocoDB; the SMTP transport |
 | `HEALTHCHECK_SCHEDULER_URL` / `_MINIO_URL` / `_NOCODB_URL` | probe targets; defaults match compose service DNS |
+| `MONITOR_DIGEST_ENABLED` | `true` turns the daily business digest cron on (default false) |
+| `MONITOR_DIGEST_CRON` | digest cron expression (default `0 0 * * *` = 07:00 VN) |
 
 Related: `ZALO_SEND_MAX_ATTEMPTS` (default 5) governs how many times a workflow
 send retries a transient failure (missing token file, network, retryable Zalo
