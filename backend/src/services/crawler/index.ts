@@ -13,6 +13,7 @@
  *   npm run migrate -- --action=integrity-check
  *   npm run migrate -- --action=crawl-medicines
  *   npm run migrate -- --action=migrate-medicines
+ *   npm run crawler:http-bootstrap [-- --maxPages=N]
  *
  * Actions:
  *   migrate-patients       → migration.ts — one-time full patient migration
@@ -22,15 +23,21 @@
  *   full-refresh           → refresh.ts   — both passes (patients + prescriptions)
  *   integrity-check        → integrity-check.ts — gap check against vietmis
  *   crawl-medicines        → medicines.ts — full catalog scrape → DB upsert
+ *   http-bootstrap         → http-bootstrap.ts — browser-free from-scratch crawl
+ *                            (drain prescription list over HTTP → idempotent upserts)
  */
 
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
 import { getLoggedInPage }                 from "../vietmis-crawler/auth";
 import { runService }                      from "../../shared/runner";
+import { createVietmisClient }             from "../vietmis-http";
+import type { CrawlerPrescriptionListRow } from "../../shared/schema";
 import { runMigratePatients, runMigratePrescriptions } from "./migration";
 import { runRefreshPatients, runRefreshPrescriptions, runFullRefresh } from "./refresh";
 import { runIntegrityCheck } from "./integrity-check";
 import { syncMedicinesFromList, migrateMedicineDetails } from "./medicines";
+import { writeOnePatientProfile, writeOnePrescription } from "./single";
+import { runHttpBootstrap, type HttpBootstrapDeps } from "./http-bootstrap";
 
 // ── Arg parser ────────────────────────────────────────────────────────────────
 
@@ -141,6 +148,50 @@ async function migrateAllMedicineDetails(): Promise<void> {
   });
 }
 
+/**
+ * http-bootstrap — browser-free "crawl from the beginning".
+ *
+ * Uses the HTTP-only vietmis client (no Playwright): drains the prescription
+ * list, then syncs each discovered patient + prescription through the SAME
+ * idempotent db-sync upserts the 5-min incremental refresh uses. No browser is
+ * opened here (no getBrowserContext/getLoggedInPage) and no new write path is
+ * added — re-running restores hard-deleted rows without creating duplicates.
+ *
+ * Limitations (kept on the browser path): no patient-list scout enumeration
+ * (patients are found only via the prescription list) and no image/file
+ * downloads (profile write core only). See docs/services/crawler.md.
+ */
+async function httpBootstrap(): Promise<void> {
+  const argv        = parseArgv();
+  const maxPagesArg = typeof argv["maxPages"] === "string" ? argv["maxPages"] : "";
+  const maxPages    = parseInt(maxPagesArg, 10) || undefined;
+
+  await runService("http-bootstrap", async () => {
+    const client = createVietmisClient();
+
+    const deps: HttpBootstrapDeps = {
+      client,
+      // Profile write core only — NO image/file downloads (those need the browser).
+      syncPatient: async (code: string): Promise<void> => {
+        const profile = await client.getPatientProfile(code);
+        await writeOnePatientProfile(profile, code);
+      },
+      // Same HTTP fetch + idempotent upsert the incremental refresh uses.
+      syncPrescription: async (row: CrawlerPrescriptionListRow): Promise<void> => {
+        const detail = await client.getPrescriptionDetail(row.prescriptionCode);
+        await writeOnePrescription(row, detail);
+      },
+    };
+
+    const result = await runHttpBootstrap(deps, { maxPages });
+    console.log(
+      `Done: seen ${result.prescriptionsSeen}, ` +
+      `patients ${result.patientsSynced}, prescriptions ${result.prescriptionsSynced}, ` +
+      `failures ${result.failures}`,
+    );
+  });
+}
+
 async function integrityCheck(): Promise<void> {
   await runService("integrity-check", async () => {
     const ctx    = await getBrowserContext();
@@ -167,6 +218,7 @@ const actions: Record<string, () => Promise<void>> = {
   "integrity-check":       integrityCheck,
   "crawl-medicines":       crawlMedicines,
   "migrate-medicines":     migrateAllMedicineDetails,
+  "http-bootstrap":        httpBootstrap,
 };
 
 // ── CLI entry (only when executed directly) ───────────────────────────────────

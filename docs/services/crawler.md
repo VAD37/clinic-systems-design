@@ -33,6 +33,7 @@ vietmis-crawler/ → typed structs  →  crawler/  →  db-sync/
 |---|---|
 | `index.ts` | CLI entry point — parses `--action=`, dispatches to modules |
 | `single.ts` | Per-patient + per-prescription sync pipeline with change detection |
+| `http-bootstrap.ts` | Browser-free from-scratch crawl (`--action=http-bootstrap`) — drains the prescription list over HTTP → idempotent upserts. See below. |
 | `migration.ts` | One-time full migration (`runMigratePatients`, `runMigratePrescriptions`) |
 | `refresh.ts` | Incremental refresh (`runRefreshPatients`, `runRefreshPrescriptions`, `runFullRefresh`) |
 | `integrity-check.ts` | Gap checker (`runIntegrityCheck`) — runs inside daily maintenance, see below |
@@ -91,6 +92,32 @@ Daily cron runs two passes (idempotent — safe to re-run):
 
 ---
 
+## HTTP-only from-scratch bootstrap (`http-bootstrap.ts`)
+
+`npm run crawler:http-bootstrap` (or `tsx src/services/crawler/index.ts --action=http-bootstrap`,
+optional `-- --maxPages=N`) does a **browser-free "crawl from the beginning"**: it uses the
+HTTP-only `vietmis-http` client (`createVietmisClient()`, no Playwright/Chromium) to drain the
+prescription list via `scanPrescriptionListPages`, collect the distinct patient + prescription
+codes each row carries, and sync each one through the **same idempotent db-sync upserts** the
+5-min incremental refresh uses (`writeOnePatientProfile` / `writeOnePrescription` →
+`ON CONFLICT (patient_code) / (prescription_code)`).
+
+- **Same idempotent path as the 5-min refresh** — re-running restores a hard-deleted row without
+  creating duplicates. There is no new write path; this is the dev idempotency harness's entry point.
+- **Deterministic** — codes are sorted before syncing; one failing code is counted (`failures`) and
+  logged but never aborts the batch.
+- **Opens no browser** — the handler never calls `getBrowserContext()`/`getLoggedInPage()`. (The HTTP
+  client keeps a headless-login fallback for the auth step only, same as the incremental refresh.)
+
+**Limitations (deliberately kept on the browser path):**
+- **No patient-list scout enumeration** — patients are discovered *only* via the prescription list,
+  so a patient with no prescription is not synced here.
+- **No image / attached-file downloads** — profile *write core* only; MinIO asset sync stays on the
+  Playwright path (`syncPatientFiles`).
+
+Intended for the dev/LAN harness (restore a prod backup → fake-delete → re-run → rows restored),
+not a production cron.
+
 ## Integrity check (`integrity-check.ts`)
 
 Loads ALL codes from vietmis (full pagination) — may take several minutes.
@@ -126,11 +153,17 @@ npm run migrate:medicines         # --action=migrate-medicines
 npm run refresh:patients          # --action=refresh-patients
 npm run refresh:prescriptions     # --action=refresh-prescriptions
 npm run refresh:full              # --action=full-refresh
+npm run crawler:http-bootstrap    # --action=http-bootstrap (browser-free from-scratch crawl)
 ```
 
-Extra flags pass through after `--` (e.g. `npm run migrate:patients -- --limit=5`).
+Extra flags pass through after `--` (e.g. `npm run migrate:patients -- --limit=5`,
+`npm run crawler:http-bootstrap -- --maxPages=5`).
 Actions without an npm shortcut (e.g. `integrity-check`) run directly:
 `npx tsx src/services/crawler/index.ts --action=integrity-check`.
+
+> Note: the `crawler` npm script routes to `vietmis-crawler/index.ts` (debug/discovery only),
+> **not** this service — so `http-bootstrap` is invoked via the `crawler:http-bootstrap` shortcut
+> (or the `--action` form above), never `npm run crawler -- --action=http-bootstrap`.
 
 ---
 
