@@ -49,7 +49,14 @@ import { createVietmisClient, type ActivityTab } from "../vietmis-http";
 const SVC = "cron-prescription-refresh";
 
 const DEFAULT_LIMITS = {
-  maxPages: 10,
+  // The old browser path forced the WebForms page-size dropdown to 200 and scanned
+  // 10 pages → a ~2000-row newest-first window per run. The HTTP list path does not
+  // force page size (server default ≈20/row), so match that row window with a larger
+  // page budget: ~20 rows/page × 100 pages ≈ 2000. The activity gate (Step 1) skips
+  // scanning entirely on a no-change tick, and the verified per-page early-stop halts
+  // at the first fully-known page — so a normal 5-min run still fetches one page; the
+  // deep budget only engages on a genuine backlog (e.g. post-outage catch-up).
+  maxPages: 100,
   maxPatients: 50,
 };
 
@@ -242,7 +249,10 @@ async function runWithDeps(
 
     summary.collectedPrescriptions += rows.length;
 
-    logger.info(SVC, `Page ${pageNum}/${limits.maxPages}: ${rows.length} row(s), ${newRows.length} new`);
+    // No "/total" denominator: the HTTP list path does not know the server's total
+    // page count up front (the old browser path read it from the pager UI), and the
+    // maxPages cap is a deep backlog budget, not the expected page count.
+    logger.info(SVC, `Page ${pageNum}: ${rows.length} row(s), ${newRows.length} new`);
 
     // Process all new rows on this page
     for (const row of newRows) {
