@@ -29,6 +29,7 @@ import {
 }                                        from "../workflows/run-workflow";
 import { refreshTokens }                 from "../../shared/zalo/auth";
 import { runOutboxDrainOnce, assertClaimLeaseInvariant } from "../delivery/worker";
+import { runReconcilePass }              from "../delivery/reconciler";
 import { reapStaleOutboxClaims }         from "../../shared/db/outbox";
 import { config }                        from "../../shared/config";
 import {
@@ -85,6 +86,7 @@ const SCHEDULE_MEDICINES_SYNC      = "0 21 * * *";     // 04:00 VN
 const SCHEDULE_REMINDER_CHECK      = "*/5 * * * *";    // every 5 min
 const SCHEDULE_POST_EXAM_CHECK     = "*/5 * * * *";    // every 5 min
 const SCHEDULE_ZALO_TOKEN_REFRESH  = "0 */4 * * *";    // every 4h
+const SCHEDULE_RECONCILER          = "*/30 * * * *";   // every 30 min
 const INCREMENTAL_PRESCRIPTION_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
 /** Acquire crawler-exclusive lock; logs and returns false if another crawler job is active. */
@@ -418,6 +420,38 @@ export async function startCronScheduler(): Promise<void> {
     }).finally(() => releaseJob(job));
   }, config.outbox.reaperIntervalMs);
 
+  // ── 9. reconciler: derive missing prescription_delivery events (every 30 min) ──
+  // Watermark-bounded (reconcile_watermark seeded to the deploy timestamp) so the FIRST
+  // pass never backfills historical prescriptions. Lightweight tryAcquire job — no crawler
+  // lock. Fires each derived delivery through the SAME handlePrescriptionDelivery path as the
+  // crawler, so the stable outbox dedup_key makes a re-derive idempotent (NOTE-7). Writes a
+  // scheduler_run_log row per run (1-per-30-min volume is fine and the health board wants it).
+  cron.schedule(SCHEDULE_RECONCILER, () => {
+    const job: JobName = "cron-reconciler";
+    if (!tryAcquire(job)) return;
+    const startedAt = new Date();
+    let capturedSummary: Record<string, unknown> | undefined;
+    runService("cron:reconciler", async () => {
+      const summary = await runReconcilePass();
+      logger.info(SVC, "reconciler complete", summary);
+      capturedSummary = {
+        backfilled:          summary.backfilled,
+        reDriven:            summary.reDriven,
+        watermarkAdvancedTo: summary.watermarkAdvancedTo.toISOString(),
+      };
+    }).then((result) => {
+      void insertSchedulerRun({
+        job_name:    job,
+        started_at:  startedAt,
+        finished_at: new Date(),
+        ok:          result.ok,
+        duration_ms: result.durationMs,
+        summary:     capturedSummary ?? null,
+        error_msg:   result.error ?? null,
+      });
+    }).finally(() => releaseJob(job));
+  });
+
   logger.info(SVC, "scheduler started", {
     dailyMaintenanceSchedule: `${SCHEDULE_DAILY_MAINTENANCE} (02:00 VN)`,
     medicinesSyncSchedule:    `${SCHEDULE_MEDICINES_SYNC} (04:00 VN)`,
@@ -427,6 +461,7 @@ export async function startCronScheduler(): Promise<void> {
     prescriptionRefreshIntervalMs: INCREMENTAL_PRESCRIPTION_REFRESH_INTERVAL_MS,
     outboxWorkerIntervalMs:   config.outbox.workerIntervalMs,
     outboxReaperIntervalMs:   config.outbox.reaperIntervalMs,
+    reconcilerSchedule:       `${SCHEDULE_RECONCILER} (every 30 min)`,
   });
 
   // ── Startup recovery: re-run stale jobs immediately if server was down ─────

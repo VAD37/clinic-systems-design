@@ -9,6 +9,7 @@ import { logger, setDbLogger } from "./shared/logger";
 import { ensureOpsLogTable, insertOpsLog } from "./shared/db/ops-log";
 import { ensureMetricViews } from "./services/healthcheck/metrics";
 import { ensureOutboxTable } from "./shared/db/outbox";
+import { ensureReconcileWatermarkTable } from "./shared/db/workflow-state";
 import { ensureZaloMessagesDedupKey } from "./shared/zalo/send";
 
 const app = express();
@@ -115,6 +116,17 @@ app.listen(port, () => {
     logger.info("scheduler", "outbox_messages table ensured");
   } catch (err) {
     logger.warn("scheduler", "ensureOutboxTable failed — outbox delivery degraded", { err: String(err) });
+  }
+
+  // Startup init — self-create the workflow_state table holding the reconcile_watermark
+  // (System 3, Invariant 9). Same rationale as ensureOutboxTable: make prod-deploy restarts
+  // WITHOUT db:init. Idempotent + create-if-absent. Non-fatal — a failure here degrades the
+  // reconciler (readOrSeedWatermark would throw and cron-reconciler would no-op), not the boot.
+  try {
+    await ensureReconcileWatermarkTable();
+    logger.info("scheduler", "workflow_state table ensured");
+  } catch (err) {
+    logger.warn("scheduler", "ensureReconcileWatermarkTable failed — reconciler degraded", { err: String(err) });
   }
 
   // Startup init — self-create the zalo_messages sent-ledger dedup_key column + partial

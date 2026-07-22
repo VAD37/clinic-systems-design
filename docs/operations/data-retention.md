@@ -47,6 +47,41 @@ Cross-cutting facts:
 - Data subjects are patients of a Vietnamese clinic; no consent records or legal-basis
   documentation exist in this repo.
 
+## Retention floor ≥ reconciler re-examination window (F4)
+
+The delivery reconciler (`services/delivery/reconciler.ts`, `cron-reconciler`, every 30 min)
+re-derives missing `prescription_delivery` events and re-drives recently-`failed` events. Its
+idempotency backstop is **`outbox_messages.dedup_key UNIQUE`**, not event-existence and not the
+watermark: a rebuilt delivery intent enqueues the same stable
+`workflow_event:{prescription_code}:prescription_delivery` key, so `ON CONFLICT (dedup_key) DO
+NOTHING` makes the re-derive a no-op **as long as the already-sent outbox row still exists**.
+
+This makes retention a **correctness** constraint, not just a storage one:
+
+> **Hard rule:** `outbox_messages` **and** `patient_workflow_events` retention MUST exceed the
+> reconciler's re-examination window. If a prune deletes an outbox row (or its delivery event)
+> that is still inside the window, the reconciler re-derives the intent and **resurrects an
+> already-sent delivery — a duplicate patient message.**
+
+Re-examination window = `config.reconciler.safetyLapMs` + reconciler cadence (30 min) +
+`config.reconciler.failedLookbackDays`. With the shipped defaults:
+
+| Term | Config | Default |
+|---|---|---|
+| Watermark safety lap | `RECONCILER_SAFETY_LAP_MS` | 30 min |
+| Reconciler cadence | `SCHEDULE_RECONCILER` (`scheduler.ts`) | 30 min |
+| Failed re-drive lookback | `RECONCILER_FAILED_LOOKBACK_DAYS` | 7 days |
+
+→ **retention floor ≈ 7 days + 60 min** (7 days 1 hour). Any prune of `outbox_messages` or
+`patient_workflow_events` MUST keep rows for **strictly longer** than this floor. If either
+`RECONCILER_SAFETY_LAP_MS` or `RECONCILER_FAILED_LOOKBACK_DAYS` is raised, the floor rises with
+it — recompute before shortening any retention window.
+
+**Today this is satisfied trivially:** nothing prunes `outbox_messages` or
+`patient_workflow_events` (both retained indefinitely, per the table above). The constraint is
+recorded here so a future prune job (the roadmap for `patient_workflow_events` / outbox cleanup)
+cannot be written below the floor without this doc flagging it.
+
 ## Decisions needed (operator)
 
 Recorded here so they stop being implicit. Each needs an explicit call, even if the

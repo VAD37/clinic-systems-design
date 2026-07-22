@@ -186,6 +186,28 @@ export const config = {
     backoffCapMs: Number(optional("OUTBOX_BACKOFF_CAP_MS", "3600000")),   // 1 h
   },
 
+  // Watermark-bounded delivery reconciler (services/delivery/reconciler.ts, cron-reconciler
+  // every 30 min). Derives MISSING prescription_delivery events from persisted DB state and
+  // re-drives recently-failed events. Bounded by reconcile_watermark, which is seeded to the
+  // DEPLOY timestamp so the FIRST pass can never backfill historical prescriptions (the guard
+  // against a day-one mass notification).
+  //
+  // RETENTION FLOOR (NOTE-7): outbox_messages + patient_workflow_events retention MUST exceed
+  // the re-examination window = safetyLapMs + the 30-min cadence + failedLookbackDays. A prune
+  // that deletes a still-in-window outbox row (or event) lets the reconciler re-derive the
+  // intent and RESURRECT an already-sent delivery. See docs/operations/data-retention.md.
+  reconciler: {
+    // Candidate prescriptions processed per pass (LIMIT on the reconcile scan).
+    batchLimit: Number(optional("RECONCILER_BATCH_LIMIT", "200")),
+    // Advance the watermark to passStart − this lap so an in-flight boundary upsert (a
+    // delivery event created the moment the pass started) is re-examined next pass, not
+    // skipped. Default 30 min.
+    safetyLapMs: Number(optional("RECONCILER_SAFETY_LAP_MS", String(30 * 60_000))),
+    // Re-drive window for failed events: a 'failed' event newer than this is reset to
+    // 'pending' for another attempt; older terminal failures are left dead. Default 7 days.
+    failedLookbackDays: Number(optional("RECONCILER_FAILED_LOOKBACK_DAYS", "7")),
+  },
+
   // Reuses the Gmail SMTP already configured for NocoDB invite emails
   // (NC_SMTP_*). Used by the daily health-report alert (services/healthcheck).
   smtp: {
