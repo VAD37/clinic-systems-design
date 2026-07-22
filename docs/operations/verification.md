@@ -33,7 +33,7 @@ Expected: the log tail shows a recent pull + `make prod-deploy` with no build er
 `HEAD` matches your pushed SHA; the timer is `active (waiting)`.
 
 If HEAD is right but containers are old → the build failed mid-deploy; read the full
-auto-deploy.log. See [deploy.md → Rolling back a bad deploy](deploy.md#rolling-back-a-bad-deploy).
+auto-deploy.log. See [deploy.md → Rollback](deploy.md#rollback).
 
 ## 2. Containers up
 

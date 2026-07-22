@@ -321,56 +321,106 @@ explicitly instead ([backup-restore.md](backup-restore.md)).
 
 ---
 
-## Rolling back a bad deploy
+## Rollback
 
-Merging to `master` is deploying: the timer pulls within ~2 min. The reverse gear:
+> Status: CURRENT — verified 2026-07-22. Merging to `master` **is** deploying: the
+> `clinic-deploy.timer` pulls and redeploys within ~2 min (see
+> [Deploy model](#deploy-model-steady-state)). There is no staging and no manual
+> approval gate (must-fix M2/M6) — the reverse gear is code, not a console button.
 
-1. **Revert, don't rewrite:**
-   ```bash
-   git revert <bad-sha>            # or a range; on master
-   git push
-   ```
-   Within ~2 min the timer runs `git pull --ff-only` → `make secrets-decrypt` →
-   `make prod-deploy`. Never force-push master — the server pulls `--ff-only` and a
-   rewritten history **silently stops all future deploys** (the pull fails, the timer
-   keeps ticking, nothing updates).
+Host-side commands are marked **[clinic-0]** — run on the prod host over SSH and require
+operator approval each time. Everything else runs from a dev box.
 
-2. **Stop the bleeding first, if needed** (bad deploy actively doing damage):
-   ```bash
-   sudo systemctl stop clinic-deploy.timer     # pause auto-deploy
-   docker stop clinic_backend_scheduler        # e.g. halt outbound sends/crawls
-   ```
-   Re-enable with `sudo systemctl start clinic-deploy.timer` after the revert lands.
+### 1. Bad commit on master → revert forward
 
-3. **Verify what is actually running** (a failed build mid-`prod-deploy` leaves the
-   *old* containers running on the *new* checkout — half-deployed):
-   ```bash
-   git -C ~/clinic-backend rev-parse --short HEAD          # what the checkout says
-   tail -30 ~/clinic-backend/logs/auto-deploy.log          # did build/up succeed?
-   docker ps --format '{{.Names}}\t{{.Status}}'            # restart times line up?
-   docker inspect --format '{{.Created}}' clinic_backend_api clinic_backend_scheduler
-   ```
-   Container `Created` older than the last deploy log entry ⇒ that container still runs
-   the previous image. Then run [verification.md](verification.md).
+Never rewrite master history. The server pulls `--ff-only`, so a force-push makes that
+pull fail silently and **every future deploy stops** (the timer keeps ticking, nothing
+lands). Revert instead:
 
-4. **Manual rebuild fallback** — timer broken or you can't wait:
-   ```bash
-   cd ~/clinic-backend && git pull --ff-only && make secrets-decrypt && make prod-deploy
-   ```
-   Remember `make prod-deploy` only covers `backend-*` + autoheal; infra/backup
-   containers need manual compose commands (top of this file).
+```bash
+git checkout master && git pull --ff-only
+git revert <bad-sha>          # or a range: git revert <old-sha>..<new-sha>
+git push                      # onto master
+```
 
-5. **When a code revert is NOT enough — restore from backup instead**
-   ([backup-restore.md](backup-restore.md)):
-   - the bad deploy **wrote bad data** (corrupt upserts, wrong workflow events) —
-     reverting code does not un-write rows;
-   - a schema change was applied that the old code can't run against and no reverse SQL
-     exists;
-   - the host itself wedged mid-deploy (the VM has OOM-wedged during an auto-deploy
-     before — must-fix M2 context) and the DB is suspect.
-   Expect to lose writes since the last nightly dump (RPO 24 h) — weigh that against
-   the damage.
+Within ~2 min the timer runs `git pull --ff-only` → `make secrets-decrypt` →
+`make prod-deploy`, and the revert is live. Confirm it landed with step 3. If the revert
+itself is urgent and you cannot wait for the cycle, also run the manual rebuild (step 4).
 
-**Gate before merging to master** (there is no staging — must-fix M6): green
-`npx tsc --noEmit` + `npm test`, and run the [verification.md](verification.md)
-checklist against prod right after the deploy lands.
+### 2. Stop the bleeding — pause the auto-pull timer  [clinic-0]
+
+When a bad deploy is actively doing damage and you need it to stop re-applying while you
+fix forward:
+
+```bash
+sudo systemctl stop clinic-deploy.timer       # halt the next 2-min cycle
+sudo systemctl disable clinic-deploy.timer    # also stop it re-arming on reboot (durable pause)
+docker stop clinic_backend_scheduler          # optional: halt outbound sends / crawls now
+```
+
+Resume once the fix is on master and you are ready to accept deploys again:
+
+```bash
+sudo systemctl enable --now clinic-deploy.timer   # re-arm + start; the next cycle pulls the fix
+docker start clinic_backend_scheduler             # only if you stopped it
+```
+
+While the timer is paused, master does **not** deploy — land the fix on master first,
+then re-enable, or use the manual rebuild in step 4.
+
+### 3. Tell what is actually running (old vs half-deployed)
+
+A build that fails mid-`make prod-deploy` leaves the **old** containers running on the
+**new** checkout — HEAD moved, the running image did not. Distinguish:  [clinic-0]
+
+```bash
+tail -30 ~/clinic-backend/logs/auto-deploy.log                 # last pull result + did build/up succeed?
+git -C ~/clinic-backend rev-parse --short HEAD                 # what the checkout is on
+docker ps --format '{{.Names}}\t{{.Status}}\t{{.CreatedAt}}'   # restart / create times
+docker inspect --format '{{.Created}}' clinic_backend_api clinic_backend_scheduler
+```
+
+- Container `Created` **older** than the last successful deploy-log entry ⇒ that
+  container is still the previous image (build failed — read the full log).
+- Then run the full [verification.md](verification.md) checklist (`/health`,
+  `/health/report`, container + public-route checks) to confirm end-to-end state.
+
+### 4. Manual rebuild fallback  [clinic-0]
+
+Timer paused or broken, or you cannot wait for the 2-min cycle:
+
+```bash
+cd ~/clinic-backend && git pull --ff-only && make secrets-decrypt && make prod-deploy
+```
+
+### 5. Rolling back infra containers is a manual host op  [clinic-0]
+
+`make prod-deploy` (and therefore auto-deploy) rebuilds **only** `backend-{api,scheduler,zalo}`
++ `autoheal`. The infra containers — **db, redis, nocodb, minio, traefik, cloudflared,
+backup** — are never touched by a deploy, so reverting a change to any of them is a hand
+operation on the host even after the code revert lands:
+
+```bash
+COMPOSE="docker compose -f docker-compose.prod.yml --env-file .env.production"
+$COMPOSE build <service> && $COMPOSE up -d --force-recreate <service>
+```
+
+### 6. When a code revert is NOT enough — restore from backup
+
+Reverting code does not un-write rows. Go to [backup-restore.md](backup-restore.md)
+(RPO 24 h — expect to lose writes since the last nightly dump) when:
+
+- the bad deploy **wrote bad data** (corrupt upserts, wrong workflow events);
+- a schema change was applied that the reverted code can't run against and no reverse SQL
+  exists (see [Schema changes](#schema-changes));
+- the host itself wedged mid-deploy (the VM has OOM-wedged during an auto-deploy before —
+  must-fix M2) and the DB is suspect.
+
+### The merge gate
+
+There is no staging (must-fix M6), so `dev` is the gate. **Only merge `dev` → `master`
+after the [verification.md](verification.md) checklist passes on `dev`** — green
+`npx tsc --noEmit` + `npm test`, plus the health / public-route checks against a
+dev-deployed build. Because the merge auto-deploys to prod within ~2 min, re-running the
+[verification.md](verification.md) checklist against prod right after the deploy lands is
+mandatory, not optional.
