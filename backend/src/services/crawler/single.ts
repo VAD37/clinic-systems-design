@@ -33,7 +33,10 @@ import {
 } from "../vietmis-crawler/patient-detail";
 import { normalizePhone, parseViDate } from "../vietmis-crawler/parse-utils";
 import { scrapePrescDetailTyped } from "../vietmis-crawler/prescription-detail";
-import type { CrawlerPrescriptionListRow } from "../../shared/schema";
+import type {
+  CrawlerPrescriptionListRow,
+  CrawlerPrescriptionDetail,
+} from "../../shared/schema";
 import { getBrowserContext, closeBrowser } from "../vietmis-crawler/browser";
 import { getLoggedInPage } from "../vietmis-crawler/auth";
 
@@ -128,29 +131,32 @@ export type SyncOpts = {
 };
 
 /**
- * Sync one patient: scrape profile → upsert to DB → sync image + attached files inline.
- *
- * Image and file downloads are skipped when the stored vietmis URL has not changed
- * (change detection via image_url_vietmis / source_url columns).
+ * Lazily provide an authenticated BrowserContext for file downloads. The HTTP
+ * ingestion path passes a provider that boots Chromium ONLY at the first actual
+ * download (see scheduler/incremental-prescription-refresh) — so an unchanged
+ * patient triggers no browser launch. The Playwright path passes a provider
+ * that just returns the context it already holds.
  */
-export async function syncOnePatient(
-  page: Page,
-  context: BrowserContext,
-  code: string,
-  opts: SyncOpts = {},
-): Promise<void> {
-  // 1. Scrape + sanitize (vietmis-crawler — no DB)
-  const raw     = await scrapePatientProfile(page, code);
-  const cleaned = sanitizeProfile(raw);
-  const profile = toSchemaProfile(cleaned, code, opts);
+export type ContextProvider = () => Promise<BrowserContext>;
 
-  // 2. Upsert client (must come first — provides clientId FK)
+/**
+ * WRITE CORE (no fetch, no downloads): upsert client + vietmis_patients, with the
+ * in-run patient-client link self-heal. Takes an already-fetched, sanitized
+ * CrawlerPatientProfile — so the Playwright path (scrapePatientProfile) and the
+ * HTTP path (VietmisClient.getPatientProfile) feed the identical struct here.
+ * Returns the clientId (needed for the profile-photo write in syncPatientFiles).
+ */
+export async function writeOnePatientProfile(
+  profile: CrawlerPatientProfile,
+  code: string,
+): Promise<{ clientId: string }> {
+  // 1. Upsert client (must come first — provides clientId FK)
   let clientId = await upsertClientFromProfile(profile);
 
-  // 3. Upsert vietmis_patients (stores image_url_vietmis for change detection)
+  // 2. Upsert vietmis_patients (stores image_url_vietmis for change detection)
   await upsertVietmisPatient(profile, clientId);
 
-  // 3b. Safety self-heal: if patient-client link is missing/broken, retry immediately
+  // 2b. Safety self-heal: if patient-client link is missing/broken, retry immediately
   // in the same crawl run while we already have fresh GET /patient/{BN...} data.
   let linkHealthy = await hasHealthyPatientClientLink(code);
   if (!linkHealthy) {
@@ -165,7 +171,23 @@ export async function syncOnePatient(
     logger.info(SVC, `Patient-client link repaired for ${code}`);
   }
 
-  // 4. Profile image — only download/upload if URL changed or not yet in MinIO
+  return { clientId };
+}
+
+/**
+ * Download + upload the patient's profile image and attached files, with the
+ * same URL/MinIO change-detection as before (skips unchanged assets). The
+ * BrowserContext is obtained through `getContext` and requested ONLY right
+ * before a download that actually has to run — so a patient whose image and
+ * files are all unchanged never forces a Chromium boot on the HTTP path.
+ */
+export async function syncPatientFiles(
+  getContext: ContextProvider,
+  profile: CrawlerPatientProfile,
+  code: string,
+  clientId: string,
+): Promise<void> {
+  // Profile image — only download/upload if URL changed or not yet in MinIO
   if (profile.imageUrl) {
     try {
       const stored = await getPatientImageInfo(code);
@@ -173,6 +195,7 @@ export async function syncOnePatient(
       if (needsUpload) {
         const key      = `patients/${code}/${randomUUID()}.jpg`;
         const cacheDir = config.cache.dir;
+        const context  = await getContext();
         const filename = await downloadImage(context, profile.imageUrl, code, cacheDir);
         if (filename) {
           const localPath = path.join(cacheDir, "images", filename);
@@ -202,7 +225,7 @@ export async function syncOnePatient(
     }
   }
 
-  // 5. Attached files — only download/upload if source URL changed or not yet in MinIO
+  // Attached files — only download/upload if source URL changed or not yet in MinIO
   const storedFiles = await getPatientFileSourceUrls(code);
   const storedByKey = new Map(
     storedFiles.map((f) => [`${f.title ?? ""}|${f.file_date_raw ?? ""}`, f]),
@@ -227,6 +250,7 @@ export async function syncOnePatient(
 
     try {
       const cacheDir = config.cache.dir;
+      const context  = await getContext();
       const filename = await downloadAttachedFile(context, file as never, code, i, cacheDir);
       if (filename) {
         const localPath = path.join(cacheDir, "files", code, filename);
@@ -267,19 +291,58 @@ export async function syncOnePatient(
   }
 }
 
+/**
+ * Sync one patient: scrape profile → upsert to DB → sync image + attached files inline.
+ *
+ * Image and file downloads are skipped when the stored vietmis URL has not changed
+ * (change detection via image_url_vietmis / source_url columns).
+ *
+ * This is the Playwright path — it already holds the context, so it feeds a
+ * provider that returns it directly. The HTTP ingestion path reuses the same
+ * writeOnePatientProfile + syncPatientFiles cores with a lazy context provider.
+ */
+export async function syncOnePatient(
+  page: Page,
+  context: BrowserContext,
+  code: string,
+  opts: SyncOpts = {},
+): Promise<void> {
+  // 1. Scrape + sanitize (vietmis-crawler — no DB)
+  const raw     = await scrapePatientProfile(page, code);
+  const cleaned = sanitizeProfile(raw);
+  const profile = toSchemaProfile(cleaned, code, opts);
+
+  const { clientId } = await writeOnePatientProfile(profile, code);
+  await syncPatientFiles(() => Promise.resolve(context), profile, code, clientId);
+}
+
 // ── Prescription sync ──────────────────────────────────────────────────────────
 
 /**
+ * WRITE CORE (no fetch): upsert vietmis_prescriptions + medicines from an
+ * already-fetched detail. Both the Playwright path (scrapePrescDetailTyped) and
+ * the HTTP path (VietmisClient.getPrescriptionDetail) return the identical
+ * CrawlerPrescriptionDetail, so they share this writer.
+ */
+export async function writeOnePrescription(
+  listRow: CrawlerPrescriptionListRow,
+  detail: CrawlerPrescriptionDetail,
+): Promise<void> {
+  await upsertVietmisPrescription(listRow, detail);
+  await upsertPrescriptionMedicines(listRow.prescriptionCode, detail.medicines);
+}
+
+/**
  * Sync one prescription: scrape detail page → upsert vietmis_prescriptions + medicines.
- * No file downloads for prescriptions.
+ * No file downloads for prescriptions. Playwright path — fetch via page, then the
+ * shared write core.
  */
 export async function syncOnePrescription(
   page: Page,
   listRow: CrawlerPrescriptionListRow,
 ): Promise<void> {
   const detail = await scrapePrescDetailTyped(page, listRow.prescriptionCode);
-  await upsertVietmisPrescription(listRow, detail);
-  await upsertPrescriptionMedicines(listRow.prescriptionCode, detail.medicines);
+  await writeOnePrescription(listRow, detail);
 }
 
 /**

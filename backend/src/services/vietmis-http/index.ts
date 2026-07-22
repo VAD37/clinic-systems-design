@@ -209,6 +209,35 @@ export class VietmisClient {
     });
   }
 
+  /**
+   * Scan prescription-list pages newest-first, invoking `onPage(rows, pageNum)`
+   * for each page in the site's default order. `onPage` returns `true` to stop
+   * paginating early (e.g. the page is fully known in the DB) — this is how the
+   * 5-min incremental refresh replicates the browser's per-page early-stop while
+   * running its side-effecting sync inline.
+   *
+   * Unlike collectPrescriptionList this does NOT wrap the loop in withReauth:
+   * `onPage` runs side effects, and a whole-op retry would double-fire them.
+   * Callers therefore run a data method first (getActivities in the refresh)
+   * which validates/re-auths the session; here a login page mid-scan throws
+   * VietmisAuthError and fails the run — matching the browser path, never a
+   * silent empty result. Bounded by maxPages (default 10).
+   */
+  async scanPrescriptionListPages(
+    onPage: (rows: CrawlerPrescriptionListRow[], pageNum: number) => Promise<boolean>,
+    opts: { maxPages?: number } = {},
+  ): Promise<void> {
+    const maxPages = opts.maxPages ?? 10;
+    const ctx = await this.context();
+    let page = await fetchPrescriptionListFirstPage(ctx);
+    for (let p = 1; p <= maxPages; p++) {
+      if (p > 1) page = await fetchPrescriptionListNextPage(ctx, page, p);
+      if (page.rows.length === 0) break;
+      const stop = await onPage(page.rows, p);
+      if (stop) break;
+    }
+  }
+
   // ── Throw-free API (Result<T>) ───────────────────────────────────────────────
 
   getActivitiesSafe(tab: ActivityTab = 1): Promise<Result<ActivityItem[]>> {

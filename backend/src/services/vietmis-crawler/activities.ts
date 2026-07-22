@@ -104,15 +104,20 @@ export async function fetchActivitiesFromPage(page: Page): Promise<ActivityItem[
 // ── Change detection ──────────────────────────────────────────────────────────
 
 /**
- * Compare the live activity feed against the local cache.
+ * Compare an ALREADY-FETCHED activity feed against the local cache — the
+ * browser-free core of the change gate, shared by the Playwright path
+ * (checkActivityChanged) and the HTTP path (scheduler/incremental-refresh,
+ * which feeds it `VietmisClient.getActivities()`). Both callers hit the same
+ * cache file with identical semantics, so switching the 5-min heartbeat from
+ * browser to HTTP does NOT reset the change baseline.
+ *
  * Returns `changed: true` when the first item's code or date differs from cache.
- * On first run (no cache), always returns `changed: true`.
- * Writes the updated cache only when a change is detected.
+ * On first run (no cache), always returns `changed: true`. An empty feed is
+ * treated as unchanged (no items to compare). Writes the cache only on a change.
  */
-export async function checkActivityChanged(
-  page: Page,
-): Promise<{ changed: boolean; activities: ActivityItem[] }> {
-  const activities = await fetchActivitiesFromPage(page);
+export function checkActivityChangedFromItems(
+  activities: ActivityItem[],
+): { changed: boolean; activities: ActivityItem[] } {
   const first = activities[0];
 
   if (!first) {
@@ -135,6 +140,17 @@ export async function checkActivityChanged(
   }
 
   return { changed, activities };
+}
+
+/**
+ * Browser path: fetch the live activity feed from the open page, then run the
+ * shared change-detection core. Kept for the Playwright callers; the 5-min
+ * heartbeat now uses checkActivityChangedFromItems directly over HTTP.
+ */
+export async function checkActivityChanged(
+  page: Page,
+): Promise<{ changed: boolean; activities: ActivityItem[] }> {
+  return checkActivityChangedFromItems(await fetchActivitiesFromPage(page));
 }
 
 // ── Standalone fetcher (opens + closes its own browser) ──────────────────────
