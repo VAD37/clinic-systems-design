@@ -202,6 +202,10 @@ export const config = {
     // list. Env-tunable via HEALTHCHECK_PRESCRIPTION_SILENCE_HOURS; raise during
     // multi-day clinic closures (e.g. Tet) to avoid a (deduped) false page.
     prescriptionSilenceHours: _prescriptionSilenceHours,
+    // Outbox messages dead-lettered in 24h at/above this = the delivery worker is
+    // permanently failing sends (bad token/billing/template) — page. Default 1 (any
+    // dead-letter is worth a look). Operator-tunable to quiet a known bad batch.
+    outboxDeadLetterDown: Number(optional("HEALTHCHECK_OUTBOX_DEADLETTER_DOWN", "1")),
     // How often the health job runs. Was daily; now near-real-time so critical
     // conditions (Zalo billing down, token refresh failing/stale, a service down)
     // page within one interval. Deduped via the alert_state table so an ongoing

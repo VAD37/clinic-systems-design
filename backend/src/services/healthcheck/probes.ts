@@ -355,6 +355,22 @@ export async function getVietmisLoginStatus(): Promise<VietmisLoginInput> {
   return { consecutiveLoginFailures: consecutive, lastDetail };
 }
 
+/**
+ * Count outbox messages dead-lettered (status='dead') in the last 24h. Drives the
+ * outbox-deadletter health dimension — the durable "an outbound send permanently
+ * failed" signal after the outbox cutover. outbox_status_idx (status, created_at)
+ * makes this cheap.
+ */
+export async function getOutboxDeadLetterCount24h(): Promise<number> {
+  const res = await query<{ count: number }>(
+    `SELECT count(*)::int AS count
+       FROM outbox_messages
+      WHERE status = 'dead'
+        AND created_at > now() - interval '24 hours'`,
+  );
+  return res.rows[0]?.count ?? 0;
+}
+
 // ── Orchestration ───────────────────────────────────────────────────────────
 
 export interface ProbeTargets {
@@ -398,6 +414,7 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
     prescriptionLastInsertMs,
     crawlerConsecutiveFailures,
     vietmisLogin,
+    outboxDeadLetter24h,
   ] = await Promise.all([
     // ── SQL collectors (each isolated with .catch → fallback) ──
     getCrawlerLastSuccessMs().catch(() => null),
@@ -413,6 +430,7 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
     getVietmisLoginStatus().catch(
       (): VietmisLoginInput => ({ consecutiveLoginFailures: 0, lastDetail: null }),
     ),
+    getOutboxDeadLetterCount24h().catch(() => 0),
   ]);
 
   const services: ServiceProbe[] = [
@@ -438,6 +456,7 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
       payment,
     },
     vietmisLogin,
+    outbox: { deadLetter24h: outboxDeadLetter24h },
     schedulerUptimeSeconds: scheduler.uptimeSeconds,
     diskUsedPercent,
   };

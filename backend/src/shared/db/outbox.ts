@@ -230,3 +230,80 @@ export async function reapStaleOutboxClaims(ttlMinutes: number): Promise<number>
   );
   return res.rowCount ?? 0;
 }
+
+// ── Outcome writers (used by the F2 delivery worker) ──────────────────────────
+// Each records one terminal/transitional outcome for a claimed row. The single
+// retry stack lives here: 'sent' | 'pending' (retry, attempts+1 + backoff) | 'dead'.
+
+/** A delivered row → 'sent'. sent_at stamped, claim released. */
+export async function markOutboxSent(id: string): Promise<void> {
+  await query(
+    `UPDATE outbox_messages
+        SET status = 'sent', sent_at = now(), claimed_at = NULL
+      WHERE id = $1`,
+    [id],
+  );
+}
+
+/**
+ * A retryable failure → back to 'pending' with the bumped attempt count and the
+ * computed next_attempt_at (backoff). Claim released so the claim scan can re-hand
+ * it once next_attempt_at is due. last_error keeps the structured ZaloApiError record.
+ */
+export async function markOutboxRetry(
+  id: string,
+  attempts: number,
+  nextAttemptAt: Date,
+  lastError: Record<string, unknown> | null,
+): Promise<void> {
+  await query(
+    `UPDATE outbox_messages
+        SET status = 'pending',
+            attempts = $2,
+            next_attempt_at = $3,
+            claimed_at = NULL,
+            last_error = $4::jsonb
+      WHERE id = $1`,
+    [id, attempts, nextAttemptAt, lastError === null ? null : JSON.stringify(lastError)],
+  );
+}
+
+/** Enough context for the dead-letter alert email — one line per newly-dead row. */
+export interface DeadLetterRow {
+  id: string;
+  dedup_key: string;
+  aggregate_type: OutboxAggregateType;
+  aggregate_id: string;
+  last_error: Record<string, unknown> | null;
+}
+
+/**
+ * A permanent failure (non-retryable, or retryable at the attempts ceiling) → 'dead'.
+ * Returns the dead row's identity + last_error so the worker can dead-letter alert on
+ * it exactly once (a row transitions to 'dead' one time). null if the row vanished.
+ */
+export async function markOutboxDead(
+  id: string,
+  attempts: number,
+  lastError: Record<string, unknown> | null,
+): Promise<DeadLetterRow | null> {
+  const res = await query<Record<string, unknown>>(
+    `UPDATE outbox_messages
+        SET status = 'dead',
+            attempts = $2,
+            claimed_at = NULL,
+            last_error = $3::jsonb
+      WHERE id = $1
+      RETURNING id, dedup_key, aggregate_type, aggregate_id, last_error`,
+    [id, attempts, lastError === null ? null : JSON.stringify(lastError)],
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    id: reqString(row["id"], "id"),
+    dedup_key: reqString(row["dedup_key"], "dedup_key"),
+    aggregate_type: reqAggregateType(row["aggregate_type"]),
+    aggregate_id: reqString(row["aggregate_id"], "aggregate_id"),
+    last_error: optJsonObject(row["last_error"]),
+  };
+}

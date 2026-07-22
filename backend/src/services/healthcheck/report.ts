@@ -105,6 +105,14 @@ export interface HealthInput {
      */
     payment?: { count: number; lastDetail: string | null };
   };
+  /**
+   * Transactional-outbox delivery health — messages dead-lettered (status='dead')
+   * in the last 24h. This is the durable "an outbound send permanently failed"
+   * signal after the F-phase cutover (true send failures surface here, not on the
+   * event status). Optional so older callers/fixtures still compile — absent = 0
+   * (no dead letters observed).
+   */
+  outbox?: { deadLetter24h: number };
   /** backend-scheduler process uptime; null = couldn't reach it (service probe covers that). */
   schedulerUptimeSeconds: number | null;
   /**
@@ -134,6 +142,9 @@ export interface HealthThresholds {
   crawlerCrashLoopDown: number;
   /** This many consecutive login-distinct crawler failures = vietmis login broken. */
   vietmisLoginFailuresDown: number;
+  /** This many outbox messages dead-lettered in 24h = the delivery worker is
+   *  permanently failing sends (bad token/billing/template) — page. */
+  outboxDeadLetterDown: number;
   /** Backstop: token closer than this to expiry = serious, regardless of cron state. */
   tokenDownMs: number;
   /** Token closer than this (but beyond tokenDownMs) = warning only. */
@@ -180,6 +191,10 @@ export const DEFAULT_THRESHOLDS: HealthThresholds = {
   // 2 consecutive login-distinct failures = login broken (its own check so the
   // alert says "login broken", not "crawl broken").
   vietmisLoginFailuresDown: 2,
+  // Any dead-letter is worth a look: a 'dead' outbox row means a send was retried
+  // to the ceiling (or failed non-retryably) and permanently given up — the patient
+  // got nothing. Default 1; operator-tunable via HEALTHCHECK_OUTBOX_DEADLETTER_DOWN.
+  outboxDeadLetterDown: 1,
   tokenDownMs: 3 * HOUR,  // backstop only: just above the scheduler's 2h "sends break" line
   tokenWarnMs: 6 * HOUR,
   resetMaxUptimeSeconds: 26 * 3600, // a day's restart + slack
@@ -388,6 +403,29 @@ function classifyVietmisLogin(login: VietmisLoginInput, downThreshold: number): 
   return { name: "vietmis-login", severity: "ok", detail: "vietmis login ok" };
 }
 
+export function classifyOutboxDeadLetter(deadCount24h: number, downThreshold: number): HealthCheck {
+  // The authoritative "a send actually failed for good" signal after the outbox
+  // cutover: a 'dead' row was retried to the ceiling (or failed non-retryably) and
+  // permanently abandoned. Distinct from zalo-delivery (a fail-RATE over attempts) —
+  // this is terminal give-ups. The worker also emails on each newly-dead batch; this
+  // dimension is the durable board/alert-state signal.
+  if (deadCount24h >= downThreshold) {
+    return {
+      name: "outbox-deadletter",
+      severity: "down",
+      detail: `${deadCount24h} outbound message(s) dead-lettered in 24h — permanent send failures (check Zalo token/billing/template)`,
+    };
+  }
+  return {
+    name: "outbox-deadletter",
+    severity: "ok",
+    detail:
+      deadCount24h > 0
+        ? `${deadCount24h} dead-lettered in 24h — below the alert threshold`
+        : "no dead-lettered messages in 24h",
+  };
+}
+
 function classifyDailyReset(uptimeSeconds: number, maxSeconds: number): HealthCheck {
   const uptimeH = Math.round(uptimeSeconds / 3600);
   if (uptimeSeconds > maxSeconds) {
@@ -435,6 +473,7 @@ export function buildHealthReport(
       input.vietmisLogin ?? { consecutiveLoginFailures: 0, lastDetail: null },
       t.vietmisLoginFailuresDown,
     ),
+    classifyOutboxDeadLetter(input.outbox?.deadLetter24h ?? 0, t.outboxDeadLetterDown),
     classifyDiskUsage(input.diskUsedPercent ?? null, t),
   ];
 
