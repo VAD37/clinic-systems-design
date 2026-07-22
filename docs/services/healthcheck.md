@@ -24,6 +24,7 @@ Source: `backend/src/services/healthcheck/`. Wired in `backend/src/index-api.ts`
 | **Zalo billing** | 24h failed events whose persisted `error_code` is a payment code (`-137`/`-115`/…) | **any** billing/charge failure in 24h — "top up the ZBS account" |
 | Zalo token | every-4h `cron-zalo-token-refresh` success/failure (`scheduler_run_log`) + expiry backstop | refresh **failed** / **stale** (>9h no success), token missing, or <3h to expiry |
 | Daily reset | scheduler `process.uptime()` via its `/health` | uptime >26h = nightly liveness→autoheal reset stuck |
+| **Disk usage** | used% of the watched filesystem via `fs.promises.statfs` (`HEALTHCHECK_DISK_PATH`, default `/`) | **used% ≥85** = **serious** (a full disk takes the whole single VM down — Postgres writes, crawler artifacts, log rotation all fail at once); **≥75** = `warn`; an **unknown** figure (statfs unsupported / path missing) is `warn`, never `down`, so a missing signal can't false-page |
 | Total VM/api death | Healthchecks.io dead-man's-switch | the ping stops arriving |
 
 Severity ladder: `ok` / `warn` (shown, never emailed) / `down` (emailed). One
@@ -65,8 +66,8 @@ ping.
 
 | File | Purpose |
 |---|---|
-| `report.ts` | **Pure** classifier — `buildHealthReport()`, `shouldAlert()`, incl. `classifyZaloPayment`, `classifyPrescriptionInflow`, `classifyCrawlerCrashLoop`, `classifyVietmisLogin`. Unit-tested like `scheduler/liveness.ts`. |
-| `probes.ts` | Impure collectors — concurrent HTTP probes + 24h SQL (`patient_workflow_events` incl. payment-coded failures, `scheduler_run_log`) + token expiry + new-prescription inflow (`getPrescriptionLastInsertMs`), crawler crash-loop (`getCrawlerConsecutiveFailures`), vietmis-login streak (`getVietmisLoginStatus`). Defensive: a dead dependency degrades to down/null, never throws. |
+| `report.ts` | **Pure** classifier — `buildHealthReport()`, `shouldAlert()`, incl. `classifyZaloPayment`, `classifyPrescriptionInflow`, `classifyCrawlerCrashLoop`, `classifyVietmisLogin`, `classifyDiskUsage`. Unit-tested like `scheduler/liveness.ts`. |
+| `probes.ts` | Impure collectors — concurrent HTTP probes + 24h SQL (`patient_workflow_events` incl. payment-coded failures, `scheduler_run_log`) + token expiry + new-prescription inflow (`getPrescriptionLastInsertMs`), crawler crash-loop (`getCrawlerConsecutiveFailures`), vietmis-login streak (`getVietmisLoginStatus`), disk usage via `statfs` (`getDiskUsagePercent`). Defensive: a dead dependency degrades to down/null, never throws. |
 | `metrics.ts` | **Phase E monitor** — `ensureMetricViews()` (self-creates the four SQL views, mirrors `ensureAlertStateTable`), typed collectors, and `getBusinessSnapshot()` (cached ~5 min). Impure DB side of the business digest + `/health/report` `business` section. |
 | `alert-state.ts` | Dedup + recovery — pure `decideAlerts()`, DB `reconcileAlerts()`, `ensureAlertStateTable()`. |
 | `render.ts` | Pure `renderAlertEmail()` → `{subject, text, html}`; deduped alert set + a Recovered section. Also **`renderBusinessDigest()`** — the separate daily-digest email (pure, unit-tested). |
@@ -132,6 +133,7 @@ off in dev/test. Set the Healthchecks.io monitor period to ~2× the cron interva
 | `HEALTHCHECK_PRESCRIPTION_SILENCE_HOURS` | hours with **no new prescription row** before `prescription-inflow` goes `down` (default **72**). Conservative on purpose: the clinic is open Mon–Sat (Sun closed), so the longest *legit* no-new-row gap is ~52h (Sat noon → Mon 16:30 reopen) and ~70h on a quiet Saturday — a shorter window false-pages across a normal weekend. Raise during multi-day closures (e.g. Tet). No clean backend working-days signal exists (`working_hours` is only served as passthrough JSON to the miniapp), so this is a fixed window rather than a working-days count. |
 | `NC_SMTP_*` | reused from NocoDB; the SMTP transport |
 | `HEALTHCHECK_SCHEDULER_URL` / `_MINIO_URL` / `_NOCODB_URL` | probe targets; defaults match compose service DNS |
+| `HEALTHCHECK_DISK_PATH` | filesystem the `disk-usage` probe watches via `statfs` (default `/`). **Container-vs-host caveat:** inside `backend-api` the overlay root (`/`) reflects the host's underlying disk on clinic-0's single-disk Docker setup, so the default is a good proxy for a full-VM disk. Point it at a dedicated data-mount path if the data volume lives on a separate filesystem. |
 | `MONITOR_DIGEST_ENABLED` | `true` turns the daily business digest cron on (default false) |
 | `MONITOR_DIGEST_CRON` | digest cron expression (default `0 0 * * *` = 07:00 VN) |
 
@@ -140,9 +142,11 @@ send retries a transient failure (missing token file, network, retryable Zalo
 error) before it is marked terminally `failed` — see `services/workflows/send-failure.ts`.
 
 **Code-constant thresholds (redeploy to change, in `DEFAULT_THRESHOLDS`):** the
-crawler-crash-loop count (`crawlerCrashLoopDown = 6`) and the vietmis-login count
-(`vietmisLoginFailuresDown = 2`) are plain constants, not env vars — they don't need
-per-environment tuning.
+crawler-crash-loop count (`crawlerCrashLoopDown = 6`), the vietmis-login count
+(`vietmisLoginFailuresDown = 2`), and the disk-usage percentages
+(`diskUsageDown = 85`, `diskUsageWarn = 75`) are plain constants, not env vars — they
+don't need per-environment tuning. (Only the disk *path* is env-configurable, via
+`HEALTHCHECK_DISK_PATH`.)
 
 **vietmis-login probe — signal source:** the login collector matches
 `scheduler_run_log.error_msg` against login-distinct markers both login paths emit
