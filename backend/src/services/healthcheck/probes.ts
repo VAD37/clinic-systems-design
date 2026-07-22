@@ -116,7 +116,12 @@ export async function getDiskUsagePercent(path: string): Promise<number | null> 
   try {
     const fs = await statfs(path);
     if (!Number.isFinite(fs.blocks) || fs.blocks <= 0) return null;
-    return ((fs.blocks - fs.bavail) / fs.blocks) * 100;
+    const used = ((fs.blocks - fs.bavail) / fs.blocks) * 100;
+    // Guard corrupted statfs (bavail NaN, negative, or > blocks): an out-of-range
+    // percentage would misclassify as "ok" and hide a full disk. Degrade to null
+    // (→ warn "unknown"), never a false ok.
+    if (!Number.isFinite(used) || used < 0 || used > 100) return null;
+    return used;
   } catch {
     return null;
   }
