@@ -19,7 +19,7 @@ import express, { Request, Response, NextFunction } from "express";
 import rateLimit from "express-rate-limit";
 import cron from "node-cron";
 import Redis from "ioredis";
-import { Pool } from "pg";
+import { Pool, PoolClient } from "pg";
 import { v7 as uuidv7 } from "uuid";
 import { config } from "./shared/config";
 import { logger, setDbLogger } from "./shared/logger";
@@ -34,9 +34,7 @@ import type {
 } from "./shared/schema";
 import { fetchPhoneNumberFromZalo } from "./services/zalo/resolve-phone";
 import { verifyZaloToken } from "./services/zalo/verify-token";
-import { sendScheduleConfirm } from "./shared/zalo/templates";
-import type { ZaloRecipient } from "./shared/zalo/templates";
-import { notifyAdminsOfNewSchedule } from "./shared/zalo/admin-notify";
+import { insertAppointmentWithConfirms } from "./shared/db/booking";
 import { getHealthReportSnapshot, runHealthReportJob, getBusinessReport, runDailyDigestJob } from "./services/healthcheck/run";
 import { ensureMetricViews } from "./services/healthcheck/metrics";
 import { ensureZaloMessagesDedupKey } from "./shared/zalo/send";
@@ -74,6 +72,27 @@ const dbWrite = new Pool({
 dbWrite.on("error", (err) => {
   logger.error("api", "DB pool error (write)", { message: err.message });
 });
+
+/**
+ * Run fn inside a single transaction on a client from the WRITE pool. The booking
+ * upsert must share one transaction with its outbox enqueues (Invariant 7), and it
+ * runs on dbWrite — the shared-pool `withTransaction` in db/client.ts would use a
+ * different pool, so we open BEGIN/COMMIT/ROLLBACK on a dbWrite client here.
+ */
+async function withDbWriteTransaction<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
+  const client = await dbWrite.connect();
+  try {
+    await client.query("BEGIN");
+    const out = await fn(client);
+    await client.query("COMMIT");
+    return out;
+  } catch (err) {
+    try { await client.query("ROLLBACK"); } catch { /* connection already broken */ }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
 
 // ── Redis (optional — degrades gracefully) ────────────────────────────────────
 
@@ -617,38 +636,16 @@ app.post(
     };
 
     try {
-      // CTE computes the next confirmation_id for this appointment date before the upsert.
-      // ON CONFLICT: same (zalo_user_id, date) → update all fields, keep original confirmation_id.
-      const result = await dbWrite.query<{ id: string; confirmation_id: number }>(
-        `WITH next_id AS (
-           SELECT COALESCE(MAX(confirmation_id), 0) + 1 AS cid
-           FROM miniapp_appointments
-           WHERE (scheduled_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-               = ($8 AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-         )
-         INSERT INTO miniapp_appointments
-           (id, zalo_user_id, zalo_name, name, phone, address,
-            symptoms, scheduled_at, additional_help, confirmation_id)
-         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9, next_id.cid
-         FROM next_id
-         ON CONFLICT (zalo_user_id, ((scheduled_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date))
-         DO UPDATE SET
-           zalo_name       = EXCLUDED.zalo_name,
-           name            = EXCLUDED.name,
-           phone           = EXCLUDED.phone,
-           address         = EXCLUDED.address,
-           symptoms        = EXCLUDED.symptoms,
-           scheduled_at    = EXCLUDED.scheduled_at,
-           additional_help = EXCLUDED.additional_help
-         RETURNING id, confirmation_id`,
-        [
-          row.id, row.zalo_user_id, row.zalo_name, row.name,
-          row.phone, row.address, row.symptoms,
-          row.scheduled_at, row.additional_help,
-        ],
+      // Upsert the appointment AND enqueue its booking-confirm outbox rows (patient
+      // scheduleConfirm template + one admin_notify per active admin uid) in ONE
+      // transaction on the WRITE pool, so the row and its queued notifications commit
+      // or roll back together (Invariant 7). The F2 delivery worker drains the outbox
+      // and performs the Zalo send — no more post-201 fire-and-forget sends that can
+      // be lost on crash. dedup_keys derive from the persisted RETURNING id, so a
+      // same-day rebook is idempotent (ON CONFLICT (dedup_key) DO NOTHING).
+      const saved = await withDbWriteTransaction((c) =>
+        insertAppointmentWithConfirms(c, row),
       );
-
-      const saved = result.rows[0]!;
 
       logger.info("api", "Appointment submitted", {
         id: saved.id,
@@ -657,49 +654,9 @@ app.post(
         confirmation_id: saved.confirmation_id,
       });
 
+      // Respond only AFTER the commit: a 201 now guarantees the appointment and its
+      // delivery intents are durably persisted.
       res.status(201).json({ ok: true, id: saved.id, confirmationId: saved.confirmation_id });
-
-      // Fire-and-forget: send schedule confirmation Zalo message (template 565519)
-      const vnScheduled = new Date(body.scheduledAt);
-      const booking_time = new Intl.DateTimeFormat("en-GB", {
-        timeZone: "Asia/Ho_Chi_Minh",
-        hour: "2-digit", minute: "2-digit", hour12: false,
-      }).format(vnScheduled);
-      // softZaloIdentify never gives us a real Zalo UID — leave zaloId null so
-      // dispatch() takes the ZBS phone path. If phone is missing the send will
-      // fail inside the .catch() below, which is fine: appointment is already saved.
-      const msgRecipient: ZaloRecipient = {
-        phone:  row.phone ?? "",
-        zaloId: null,
-      };
-      void sendScheduleConfirm(msgRecipient, {
-        customer_name:   row.name,
-        booking_date:    vnScheduled,
-        booking_time,
-        confirmation_id: String(saved.confirmation_id),
-      }).catch((err: unknown) => {
-        logger.error("api", "Failed to send schedule confirm", {
-          id: saved.id,
-          zalo_user_id: zaloUserId,
-          message: String(err),
-        });
-      });
-
-      // Fire-and-forget: notify configured OA admins via chat (free-text CS message)
-      void notifyAdminsOfNewSchedule({
-        customer_name:   row.name,
-        phone:           row.phone,
-        scheduled_at:    vnScheduled,
-        symptoms:        row.symptoms,
-        additional_help: row.additional_help,
-        confirmation_id: saved.confirmation_id,
-      }).catch((err: unknown) => {
-        logger.error("api", "Failed to notify admins of new schedule", {
-          id: saved.id,
-          confirmation_id: saved.confirmation_id,
-          message: String(err),
-        });
-      });
     } catch (err) {
       logger.error("api", "Failed to insert appointment", { message: String(err) });
       res.status(500).json({ ok: false, error: "Internal server error" });
