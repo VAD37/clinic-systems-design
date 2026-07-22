@@ -23,6 +23,8 @@ import { buildDedupKey, enqueueOutbox } from "./outbox";
 import { buildTemplatePayload, buildOaTextPayload } from "../zalo/outbox-envelope";
 import { activeAdmins, formatScheduleMessages } from "../zalo/admin-notify";
 import type { AdminScheduleNotice } from "../zalo/admin-notify";
+import { config } from "../config";
+import { routeRecipient } from "../notify-route";
 import { logger } from "../logger";
 import type { Queryable } from "../../db/client";
 import type { MiniAppAppointmentInsert } from "../schema";
@@ -125,8 +127,17 @@ export async function enqueueBookingConfirms(
   }
 
   // ── Patient scheduleConfirm (channel 'zbs' — softZaloIdentify gives no OA uid) ──
-  const patientPayload = buildTemplatePayload(
+  // Debug-only recipient reroute (inert in release: config.debug.* are null, so
+  // routeRecipient passes the real { phone, zaloId:null } through unchanged and the
+  // channel stays 'zbs'). Swaps only the DESTINATION — the dedup_key stays keyed on
+  // the persisted saved.id, never on `routed.*`, so idempotency is unaffected.
+  const routedPatient = routeRecipient(
     { phone: details.phone, zaloId: null },
+    { zaloId: config.debug.notifyOverrideZaloId, phone: config.debug.notifyOverridePhone },
+  );
+  const patientDest = { phone: routedPatient.phone ?? null, zaloId: routedPatient.zaloId ?? null };
+  const patientPayload = buildTemplatePayload(
+    patientDest,
     "scheduleConfirm",
     {
       customer_name:   details.customer_name,
@@ -140,7 +151,7 @@ export async function enqueueBookingConfirms(
       dedupKey:      buildDedupKey("appointment", saved.id, "confirm"),
       aggregateType: "appointment",
       aggregateId:   saved.id,
-      channel:       "zbs",
+      channel:       patientDest.zaloId ? "oa" : "zbs",
       templateId:    patientPayload.templateId,
       payload:       patientPayload,
     },

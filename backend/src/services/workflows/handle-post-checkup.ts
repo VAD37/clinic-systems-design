@@ -13,7 +13,9 @@
  */
 
 import { query, withTransaction }         from "../../db/client";
+import { config }                         from "../../shared/config";
 import { logger }                         from "../../shared/logger";
+import { routeRecipient }                 from "../../shared/notify-route";
 import {
   markEventRunning,
   markEventDone,
@@ -81,6 +83,16 @@ export async function handlePostCheckup(
       return;
     }
 
+    // ── Debug-only recipient reroute (inert in release: config.debug.* are null,
+    //    so routeRecipient passes the real recipient through unchanged). Swaps only
+    //    the DESTINATION — the dedup_key stays keyed on (prescription_code,
+    //    event_type), never on `routed.*`. ─────────────────────────────────────
+    const routed = routeRecipient(recipient, {
+      zaloId: config.debug.notifyOverrideZaloId,
+      phone:  config.debug.notifyOverridePhone,
+    });
+    const dest = { phone: routed.phone ?? null, zaloId: routed.zaloId ?? null };
+
     const templateParams = buildFollowupTemplateParams(
       event.client_full_name,
       event.prescription_code,
@@ -88,7 +100,7 @@ export async function handlePostCheckup(
       nextExamDate,
       prescCreatedAt,
     );
-    const outboxPayload = buildTemplatePayload(recipient, "postCheckup", templateParams);
+    const outboxPayload = buildTemplatePayload(dest, "postCheckup", templateParams);
 
     await withTransaction(async (c) => {
       await markEventDone(event.id, c);
@@ -97,7 +109,7 @@ export async function handlePostCheckup(
           dedupKey:      buildDedupKey("workflow_event", event.prescription_code, event.event_type),
           aggregateType: "workflow_event",
           aggregateId:   event.prescription_code,
-          channel:       recipient.zaloId ? "oa" : "zbs",
+          channel:       dest.zaloId ? "oa" : "zbs",
           templateId:    outboxPayload.templateId,
           payload:       outboxPayload,
         },
