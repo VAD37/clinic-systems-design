@@ -482,7 +482,7 @@ export type PatientWorkflowEventInsert = Omit<PatientWorkflowEvent, "created_at"
 // in the system (single retry stack). dedup_key is stable (type:id:stage), never a
 // timestamp, so a re-enqueue is a no-op. Mirrors schema.sql section 8c + ensureOutboxTable.
 
-export type OutboxStatus = "pending" | "claimed" | "sent" | "failed" | "dead";
+export type OutboxStatus = "pending" | "claimed" | "sent" | "failed" | "dead" | "skipped";
 export type OutboxAggregateType = "workflow_event" | "appointment" | "admin_notify";
 export type OutboxChannel = "zbs" | "oa";
 

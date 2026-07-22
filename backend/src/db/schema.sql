@@ -273,7 +273,7 @@ CREATE TABLE IF NOT EXISTS outbox_messages (
   template_id     TEXT,
   payload         JSONB        NOT NULL,                    -- validated OutboxPayload
   status          TEXT         NOT NULL DEFAULT 'pending'
-                  CHECK (status IN ('pending', 'claimed', 'sent', 'failed', 'dead')),
+                  CHECK (status IN ('pending', 'claimed', 'sent', 'failed', 'dead', 'skipped')),
   attempts        INT          NOT NULL DEFAULT 0,
   next_attempt_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
   claimed_at      TIMESTAMPTZ,                              -- set by the atomic claim; reaper resets stale ones
@@ -281,6 +281,16 @@ CREATE TABLE IF NOT EXISTS outbox_messages (
   created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
   sent_at         TIMESTAMPTZ
 );
+
+-- Self-migrate the status CHECK on an EXISTING table (RISK-4 drain-time gate — the
+-- terminal 'skipped' status for mute-suppressed workflow_event rows). A fresh db:init
+-- gets the 6-value CHECK inline above, but the boot-time ensureOutboxTable() path (make
+-- prod-deploy restarts WITHOUT db:init) hits an already-created table where the inline
+-- CREATE is a no-op and the OLD 5-value CHECK persists. DROP the auto-named constraint
+-- then re-ADD the 6-value one; DROP IF EXISTS + ADD is idempotent across boots. MUST
+-- stay identical to the ALTER pair in ensureOutboxTable() (shared/db/outbox.ts).
+ALTER TABLE outbox_messages DROP CONSTRAINT IF EXISTS outbox_messages_status_check;
+ALTER TABLE outbox_messages ADD CONSTRAINT outbox_messages_status_check CHECK (status IN ('pending', 'claimed', 'sent', 'failed', 'dead', 'skipped'));
 
 -- Claim scan: cheapest lookup of the next due 'pending' batch.
 CREATE INDEX IF NOT EXISTS outbox_claim_idx     ON outbox_messages (next_attempt_at)
@@ -498,5 +508,5 @@ VALUES (
 )
 ON CONFLICT (key_name) DO NOTHING;
 
-INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.21.0')
+INSERT INTO clinic_config (key, value) VALUES ('schema_version', '0.22.0')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW();

@@ -37,8 +37,12 @@ import {
   markOutboxDead,
   markOutboxRetry,
   markOutboxSent,
+  markOutboxSkipped,
+  releaseOutboxClaim,
   type DeadLetterRow,
 } from "../../shared/db/outbox";
+import { readNotificationsState } from "../../shared/db/notifications";
+import type { OutboxAggregateType } from "../../shared/schema";
 import { sendAlertEmail } from "../healthcheck/notify";
 import type { RenderedEmail } from "../healthcheck/render";
 import { defaultDeliver, type SendFn } from "./deliver";
@@ -248,6 +252,35 @@ export async function sendDeadLetterAlert(dead: DeadLetterRow[]): Promise<void> 
   await sendAlertEmail(renderDeadLetterEmail(dead, new Date()));
 }
 
+// ── Drain-time notifications gate (RISK-4) ─────────────────────────────────────
+
+/** Tri-state of the notifications master switch, as read once per drain tick. */
+export type OutboxGateState = "on" | "off" | "unknown";
+
+/** What the drain-time gate decides for one claimed row. */
+export type GateDecision = "send" | "skip" | "defer";
+
+/**
+ * Pure drain-time gate decision (RISK-4), unit-tested without a DB. The producer-side
+ * gate (workflow handlers skip enqueue when notifications are OFF) leaves a race: a row
+ * enqueued while ON, then the clinic mutes before the worker drains it. This re-checks
+ * the switch AT DRAIN TIME, selectively by aggregate_type.
+ *
+ * ONLY `workflow_event` (patient reminders) is gated. `appointment` (booking-confirm)
+ * and `admin_notify` are transactional/operational and ALWAYS send. For a workflow_event:
+ *   - "on"      → send;
+ *   - "off"     → skip  (TERMINAL — the clinic muted, drop the queued backlog row);
+ *   - "unknown" → defer (a transient settings-read failure — do NOT send and do NOT
+ *                 terminally skip; re-queue for the next tick so a momentary DB blip
+ *                 never silently drops a whole reminder backlog).
+ */
+export function decideGate(aggregateType: OutboxAggregateType, state: OutboxGateState): GateDecision {
+  if (aggregateType !== "workflow_event") return "send"; // appointment + admin_notify never gated
+  if (state === "on") return "send";
+  if (state === "off") return "skip";
+  return "defer";
+}
+
 // ── Drain ─────────────────────────────────────────────────────────────────────
 
 /**
@@ -266,10 +299,16 @@ export async function sendDeadLetterAlert(dead: DeadLetterRow[]): Promise<void> 
  *      UNVERIFIED) and into the ON CONFLICT sent-ledger insert.
  *   3. Every terminal mark is fenced on `status='claimed'` (CRIT-2) so a slow worker
  *      whose claim the reaper already reset cannot overwrite the row.
+ *
+ * Drain-time notifications gate (RISK-4): the master switch is re-checked ONCE per tick,
+ * lazily — only when the batch actually contains a gated `workflow_event` row — and each
+ * row is routed by decideGate. OFF terminally marks a workflow_event 'skipped' (no send,
+ * stops the muted backlog draining); an unknown state defers it (re-queued, attempts
+ * untouched). appointment + admin_notify are never gated.
  */
 export async function runOutboxDrainOnce(
   deps: { deliver?: SendFn; batchSize?: number } = {},
-): Promise<{ sent: number; retried: number; dead: number; skipped: number }> {
+): Promise<{ sent: number; retried: number; dead: number; skipped: number; gated: number; deferred: number }> {
   const deliver = deps.deliver ?? defaultDeliver;
   const batchSize = deps.batchSize ?? config.outbox.batchSize;
   const { maxAttempts, backoffBaseMs, backoffCapMs } = config.outbox;
@@ -279,9 +318,42 @@ export async function runOutboxDrainOnce(
   let sent = 0;
   let retried = 0;
   let skipped = 0;
+  let gated = 0;
+  let deferred = 0;
   const deadRows: DeadLetterRow[] = [];
 
+  // Drain-time gate (RISK-4): read the notifications state ONCE per tick, and only when
+  // the batch contains at least one gated workflow_event row — a batch of pure
+  // appointment/admin_notify never pays for the settings query. Non-gated rows ignore
+  // the state entirely (decideGate returns "send" for them regardless), so the "on"
+  // placeholder when no gating is needed is never actually consulted.
+  const needsGate = batch.some((m) => m.aggregate_type === "workflow_event");
+  const gateState: OutboxGateState = needsGate ? await readNotificationsState() : "on";
+
   for (const msg of batch) {
+    switch (decideGate(msg.aggregate_type, gateState)) {
+      case "skip": {
+        // Clinic muted while this row sat queued → terminal 'skipped' (no send). Fenced.
+        const marked = await markOutboxSkipped(msg.id);
+        if (marked) {
+          gated += 1;
+          logger.info(SVC, "gated — notifications off, workflow_event suppressed at drain", { id: msg.id, dedup_key: msg.dedup_key });
+        } else {
+          logger.warn(SVC, "claim lost to reaper before gate-skip mark", { id: msg.id, dedup_key: msg.dedup_key });
+        }
+        continue;
+      }
+      case "defer": {
+        // Settings state unknown (transient DB error) → re-queue WITHOUT bumping attempts.
+        const released = await releaseOutboxClaim(msg.id);
+        if (released) deferred += 1;
+        logger.warn(SVC, "notifications state unknown — deferring workflow_event to next tick", { id: msg.id, dedup_key: msg.dedup_key, released });
+        continue;
+      }
+      case "send":
+        break; // fall through to the existing ledger-skip → send → fenced-mark path
+    }
+
     let err: unknown | null = null;
     let alreadySent = false;
 
@@ -340,5 +412,5 @@ export async function runOutboxDrainOnce(
     }
   }
 
-  return { sent, retried, dead: deadRows.length, skipped };
+  return { sent, retried, dead: deadRows.length, skipped, gated, deferred };
 }
