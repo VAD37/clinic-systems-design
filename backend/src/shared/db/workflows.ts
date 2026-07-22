@@ -8,7 +8,7 @@
  * Never import from services/ — this is a shared library.
  */
 
-import { query } from "../../db/client";
+import { query, type Queryable } from "../../db/client";
 import { v7 as uuidv7 } from "uuid";
 import type { PatientWorkflow, PatientWorkflowEvent, WorkflowEventStatus } from "../schema";
 
@@ -190,11 +190,18 @@ export async function markEventRunning(eventId: string): Promise<void> {
   );
 }
 
-export async function markEventDone(eventId: string): Promise<void> {
-  await query(
-    "UPDATE patient_workflow_events SET status = 'done', executed_at = NOW() WHERE id = $1",
-    [eventId],
-  );
+/**
+ * Mark an event 'done'. Accepts an optional `exec` (a PoolClient bound to an open
+ * transaction) so the F3 producer handlers can advance the event IN THE SAME
+ * transaction as the outbox enqueue (Invariant 7). Defaults to the shared pool.
+ */
+export async function markEventDone(eventId: string, exec?: Queryable): Promise<void> {
+  const sql = "UPDATE patient_workflow_events SET status = 'done', executed_at = NOW() WHERE id = $1";
+  if (exec) {
+    await exec.query(sql, [eventId]);
+  } else {
+    await query(sql, [eventId]);
+  }
 }
 
 /** Structured Zalo error context persisted alongside a failed/retried event. */

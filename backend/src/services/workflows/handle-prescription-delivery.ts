@@ -1,22 +1,25 @@
 /**
  * handle-prescription-delivery.ts — Fires a prescription_delivery event.
  *
- * Sends a brief Zalo notification (prescription code, patient name, phone) immediately
- * when a new prescription is detected. No Vietmis re-sync or medicine list — the cron
- * job fires right away and the message is always current at detection time.
+ * On a newly-detected prescription the handler durably captures the intent to
+ * notify the patient: it marks the event 'done' and enqueues an outbox_messages
+ * row IN THE SAME TRANSACTION (Invariant 7). The F2 delivery worker drains the
+ * outbox and performs the actual Zalo send with retry/backoff/dead-letter — this
+ * handler NEVER sends inline and carries NO event-level retry stack (Invariant 1).
  *
- * If next_exam_date is set: sends the template, then schedules the return_reminder for
- * next_exam_date - 1 day.
- * If next_exam_date is null (nurse forgot to enter one): the ZBS template's `next_date`
- * field is type 11 (DATE) and rejects non-date strings with -1124, so we substitute a
- * +7-day fallback so the prescription notification still goes out. No return_reminder
- * (and therefore no post_checkup) is scheduled — the fallback date is fake.
+ * next_exam_date handling is unchanged. If set: enqueue the template, then schedule
+ * the return_reminder for next_exam_date - 1 day (after the enqueue commits).
+ * If null (nurse forgot): the ZBS `next_date` field is type 11 (DATE) and rejects
+ * non-date strings with -1124, so a +7-day fallback is substituted so the
+ * notification still goes out. No return_reminder (and therefore no post_checkup)
+ * is scheduled — the fallback date is fake.
  *
  * Gated by the single `notifications_enabled` settings row — when off, the event is
- * marked skipped (not failed) and no Zalo message goes out.
+ * marked skipped (not failed) and NO outbox row is written (Invariant 6: the gate
+ * stays producer-side).
  */
 
-import { query }                          from "../../db/client";
+import { query, withTransaction }         from "../../db/client";
 import { logger }                         from "../../shared/logger";
 import {
   markEventRunning,
@@ -27,10 +30,11 @@ import {
 }                                         from "../../shared/db/workflows";
 import type { WorkflowEventWithPatient }  from "../../shared/db/workflows";
 import { isNotificationsEnabled }         from "../../shared/db/notifications";
+import { enqueueOutbox, buildDedupKey }   from "../../shared/db/outbox";
+import { buildTemplatePayload }           from "../../shared/zalo/outbox-envelope";
 import { parseEventPayload }              from "./event-schemas";
-import { defaultZaloSend, type ZaloSendFn } from "./zalo-delivery";
+import type { ZaloSendFn }                from "./zalo-delivery";
 import { formatVnDate }                    from "./message-formatters";
-import { recordSendFailure }               from "./send-failure";
 
 const SVC = "workflow:prescription-delivery";
 
@@ -39,7 +43,7 @@ const SVC = "workflow:prescription-delivery";
  * This happens when a server is restarted after a long downtime and processes a
  * backlog of old imports. Sending stale notifications would confuse patients.
  * The event is marked skipped (not failed) — the import cycle is recorded,
- * but no Zalo message is sent and no appointment_reminder is created.
+ * but no outbox row is written and no return_reminder is created.
  */
 const STALE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 
@@ -49,16 +53,18 @@ const STALE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 const FALLBACK_DAYS = 7;
 
 export async function handlePrescriptionDelivery(
-  event:    WorkflowEventWithPatient,
-  zaloSend: ZaloSendFn = defaultZaloSend,
+  event:      WorkflowEventWithPatient,
+  // Retained only so existing callers (run-workflow) keep their call signature.
+  // The delivery seam moved to the outbox — this handler no longer sends inline.
+  _zaloSend?: ZaloSendFn,
 ): Promise<void> {
   await markEventRunning(event.id);
 
-  // Outputs of the send phase, consumed by the post-send scheduling phase below.
+  // Outputs of the enqueue phase, consumed by the post-commit scheduling phase.
   let nextExamDate:   Date | null = null;
   let prescCreatedAt: Date | null = null;
   let payloadIso:     string | null = null;
-  let sendSucceeded = false;
+  let enqueued = false;
 
   try {
     if (!(await isNotificationsEnabled())) {
@@ -107,51 +113,69 @@ export async function handlePrescriptionDelivery(
 
     const doctorName = infoRes.rows[0]?.doctor_name ?? "";
     nextExamDate = payload.next_exam_date_iso ? new Date(payload.next_exam_date_iso) : null;
-
-    // ── Send ZBS notification (template 563442 — examConfirm) ────────────────
     const templateNextDate = nextExamDate
       ?? new Date(Date.now() + FALLBACK_DAYS * 86400_000);
 
-    const msgId = await zaloSend(
-      null,
-      event.client_phone_normalized,
-      event.prescription_code,
-      "examConfirm",
-      {
-        customer_name: event.client_full_name ?? "Bệnh nhân",
-        id:            event.prescription_code,
-        doctor_name:   doctorName || "Bác sĩ phòng khám",
-        next_date:     formatVnDate(templateNextDate),
-      },
-    );
-
-    if (msgId === null) {
-      logger.warn(SVC, `${event.id} skipped: no phone or template not registered for patient_id=${event.patient_id}`);
-      await markEventFailed(event.id, "no phone or template not registered");
+    // ── Recipient — no phone AND no zaloId is a terminal fail (as today) ──────
+    const recipient = {
+      phone:  event.client_phone_normalized,
+      zaloId: event.client_zalo_contact_id,
+    };
+    if (!recipient.phone && !recipient.zaloId) {
+      logger.warn(SVC, `${event.id} failed: no recipient (phone/zaloId) for patient_id=${event.patient_id}`);
+      await markEventFailed(event.id, "no recipient (phone/zaloId)");
       return;
     }
 
-    await markEventDone(event.id);
-    sendSucceeded = true;
-    logger.info(SVC, `${event.id} done — prescription notification sent`, { msgId });
+    // ── Durably capture intent: mark done + enqueue in ONE transaction ───────
+    const outboxPayload = buildTemplatePayload(recipient, "examConfirm", {
+      customer_name: event.client_full_name ?? "Bệnh nhân",
+      id:            event.prescription_code,
+      doctor_name:   doctorName || "Bác sĩ phòng khám",
+      next_date:     formatVnDate(templateNextDate),
+    });
+
+    await withTransaction(async (c) => {
+      await markEventDone(event.id, c);                              // 'done' = intent durably captured
+      await enqueueOutbox(
+        {
+          dedupKey:      buildDedupKey("workflow_event", event.prescription_code, event.event_type),
+          aggregateType: "workflow_event",
+          aggregateId:   event.prescription_code,
+          channel:       recipient.zaloId ? "oa" : "zbs",
+          templateId:    outboxPayload.templateId,
+          payload:       outboxPayload,
+        },
+        c,
+      );
+    });
+    enqueued = true;
+    logger.info(SVC, `${event.id} done — prescription delivery enqueued`);
   } catch (err) {
-    // Transient failures (missing/unwritten token file, network, retryable Zalo
-    // errors) are reset to 'pending' and re-driven on the next tick instead of
-    // terminally failing — see recordSendFailure. -137/-1124/etc. stay terminal.
-    await recordSendFailure(event, err);
+    // The try/catch now guards ONLY the enqueue transaction (Invariant 1 — no
+    // event-level retry stack). A thrown enqueue failure rolls the transaction
+    // back (the event stays 'running'), so we mark it 'failed'; the F4 reconciler
+    // re-drives it later. We NEVER re-send inline.
+    const error = err instanceof Error ? err.message : String(err);
+    logger.error(SVC, `${event.id} enqueue failed: ${error}`);
+    try {
+      await markEventFailed(event.id, `enqueue failed: ${error}`);
+    } catch (writeErr) {
+      logger.error(SVC, `${event.id} failed to persist enqueue-failure`, { err: String(writeErr) });
+    }
     return;
   }
 
-  // ── Post-send: schedule return_reminder ──────────────────────────────────
-  // Isolated from the send try/catch (F4): once the message is delivered and
-  // the event is marked 'done', a downstream scheduling failure must NEVER flip
-  // the event back to 'failed' — that re-drives the row on the next drain tick
-  // and the patient gets a duplicate prescription notification.
-  if (!sendSucceeded) return;
+  // ── Post-commit: schedule return_reminder ─────────────────────────────────
+  // Isolated from the enqueue try/catch (F4): once the intent is durably enqueued
+  // and the event is marked 'done', a downstream scheduling failure must NEVER
+  // flip the event back to 'failed' — that would re-drive the row and duplicate
+  // the notification.
+  if (!enqueued) return;
 
   try {
     if (!nextExamDate) {
-      logger.warn(SVC, `${event.id} no next_exam_date — sent with +${FALLBACK_DAYS}d fallback; return_reminder + post_checkup skipped`);
+      logger.warn(SVC, `${event.id} no next_exam_date — enqueued with +${FALLBACK_DAYS}d fallback; return_reminder + post_checkup skipped`);
       return;
     }
 

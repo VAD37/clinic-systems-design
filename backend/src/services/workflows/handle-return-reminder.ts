@@ -5,10 +5,14 @@
  * Uses the post-checkup care template (563759) — correct for post-prescription
  * patients, NOT the appointment-booking reminder (550633) which is for mini-app bookings.
  *
- * After sending, creates the post_checkup event scheduled for next_exam_date + 3 days.
+ * The handler durably captures the intent to notify: it marks the event 'done' and
+ * enqueues an outbox_messages row IN THE SAME TRANSACTION (Invariant 7); the F2
+ * worker performs the actual send. No inline send, no event-level retry stack
+ * (Invariant 1). After the enqueue commits, it creates the post_checkup event
+ * scheduled for next_exam_date + 3 days.
  */
 
-import { query }                          from "../../db/client";
+import { query, withTransaction }         from "../../db/client";
 import { logger }                         from "../../shared/logger";
 import {
   markEventRunning,
@@ -19,26 +23,26 @@ import {
 }                                         from "../../shared/db/workflows";
 import type { WorkflowEventWithPatient }  from "../../shared/db/workflows";
 import { isNotificationsEnabled }         from "../../shared/db/notifications";
+import { enqueueOutbox, buildDedupKey }   from "../../shared/db/outbox";
+import { buildTemplatePayload }           from "../../shared/zalo/outbox-envelope";
 import { parseEventPayload }              from "./event-schemas";
-import {
-  formatAppointmentReminder,
-  buildFollowupTemplateParams,
-}                                         from "./message-formatters";
-import { defaultZaloSend, type ZaloSendFn } from "./zalo-delivery";
-import { recordSendFailure }               from "./send-failure";
+import { buildFollowupTemplateParams }    from "./message-formatters";
+import type { ZaloSendFn }                from "./zalo-delivery";
 
 const SVC = "workflow:return-reminder";
 
 export async function handleReturnReminder(
-  event:    WorkflowEventWithPatient,
-  zaloSend: ZaloSendFn = defaultZaloSend,
+  event:      WorkflowEventWithPatient,
+  // Retained only so existing callers (run-workflow) keep their call signature.
+  // The delivery seam moved to the outbox — this handler no longer sends inline.
+  _zaloSend?: ZaloSendFn,
 ): Promise<void> {
   await markEventRunning(event.id);
 
-  // Outputs of the send phase, consumed by post-send scheduling below.
+  // Outputs of the enqueue phase, consumed by post-commit scheduling below.
   let nextExamDate:   Date | null = null;
   let prescCreatedAt: Date | null = null;
-  let sendSucceeded = false;
+  let enqueued = false;
 
   try {
     if (!(await isNotificationsEnabled())) {
@@ -83,7 +87,19 @@ export async function handleReturnReminder(
       return;
     }
 
-    const text  = formatAppointmentReminder(event.client_full_name, nextExamDate);
+    // ── Recipient — no phone AND no zaloId is a terminal fail (as today) ──────
+    const recipient = {
+      phone:  event.client_phone_normalized,
+      zaloId: event.client_zalo_contact_id,
+    };
+    if (!recipient.phone && !recipient.zaloId) {
+      logger.warn(SVC, `${event.id} failed: no recipient (phone/zaloId) for patient_id=${event.patient_id}`);
+      await markEventFailed(event.id, "no recipient (phone/zaloId)");
+      return;
+    }
+
+    // Use postCheckup template (563759 — "Chăm Sóc & Thăm Hỏi Sức Khỏe") for post-prescription
+    // return reminders. appointmentReminder (550633) is reserved for mini-app booking reminders.
     const templateParams = buildFollowupTemplateParams(
       event.client_full_name,
       event.prescription_code,
@@ -91,36 +107,42 @@ export async function handleReturnReminder(
       nextExamDate,
       prescCreatedAt,
     );
-    // Use postCheckup template (563759 — "Chăm Sóc & Thăm Hỏi Sức Khỏe") for post-prescription
-    // return reminders. appointmentReminder (550633) is reserved for mini-app booking reminders.
-    const msgId = await zaloSend(
-      event.client_zalo_contact_id,
-      event.client_phone_normalized,
-      text,
-      "postCheckup",
-      templateParams,
-    );
+    const outboxPayload = buildTemplatePayload(recipient, "postCheckup", templateParams);
 
-    if (msgId === null) {
-      logger.warn(SVC, `${event.id} skipped: no contact info for patient_id=${event.patient_id}`);
-      await markEventFailed(event.id, "no zalo contact or phone");
-      return;
-    }
-
-    await markEventDone(event.id);
-    sendSucceeded = true;
-    logger.info(SVC, `${event.id} done — return reminder sent`, { msgId });
+    await withTransaction(async (c) => {
+      await markEventDone(event.id, c);
+      await enqueueOutbox(
+        {
+          dedupKey:      buildDedupKey("workflow_event", event.prescription_code, event.event_type),
+          aggregateType: "workflow_event",
+          aggregateId:   event.prescription_code,
+          channel:       recipient.zaloId ? "oa" : "zbs",
+          templateId:    outboxPayload.templateId,
+          payload:       outboxPayload,
+        },
+        c,
+      );
+    });
+    enqueued = true;
+    logger.info(SVC, `${event.id} done — return reminder enqueued`);
   } catch (err) {
-    // Transient failures retry (reset to 'pending'); permanent ones stay 'failed'.
-    await recordSendFailure(event, err);
+    // The try/catch guards ONLY the enqueue transaction (Invariant 1). A thrown
+    // enqueue failure marks the event 'failed'; the F4 reconciler re-drives it.
+    const error = err instanceof Error ? err.message : String(err);
+    logger.error(SVC, `${event.id} enqueue failed: ${error}`);
+    try {
+      await markEventFailed(event.id, `enqueue failed: ${error}`);
+    } catch (writeErr) {
+      logger.error(SVC, `${event.id} failed to persist enqueue-failure`, { err: String(writeErr) });
+    }
     return;
   }
 
-  // ── Post-send: schedule post_checkup ──────────────────────────────────────
-  // Isolated from the send try/catch (F4): once the reminder is delivered and
-  // the event is marked 'done', a downstream scheduling failure must NEVER flip
-  // the event back to 'failed' — re-driving on the next drain would duplicate-send.
-  if (!sendSucceeded || !nextExamDate) return;
+  // ── Post-commit: schedule post_checkup ────────────────────────────────────
+  // Isolated from the enqueue try/catch (F4): once the intent is enqueued and the
+  // event is 'done', a downstream scheduling failure must NEVER flip it back to
+  // 'failed' — re-driving would duplicate the message.
+  if (!enqueued || !nextExamDate) return;
 
   try {
     // Schedule post_checkup: next_exam_date + 3 days.
