@@ -67,3 +67,101 @@ the alert email body and the `/health/report` JSON).
    events, but `failed` events stay failed (DEL-2).
 3. If the incident revealed a new failure signature, add it to
    [troubleshooting.md](troubleshooting.md) (gotchas) or this file (procedures).
+
+---
+
+## C. Recovery after extended downtime (box died for N days)
+
+When clinic-0 was off for a stretch (power/network outage, host down), the pipeline
+self-heals on restart in a **fixed order** — you do not replay anything by hand. This
+section is what fires, in what sequence, how to confirm each stage, and the two outcomes
+that look alarming but are normal (a draining backlog, a few duplicate messages).
+
+All confirm queries below run through the same wrapper as table A:
+`docker exec clinic_db_prod psql -U "$DB_USER" -d clinic -c '<sql>'`.
+
+### C.1 — What runs, in what order, on restart
+
+1. **Startup stale-job recovery.** `checkAndRecoverOnStartup()` (`services/scheduler/scheduler.ts`)
+   runs once at the tail of `startCronScheduler()`. It reads `scheduler_run_log`, finds jobs
+   past their `STALE_THRESHOLDS` (`cron-incremental-prescription-refresh` 30 min,
+   `cron-daily-maintenance` 25 h, `cron-zalo-token-refresh` 5 h) and **re-fires them
+   immediately** so the box catches up instead of waiting for the next natural tick.
+   Confirm the three recovered jobs show a fresh `started_at` a minute or two after boot:
+   `SELECT job_name, MAX(started_at) FROM scheduler_run_log GROUP BY 1`.
+2. **Incremental crawl catch-up.** `cron-incremental-prescription-refresh` (every 5 min; also
+   the job step 1 re-fires). The activity gate + deep page budget (`maxPages: 100`, ≈2000 rows)
+   pulls every prescription created during the outage; each new one runs the F3
+   `handle-prescription-delivery` handler, which marks the event `done` and **enqueues an
+   `outbox_messages` row** (`enqueueOutbox`). The producer-side `notifications_enabled` gate
+   still applies — a muted clinic enqueues nothing. Confirm the crawl reached "now":
+   `SELECT max(first_synced_at) FROM vietmis_prescriptions`.
+3. **Reconciler.** `cron-reconciler` (every 30 min) derives any `prescription_delivery` event
+   the crawl landed a prescription for but never created (a crash between the prescription
+   upsert and the event create), and re-drives recently-`failed` events. Its candidate scan is
+   **bounded by `reconcile_watermark`** (seeded to the deploy timestamp on first read): it only
+   looks at prescriptions created at/after the watermark, so **it will NOT re-notify
+   prescriptions that predate the last watermark advance — a long outage does not spam
+   historical patients.** (The real idempotency backstop is `outbox_messages.dedup_key UNIQUE`;
+   the watermark only bounds how far back the scan reaches.) Confirm the watermark is advancing
+   and see the derived work land as pending outbox intents:
+   `SELECT value FROM workflow_state WHERE key='reconcile_watermark'` and
+   `SELECT count(*) FROM patient_workflow_events WHERE status='pending'`.
+4. **Outbox reaper.** `cron-outbox-reaper` (every 60 s) resets any row a mid-send crash left
+   `claimed` past the 10-min lease (`OUTBOX_CLAIM_TTL_MINUTES`) back to `pending` (attempts+1)
+   so the worker retries it. Confirm the stranded-claims count trends to 0:
+   `SELECT count(*) FROM outbox_messages WHERE status='claimed' AND claimed_at < now() - interval '10 minutes'`.
+5. **Outbox worker.** `cron-outbox-worker` (every 15 s) claims `pending` in batches
+   (`FOR UPDATE SKIP LOCKED`), sends via Zalo with backoff, marks `sent`; the unsendable is
+   dead-lettered (`dead`) and a dead-letter email fires. Confirm the queue drains — `pending`
+   falls, `sent` rises: `SELECT status, count(*) FROM outbox_messages GROUP BY 1`.
+
+### C.2 — What to check (is the backlog draining?)
+
+- **`pending` falling over successive minutes** — re-run the step-5 query a few times. A
+  shrinking `pending` bucket behind a ticking worker is healthy drain, not a fault.
+- **`dead` count + error categories** — `SELECT last_error->>'category', count(*) FROM outbox_messages WHERE status='dead' GROUP BY 1`.
+- **The `outbox-deadletter` health dimension** on `GET /health/report` (or `make prod-healthcheck-now`)
+  — this is the authoritative terminal-failure signal, distinct from `zalo-delivery` (a fail-rate).
+
+> **NOTE-8 — dead rows are TERMINAL, not auto-redriven.** Nothing in the system re-drives a
+> `dead` outbox row. In particular the reconciler will NOT rescue it: its event-existence check
+> sees the `prescription_delivery` event already exists, derives nothing, and never re-enqueues.
+> You **must act on the dead-letter email** — fix the root cause (burned token / ZBS quota or
+> billing / template registration), then re-enqueue or resolve at source. A `dead` bucket that
+> grows during recovery is real lost patient notifications, not drain that will clear itself.
+
+### C.3 — The ordering dependency
+
+The stages are strictly ordered: the crawl must **land** the prescriptions before the reconciler
+can **derive** their events, which must exist before the worker can **deliver** them — so a
+`pending` outbox backlog sitting behind a healthy, ticking worker is normal drain, not a fault.
+
+### C.4 — The at-least-once caveat (a few duplicates are expected)
+
+> A crash in the worker's send→commit window can re-send a message the patient already received:
+> delivery is documented **at-least-once, not exactly-once** (the ZBS `tracking_id` dedup hint is
+> unverified, and the local `zalo_messages` sent-ledger only closes the gap it can observe). After
+> a big recovery a **small number of duplicate notifications is expected, not a bug.** See the
+> `zalo-delivery` row in [table A](#a-alert--action) and
+> [`delivery-and-outbox.md` § "Delivery semantics"](../design/delivery-and-outbox.md#delivery-semantics).
+
+### C.5 — Follow-up note (metrics read enqueue, not send)
+
+> **Tracked follow-up.** `v_daily_messages` and the `notify-activity` + `zalo-delivery` health
+> dimensions still count `patient_workflow_events.status` — which **post-cutover means enqueued**
+> (`done` = the event was handed to the outbox), **not** actually sent by Zalo. The authoritative
+> "sent" signal is `zalo_messages` + `outbox_messages.status='sent'`. Until those metrics are
+> re-pointed at the real send-truth (a tracked follow-up), read them as enqueue-volume proxies and
+> trust the `outbox-deadletter` dimension for genuine delivery failure.
+
+### C.6 — ⚠ Single-writer invariant: replicas MUST stay 1
+
+> **NOTE-9 — never scale `backend-scheduler` past one replica.** A second replica double-sends
+> and double-alerts. The Zalo refresh_token is **single-use** (a second refresher burns it), the
+> reconciler has a candidate race, and dead-letter email dedup all assume a **single writer**. The
+> in-process job mutex (`tryAcquire`) is per-process — **it does NOT cross containers** — so a
+> second scheduler would run every cron in parallel: duplicate patient sends, duplicate dead-letter
+> emails, and a burned token. Any future scaling / HA change must preserve single-writer for
+> `backend-scheduler` (and must not set `ZALO_CAN_REFRESH_TOKENS` anywhere else — see table A
+> `zalo-token`).
