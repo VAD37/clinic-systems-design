@@ -6,7 +6,7 @@ import { insertSchedulerRun, getLastJobRun } from "./shared/db/scheduler-log";
 import { evaluateSchedulerLiveness, isRefreshWedged } from "./services/scheduler/liveness";
 import { ensureBucket } from "./services/db-sync/minio";
 import { logger, setDbLogger } from "./shared/logger";
-import { ensureOpsLogTable, insertOpsLog } from "./shared/db/ops-log";
+import { ensureOpsLogTable, grantOpsLogSink, insertOpsLog } from "./shared/db/ops-log";
 import { ensureMetricViews } from "./services/healthcheck/metrics";
 import { ensureOutboxTable } from "./shared/db/outbox";
 import { ensureReconcileWatermarkTable } from "./shared/db/workflow-state";
@@ -94,6 +94,16 @@ app.listen(port, () => {
     logger.info("scheduler", "ops_log severity sink wired");
   } catch (err) {
     logger.warn("scheduler", "ops_log ensure failed — severity DB sink disabled", { err: String(err) });
+  }
+
+  // Owner-side heal of the ops_log INSERT grant for backend-api (clinic_api). The table
+  // self-heals above, but the grant only landed at db:init — which `make prod-deploy`
+  // skips — so re-apply it here every boot. Runs as the DB owner (clinic_user); no-op
+  // when clinic_api is absent (dev). Non-fatal; the api sink degrades if it can't grant.
+  try {
+    await grantOpsLogSink();
+  } catch (err) {
+    logger.warn("scheduler", "ops_log grant heal failed — api severity sink may stay denied", { err: String(err) });
   }
 
   // Startup init — create the Phase E monitor SQL views. The scheduler runs as the

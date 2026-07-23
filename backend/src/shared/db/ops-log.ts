@@ -56,6 +56,30 @@ export async function ensureOpsLogTable(): Promise<void> {
 }
 
 /**
+ * Owner-side, boot-time heal of the ops_log INSERT grant for backend-api (clinic_api).
+ *
+ * The TABLE self-heals every boot (ensureOpsLogTable), but the GRANT historically only
+ * landed during db:init — and `make prod-deploy` restarts WITHOUT db:init. So a DB whose
+ * clinic_api role predates the grant (e.g. it was created before the grant line existed)
+ * never gets it, and backend-api's severity-sink INSERT stays silently denied forever.
+ * Mirror the table pattern: the scheduler (which connects as the DB OWNER, clinic_user)
+ * re-applies the idempotent grant on every boot so a redeploy alone heals it.
+ *
+ * MUST be called ONLY from the owner container (index-scheduler) — clinic_api can't GRANT.
+ * No-op when the clinic_api role is absent (dev without DB_API_PASSWORD). GRANTs are
+ * idempotent, so re-running is free. Unlike insertOpsLog this MAY throw — the caller
+ * wraps it in a boot try/catch and a failure only leaves the api sink as-was.
+ */
+export async function grantOpsLogSink(): Promise<void> {
+  const role = await query<{ ok: number }>(
+    `SELECT 1 AS ok FROM pg_catalog.pg_roles WHERE rolname = 'clinic_api'`,
+  );
+  if ((role.rowCount ?? 0) === 0) return; // no clinic_api role (dev) — nothing to grant
+  await query(`GRANT INSERT ON ops_log TO clinic_api`);
+  await query(`GRANT USAGE, SELECT ON SEQUENCE ops_log_id_seq TO clinic_api`);
+}
+
+/**
  * Write ONE ops_log row for a warn/error entry. info is filtered out here (not in
  * the logger, which forwards every level). Never throws and never logs on failure —
  * the log line is already on disk/console, and recursing into the logger would loop.

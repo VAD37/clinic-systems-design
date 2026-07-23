@@ -13,7 +13,7 @@ import { describe, test, expect, beforeAll, afterEach, afterAll } from "vitest";
 import { Client } from "pg";
 import { query, closePool } from "../../setup/helpers";
 import { config } from "../../../src/shared/config";
-import { ensureOpsLogTable, insertOpsLog, pruneOpsLog } from "../../../src/shared/db/ops-log";
+import { ensureOpsLogTable, grantOpsLogSink, insertOpsLog, pruneOpsLog } from "../../../src/shared/db/ops-log";
 
 // Unique per test file run so we never touch rows from other tests.
 const SVC = `optest-${Date.now()}`;
@@ -116,6 +116,14 @@ describe("ops_log severity sink (DB)", () => {
     }
 
     expect(await countRows()).toBe(1);
+  });
+
+  // Boot-time grant heal (owner path): mirrors the table self-heal so a redeploy that
+  // skips db:init still re-applies clinic_api's INSERT grant. Idempotent + safe to run
+  // whether or not the clinic_api role exists in the test DB, so it must never throw.
+  test("grantOpsLogSink no-ops when clinic_api absent, is idempotent when present", async () => {
+    await expect(grantOpsLogSink()).resolves.toBeUndefined();
+    await expect(grantOpsLogSink()).resolves.toBeUndefined();
   });
 
   test("warn and error persist a row; info does not", async () => {
