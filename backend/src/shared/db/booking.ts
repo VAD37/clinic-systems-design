@@ -13,10 +13,13 @@
  * retry/backoff/dead-letter; this module only shapes the durable intent.
  *
  * Idempotency (DB-as-source-of-truth checklist item 2): every dedup_key is built
- * from the PERSISTED appointment id returned by the upsert (`type:id:stage`), never
- * a per-request UUID. On a same-day rebook the upsert's DO UPDATE keeps the original
- * row id, so the dedup_key is stable and enqueueOutbox's ON CONFLICT (dedup_key) DO
- * NOTHING makes the second booking a no-op for the outbox.
+ * from the PERSISTED appointment id returned by the upsert PLUS the booking slot
+ * (scheduled_at epoch-ms) — `type:id:stage:slot`, never a per-request UUID. On a
+ * same-day rebook the upsert's DO UPDATE keeps the original row id but may change
+ * scheduled_at: an identical re-run keeps the same key (ON CONFLICT (dedup_key) DO
+ * NOTHING makes it a no-op), while a rebook to a NEW time yields a fresh key so the
+ * corrected patient confirm + admin notice are actually enqueued (Bug #3). See the
+ * slotKey comment in enqueueBookingConfirms for why the stale old-time row is kept.
  */
 
 import { buildDedupKey, enqueueOutbox } from "./outbox";
@@ -100,9 +103,11 @@ function formatVnTime(d: Date): string {
  *     the ZBS phone path),
  *   - one admin_notify oa_text row per active admin uid (channel 'oa').
  *
- * Every enqueue keys on the persisted `saved.id`, so a re-run (rebook, reconciler)
- * is a no-op via ON CONFLICT (dedup_key). Preserves today's "no phone → skip admin
- * notify" behaviour (admins can't call back an unactionable booking).
+ * Every enqueue keys on the persisted `saved.id` PLUS the booking slot, so an
+ * identical re-run (reconciler, same-time rebook) is a no-op via ON CONFLICT
+ * (dedup_key) while a same-day rebook to a NEW time re-notifies (Bug #3, see slotKey).
+ * Preserves today's "no phone → skip admin notify" behaviour (admins can't call back
+ * an unactionable booking).
  */
 export async function enqueueBookingConfirms(
   exec:      Queryable,
@@ -124,6 +129,17 @@ export async function enqueueBookingConfirms(
     return;
   }
 
+  // Fold the booking slot (scheduled_at as epoch-ms — timezone-free, byte-stable) into
+  // BOTH dedup keys (Bug #3). The upsert keeps the ORIGINAL appointment id on a same-day
+  // rebook, so an id-only key would collide with the stale old-time outbox row and ON
+  // CONFLICT (dedup_key) DO NOTHING would DROP the corrected rows — the patient's Zalo
+  // confirm would still show the old time and admins would never hear of the change. Keying
+  // on the slot means a genuine time change yields a NEW key (a fresh outbox row carrying
+  // the corrected time) while an identical re-run keeps the same key (idempotent no-op).
+  // Deliberate: a rebook RE-NOTIFIES; the stale old-time row is left as-is (not retracted)
+  // — one authoritative row per distinct booked time, superseded by the newest.
+  const slotKey = details.scheduled_at.getTime();
+
   // ── Patient scheduleConfirm (channel 'zbs' — softZaloIdentify gives no OA uid) ──
   // Dest = ORIGINAL patient phone. Debug send-reroute lives at single delivery seam
   // (services/delivery/debug-deliver.ts), NOT here → persisted outbox row always carries
@@ -141,7 +157,7 @@ export async function enqueueBookingConfirms(
   );
   await enqueueOutbox(
     {
-      dedupKey:      buildDedupKey("appointment", saved.id, "confirm"),
+      dedupKey:      buildDedupKey("appointment", saved.id, `confirm:${slotKey}`),
       aggregateType: "appointment",
       aggregateId:   saved.id,
       channel:       patientDest.zaloId ? "oa" : "zbs",
@@ -155,8 +171,9 @@ export async function enqueueBookingConfirms(
   // formatScheduleMessages packs the notice into ≤1800-char chunks; the old inline
   // path sent EACH chunk as a separate sendText. Mirror that here — joining the
   // chunks into one oa_text could exceed Zalo OA's ~2000-char single-message limit
-  // and dead-letter the whole notification. dedup_key = admin_notify:{id}:{uid}:{i}
-  // is stable per (uid, chunk), so a re-enqueue (rebook / reconciler) is a no-op.
+  // and dead-letter the whole notification. dedup_key = admin_notify:{id}:{uid}:{i}:{slot}
+  // is stable per (uid, chunk, slot), so an identical re-enqueue (reconciler / same-time
+  // rebook) is a no-op — but a rebook to a new time re-notifies via the new slot (Bug #3).
   const notice: AdminScheduleNotice = {
     customer_name:   details.customer_name,
     phone:           details.phone,
@@ -173,11 +190,11 @@ export async function enqueueBookingConfirms(
     // at single delivery seam (services/delivery/debug-deliver.ts): debug build log-skips
     // or reroutes admin_notify to override. Producer stays debug-agnostic (R1) — outbox
     // row = authoritative original-recipient state, dedup_key keyed on ORIGINAL admin uid
-    // + chunk index.
+    // + chunk index + booking slot.
     for (let i = 0; i < chunks.length; i++) {
       await enqueueOutbox(
         {
-          dedupKey:      buildDedupKey("admin_notify", saved.id, `${uid}:${i}`),
+          dedupKey:      buildDedupKey("admin_notify", saved.id, `${uid}:${i}:${slotKey}`),
           aggregateType: "admin_notify",
           aggregateId:   saved.id,
           channel:       "oa",

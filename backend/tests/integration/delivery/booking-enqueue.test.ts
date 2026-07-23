@@ -13,6 +13,8 @@ const ADMIN_A = "TESTADMIN99A";
 const ADMIN_B = "TESTADMIN99B";
 // Fixed test booker so afterEach can scope its cleanup. BN99/DT99-style test marker.
 const TEST_UID = "TESTUID99BOOKING";
+// The default booking slot, folded into every dedup_key (Bug #3 — scheduled_at epoch-ms).
+const SLOT_DEFAULT = new Date("2026-08-01T09:30:00+07:00").getTime();
 
 function sampleRow(overrides: Partial<MiniAppAppointmentInsert> = {}): MiniAppAppointmentInsert {
   return {
@@ -79,24 +81,24 @@ describe("booking producer — enqueue schedule-confirm + admin-notify in the ap
     expect(await countAppointments()).toBe(1);
 
     // Patient scheduleConfirm — exactly one appointment:{id}:confirm row, template payload.
-    expect(await countOutbox(`appointment:${saved.id}:confirm`)).toBe(1);
+    expect(await countOutbox(`appointment:${saved.id}:confirm:${SLOT_DEFAULT}`)).toBe(1);
     const confirm = await query<{ aggregate_type: string; channel: string; kind: string }>(
       `SELECT aggregate_type, channel, payload->>'kind' AS kind
          FROM outbox_messages WHERE dedup_key = $1`,
-      [`appointment:${saved.id}:confirm`],
+      [`appointment:${saved.id}:confirm:${SLOT_DEFAULT}`],
     );
     expect(confirm.rows[0]!.aggregate_type).toBe("appointment");
     expect(confirm.rows[0]!.channel).toBe("zbs");
     expect(confirm.rows[0]!.kind).toBe("template");
 
     // Admin fan-out — a short (single-chunk) notice → one :{uid}:0 oa_text row per uid.
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}:0`)).toBe(1);
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}:0`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}:0:${SLOT_DEFAULT}`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}:0:${SLOT_DEFAULT}`)).toBe(1);
     expect(await countAdminRows(saved.id)).toBe(2);
     const admin = await query<{ channel: string; kind: string }>(
       `SELECT channel, payload->>'kind' AS kind
          FROM outbox_messages WHERE dedup_key = $1`,
-      [`admin_notify:${saved.id}:${ADMIN_A}:0`],
+      [`admin_notify:${saved.id}:${ADMIN_A}:0:${SLOT_DEFAULT}`],
     );
     expect(admin.rows[0]!.channel).toBe("oa");
     expect(admin.rows[0]!.kind).toBe("oa_text");
@@ -112,7 +114,7 @@ describe("booking producer — enqueue schedule-confirm + admin-notify in the ap
     ).rejects.toThrow("forced rollback");
 
     expect(await countAppointments()).toBe(0);
-    expect(await countOutbox(`appointment:${row.id}:confirm`)).toBe(0);
+    expect(await countOutbox(`appointment:${row.id}:confirm:${SLOT_DEFAULT}`)).toBe(0);
     expect(await countAdminRows(row.id)).toBe(0);
   });
 
@@ -127,18 +129,50 @@ describe("booking producer — enqueue schedule-confirm + admin-notify in the ap
 
     // The upsert's DO UPDATE keeps the original row id → every dedup_key is stable.
     expect(second.id).toBe(first.id);
-    expect(await countOutbox(`appointment:${first.id}:confirm`)).toBe(1);
-    expect(await countOutbox(`admin_notify:${first.id}:${ADMIN_A}:0`)).toBe(1);
+    expect(await countOutbox(`appointment:${first.id}:confirm:${SLOT_DEFAULT}`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${first.id}:${ADMIN_A}:0:${SLOT_DEFAULT}`)).toBe(1);
     expect(await countAdminRows(first.id)).toBe(1);
     expect(await countAppointments()).toBe(1);
+  });
+
+  it("Bug #3: same-day rebook to a NEW time re-notifies — fresh confirm + admin rows on the new slot", async () => {
+    const NEW_TIME = new Date("2026-08-01T15:00:00+07:00"); // same VN day, different clock time
+    const SLOT_NEW = NEW_TIME.getTime();
+
+    const first = await withTransaction((c) =>
+      insertAppointmentWithConfirms(c, sampleRow(), [ADMIN_A]),
+    );
+    // Rebook the same user + same VN day to a DIFFERENT time — upsert keeps the row id.
+    const second = await withTransaction((c) =>
+      insertAppointmentWithConfirms(c, sampleRow({ scheduled_at: NEW_TIME, name: "Rebooked Later" }), [ADMIN_A]),
+    );
+    expect(second.id).toBe(first.id);
+    expect(await countAppointments()).toBe(1);
+
+    // Original-slot rows are LEFT AS-IS (stale by design — the rebook adds, never retracts)…
+    expect(await countOutbox(`appointment:${first.id}:confirm:${SLOT_DEFAULT}`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${first.id}:${ADMIN_A}:0:${SLOT_DEFAULT}`)).toBe(1);
+    // …and a NEW corrected-time row is enqueued for BOTH patient confirm and admin notice.
+    expect(await countOutbox(`appointment:${first.id}:confirm:${SLOT_NEW}`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${first.id}:${ADMIN_A}:0:${SLOT_NEW}`)).toBe(1);
+    // Two admin rows total for this appointment — one per distinct booked slot.
+    expect(await countAdminRows(first.id)).toBe(2);
+
+    // The new confirm row actually carries the corrected booking_time (15:00 VN), not the old.
+    const confirm = await query<{ booking_time: string }>(
+      `SELECT payload->'params'->>'booking_time' AS booking_time
+         FROM outbox_messages WHERE dedup_key = $1`,
+      [`appointment:${first.id}:confirm:${SLOT_NEW}`],
+    );
+    expect(confirm.rows[0]!.booking_time).toBe("15:00");
   });
 
   it("RISK-6: two active admins, single-chunk → two rows, idempotent on re-enqueue", async () => {
     const saved = await withTransaction((c) =>
       insertAppointmentWithConfirms(c, sampleRow(), [ADMIN_A, ADMIN_B]),
     );
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}:0`)).toBe(1);
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}:0`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}:0:${SLOT_DEFAULT}`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}:0:${SLOT_DEFAULT}`)).toBe(1);
     expect(await countAdminRows(saved.id)).toBe(2);
 
     // Re-enqueue with the SAME persisted id → ON CONFLICT (dedup_key) no-op, still 2.
@@ -168,10 +202,10 @@ describe("booking producer — enqueue schedule-confirm + admin-notify in the ap
     );
 
     // 2 uids × 2 chunks = 4 admin rows, keyed :{uid}:0 and :{uid}:1.
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}:0`)).toBe(1);
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}:1`)).toBe(1);
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}:0`)).toBe(1);
-    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}:1`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}:0:${SLOT_DEFAULT}`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_A}:1:${SLOT_DEFAULT}`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}:0:${SLOT_DEFAULT}`)).toBe(1);
+    expect(await countOutbox(`admin_notify:${saved.id}:${ADMIN_B}:1:${SLOT_DEFAULT}`)).toBe(1);
     expect(await countAdminRows(saved.id)).toBe(4);
   });
 
@@ -182,7 +216,7 @@ describe("booking producer — enqueue schedule-confirm + admin-notify in the ap
 
     // Appointment still persisted + 201-worthy, but nothing to ZBS/OA-send.
     expect(await countAppointments()).toBe(1);
-    expect(await countOutbox(`appointment:${saved.id}:confirm`)).toBe(0);
+    expect(await countOutbox(`appointment:${saved.id}:confirm:${SLOT_DEFAULT}`)).toBe(0);
     expect(await countAdminRows(saved.id)).toBe(0);
   });
 });
