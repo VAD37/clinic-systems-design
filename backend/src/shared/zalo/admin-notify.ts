@@ -10,11 +10,14 @@
  * success either way; failures (window expired, user blocked, etc.) come back
  * as ZaloApiError and are logged per-admin without blocking the others.
  *
- * Allowlist of recipient UIDs is hardcoded below. Changing it requires a
- * commit + redeploy — intentional, since this is a security-sensitive list
- * (we are sending raw patient contact info to these accounts).
+ * Allowlist of recipient UIDs is a SECRET/PII value — it is NOT hardcoded here
+ * (this repo is public). It is injected at runtime via the ZALO_ADMIN_ALLOWLIST
+ * env var and parsed in shared/config.ts (parseZaloAdmins). Changing it is a
+ * secrets edit (`make secrets-edit`) + redeploy. An unset/empty allowlist is a
+ * valid state — activeAdmins() returns [] and the fan-out is simply skipped.
  */
 
+import { config, type ZaloAdminEntry } from "../config";
 import { logger } from "../logger";
 import { sendText } from "./send";
 
@@ -22,42 +25,19 @@ const SVC = "zalo:admin-notify";
 
 // ── Admin allowlist ─────────────────────────────────────────────────────────
 //
-// OA-scoped Zalo user IDs (NOT the regular Zalo IDs). These are returned by
-// the OA's user/getlist or webhook events for users following this OA.
-// Shared OA ID across all entries: 1341741548753187671 (ph co xuong khop).
-//
-// Archive — keep entries here even when receivesNotifications=false, so we
-// have a record of who has been authorized historically.
+// OA-scoped Zalo user IDs (NOT the regular Zalo IDs), delivered via
+// config.zalo.admins. Shared OA ID across entries: 1341741548753187671.
 
-export interface ZaloAdmin {
-  name:                  string;
-  uid:                   string;
-  oaId:                  string;
-  receivesNotifications: boolean;
+export type ZaloAdmin = ZaloAdminEntry;
+
+/** The full parsed allowlist (active + archived). Empty if the env var is unset. */
+export function allAdmins(): readonly ZaloAdmin[] {
+  return config.zalo.admins;
 }
-
-export const ZALO_ADMINS: readonly ZaloAdmin[] = [
-  // Dev account — used for end-to-end smoke tests (npm run zalo:test-admin-notify).
-  // Kept in the allowlist so the CLI can still target it explicitly via --name=,
-  // but no longer receives production notifications.
-  {
-    name:                  "Admin (dev)",
-    uid:                   "0000000000000000000",
-    oaId:                  "1341741548753187671",
-    receivesNotifications: false,
-  },
-  // BS Xuan — production OA admin for "ph co xuong khop" clinic
-  {
-    name:                  "Clinic Admin",
-    uid:                   "0000000000000000001",
-    oaId:                  "1341741548753187671",
-    receivesNotifications: true,
-  },
-];
 
 /** Subset of admins who should currently receive notifications. */
 export function activeAdmins(): readonly ZaloAdmin[] {
-  return ZALO_ADMINS.filter((a) => a.receivesNotifications);
+  return config.zalo.admins.filter((a) => a.receivesNotifications);
 }
 
 // ── Notice payload ──────────────────────────────────────────────────────────

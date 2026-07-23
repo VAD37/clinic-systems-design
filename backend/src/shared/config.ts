@@ -101,6 +101,55 @@ const _logKeepFiles = ((): number => {
   return Number.isInteger(n) && n > 0 ? n : 5;
 })();
 
+// ── Zalo admin allowlist (SECRET / PII) ──────────────────────────────────────
+// OA-scoped recipient UIDs are patient-facing PII and MUST NOT be committed to
+// this public repo. They arrive as a single-line JSON array via the
+// ZALO_ADMIN_ALLOWLIST env var, injected in-memory by `sops exec-env` in prod
+// (never written to disk). Parsed + validated here field-by-field — no `as` on
+// external data. Any malformed input (bad JSON, non-array, bad entry) degrades to
+// an EMPTY allowlist rather than crashing boot or sending to a wrong UID. An empty
+// allowlist is a valid state: activeAdmins() → [] → the admin fan-out is skipped.
+export interface ZaloAdminEntry {
+  name:                  string;
+  uid:                   string;
+  oaId:                  string;
+  receivesNotifications: boolean;
+}
+
+// Type guard following the repo's safe-parse idiom (see index-api.ts isWorkingHours /
+// vietmis-http loadCachedCookies): validate an `unknown` field-by-field, never `as`
+// the whole external value into the target type.
+function isZaloAdminEntry(v: unknown): v is ZaloAdminEntry {
+  if (typeof v !== "object" || v === null) return false;
+  const r = v as Record<string, unknown>; // localized narrow for indexing only (repo idiom)
+  return (
+    typeof r["name"] === "string" && r["name"].trim() !== "" &&
+    typeof r["uid"]  === "string" && /^\d{10,20}$/.test(r["uid"]) &&
+    typeof r["oaId"] === "string" && /^\d{10,20}$/.test(r["oaId"]) &&
+    typeof r["receivesNotifications"] === "boolean"
+  );
+}
+
+/**
+ * Parse the ZALO_ADMIN_ALLOWLIST env var (single-line JSON array) into a validated
+ * allowlist. Pure — unit-tested in tests/unit/shared/parse-zalo-admins.test.ts.
+ * Malformed input (bad JSON, non-array) → []; individual malformed entries are
+ * dropped by the .filter guard. Never throws at import time.
+ */
+export function parseZaloAdmins(raw: string | undefined): ZaloAdminEntry[] {
+  if (raw === undefined || raw.trim() === "") return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(isZaloAdminEntry);
+}
+
+const _zaloAdmins = parseZaloAdmins(process.env["ZALO_ADMIN_ALLOWLIST"]);
+
 export const config = {
   app: {
     port: Number(optional("PORT", "3000")),
@@ -184,6 +233,9 @@ export const config = {
     appId:       () => required("ZALO_APP_ID"),
     secretKey:   () => required("ZALO_SECRET_KEY"),
     oaId:        () => required("ZALO_OA_ID"),
+    // OA-scoped admin recipient allowlist (SECRET/PII). Parsed once at boot from
+    // ZALO_ADMIN_ALLOWLIST (single-line JSON). Empty when unset. See parseZaloAdmins.
+    admins:      _zaloAdmins,
     apiBase:     optional("ZALO_API_BASE", "https://openapi.zalo.me"),
     zbsApiBase:  optional("ZALO_ZBS_API_BASE", "https://business.openapi.zalo.me"),
     secretsDir:  optional("ZALO_SECRETS_DIR", resolve(__dirname, "../../../.secrets")),

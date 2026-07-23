@@ -12,8 +12,29 @@ vi.mock("../../../src/shared/zalo/send", () => ({
   sendText: sendTextMock,
 }));
 
+// The allowlist now comes from config.zalo.admins (parsed from ZALO_ADMIN_ALLOWLIST),
+// which is empty in the test env. Inject a deterministic test allowlist by spreading
+// the real config (keeps logging.* etc. intact for the transitively-imported logger)
+// and overriding only zalo.admins.
+vi.mock("../../../src/shared/config", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../src/shared/config")>();
+  return {
+    ...actual,
+    config: {
+      ...actual.config,
+      zalo: {
+        ...actual.config.zalo,
+        admins: [
+          { name: "Admin (dev)",  uid: "0000000000000000000", oaId: "1341741548753187671", receivesNotifications: false },
+          { name: "Clinic Admin", uid: "0000000000000000001", oaId: "1341741548753187671", receivesNotifications: true  },
+        ],
+      },
+    },
+  };
+});
+
 import {
-  ZALO_ADMINS,
+  allAdmins,
   activeAdmins,
   formatScheduleMessages,
   notifyAdminsOfNewSchedule,
@@ -22,13 +43,13 @@ import {
 
 const ZALO_HARD_LIMIT = 2000;
 
-describe("admin allowlist", () => {
+describe("admin allowlist (driven by mocked config.zalo.admins)", () => {
   test("contains at least one active admin", () => {
     expect(activeAdmins().length).toBeGreaterThan(0);
   });
 
   test("every entry has uid + oaId + name", () => {
-    for (const a of ZALO_ADMINS) {
+    for (const a of allAdmins()) {
       expect(a.uid).toMatch(/^\d{10,}$/);
       expect(a.oaId).toMatch(/^\d{10,}$/);
       expect(a.name.trim().length).toBeGreaterThan(0);
@@ -36,13 +57,13 @@ describe("admin allowlist", () => {
   });
 
   test("Admin (dev) is in the list", () => {
-    const dung = ZALO_ADMINS.find((a) => a.name === "Admin (dev)");
+    const dung = allAdmins().find((a) => a.name === "Admin (dev)");
     expect(dung).toBeDefined();
     expect(dung?.uid).toBe("0000000000000000000");
   });
 
   test("activeAdmins() filters out receivesNotifications=false", () => {
-    const inactive = ZALO_ADMINS.filter((a) => !a.receivesNotifications);
+    const inactive = allAdmins().filter((a) => !a.receivesNotifications);
     const active   = activeAdmins();
     for (const a of inactive) {
       expect(active.find((x) => x.uid === a.uid)).toBeUndefined();

@@ -24,7 +24,7 @@
 
 import { getPool } from "../db/client";
 import {
-  ZALO_ADMINS,
+  allAdmins,
   notifyAdminsOfNewSchedule,
   type AdminScheduleNotice,
 } from "../shared/zalo/admin-notify";
@@ -53,16 +53,17 @@ function parseArgs(): Args {
 }
 
 function pickAdmin(args: Args): { uid: string; name: string } {
+  const admins = allAdmins();
   if (args.uid) {
-    const match = ZALO_ADMINS.find((a) => a.uid === args.uid);
-    if (!match) { console.error(`UID ${args.uid} is not in the ZALO_ADMINS allowlist. Refusing to send.`); process.exit(1); }
+    const match = admins.find((a) => a.uid === args.uid);
+    if (!match) { console.error(`UID ${args.uid} is not in the ZALO_ADMIN_ALLOWLIST. Refusing to send.`); process.exit(1); }
     return { uid: match.uid, name: match.name };
   }
   const targetName = args.name ?? DEFAULT_ADMIN_NAME;
-  const match = ZALO_ADMINS.find((a) => a.name === targetName);
+  const match = admins.find((a) => a.name === targetName);
   if (!match) {
-    console.error(`No admin named "${targetName}" in ZALO_ADMINS. Available:`);
-    for (const a of ZALO_ADMINS) console.error(`  - ${a.name} (uid=${a.uid})`);
+    console.error(`No admin named "${targetName}" in ZALO_ADMIN_ALLOWLIST. Available:`);
+    for (const a of admins) console.error(`  - ${a.name} (uid=${a.uid})`);
     process.exit(1);
   }
   return { uid: match.uid, name: match.name };

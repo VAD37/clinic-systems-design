@@ -4,10 +4,15 @@
 # Makefile handles Docker infrastructure + secrets only.
 # All app commands (test, crawl, migrate, scheduler) run from backend/:
 #   cd backend && npm run <script>
-# Local dev: Postgres/NocoDB/MinIO/Redis run via `npm run dev` against an
-# externally-provided database (see .env.dev). There is no dev compose stack.
+# Local dev: a LAN-only debug stack (Postgres/Redis/NocoDB/MinIO + backend-api +
+# backend-scheduler) runs via docker-compose.dev.yml — see the `dev-*` targets
+# below. It is BUILD_MODE=debug, isolated DB `clinic_dev`, and can never reach a
+# real patient (reroute) or prod (own volumes). Plain `.env.dev` supplies creds.
 
 COMPOSE_PROD = docker compose -f docker-compose.prod.yml
+# Dev stack: plaintext .env.dev feeds both ${...} interpolation and the backend
+# containers' env_file. No SOPS — dev secrets live unencrypted in the gitignored .env.dev.
+COMPOSE_DEV  = docker compose --env-file .env.dev -f docker-compose.dev.yml
 BACKEND      = cd backend &&
 
 # ── Secrets (SOPS + age) ─────────────────────────────────────────────────────
@@ -107,4 +112,43 @@ prod-backup-now:
 prod-healthcheck-now:
 	docker exec clinic_backend_api node dist/scripts/run-health-report.js
 
-.PHONY: secrets-encrypt secrets-edit prod-run prod-setup prod-up prod-down prod-deploy prod-deploy-api prod-cache-bust prod-backup-now prod-healthcheck-now
+# ── Dev / debug stack (docker-compose.dev.yml) ───────────────────────────────
+# LAN-only, BUILD_MODE=debug, isolated `clinic_dev` DB. Never touches prod or a
+# real patient. Requires a .env.dev (copy .env.example.dev and fill creds).
+
+# Build images + start the whole dev stack (db, redis, nocodb, minio, api, scheduler).
+dev-up:
+	$(COMPOSE_DEV) up -d --build
+
+# Stop the dev stack (keeps volumes → data persists across restarts).
+dev-down:
+	$(COMPOSE_DEV) down
+
+# Stop the dev stack AND delete its volumes (fresh DB next `dev-up`).
+dev-nuke:
+	$(COMPOSE_DEV) down -v
+
+# Tail logs for the whole stack (or one service: make dev-logs SVC=backend-scheduler).
+dev-logs:
+	$(COMPOSE_DEV) logs -f --tail=120 $(SVC)
+
+# Rebuild + recreate only the two backend containers after a code change
+# (tsx watch already hot-reloads source; use this only after a Dockerfile/dep change).
+dev-rebuild:
+	$(COMPOSE_DEV) up -d --build --no-deps backend-api backend-scheduler
+
+# Initialise the clinic_dev schema (runs inside the scheduler container: DB_HOST=db).
+dev-db-init:
+	$(COMPOSE_DEV) exec -T backend-scheduler npm run db:init
+
+# HTTP-only from-scratch ingestion (stub S4) — the dev stack has no Chromium, so
+# browser crawls won't run; this pulls patient/prescription data over HTTP.
+dev-crawl-bootstrap:
+	$(COMPOSE_DEV) exec -T backend-scheduler npm run crawler:http-bootstrap
+
+# Run the health report once inside the dev stack (console board; no email unless enabled).
+dev-healthcheck-now:
+	$(COMPOSE_DEV) exec -T backend-scheduler npm run healthcheck:once
+
+.PHONY: secrets-encrypt secrets-edit prod-run prod-setup prod-up prod-down prod-deploy prod-deploy-api prod-cache-bust prod-backup-now prod-healthcheck-now \
+	dev-up dev-down dev-nuke dev-logs dev-rebuild dev-db-init dev-crawl-bootstrap dev-healthcheck-now
