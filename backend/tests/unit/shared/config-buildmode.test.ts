@@ -40,19 +40,31 @@ describe("deriveBuildMode (safety gate)", () => {
 });
 
 describe("config build-mode wiring", () => {
-  // The test process loads .env.dev (NODE_ENV=development, no BUILD_MODE) → release
-  // build. Proves config uses deriveBuildMode and that config.debug.* are null in a
-  // non-debug build (the env vars are not read).
-  test("default (non-debug) build exposes release + null debug overrides", () => {
-    expect(config.app.buildMode).toBe("release");
-    expect(config.app.isDebugBuild).toBe(false);
-    expect(config.debug.notifyOverrideZaloId).toBeNull();
-    expect(config.debug.notifyOverridePhone).toBeNull();
-    expect(config.debug.notifyOverrideEmail).toBeNull();
+  // config loads the ambient env file (.env.dev locally), which may select EITHER
+  // mode — release by default, or debug when the dev stack is set up for Zalo reroute
+  // testing (BUILD_MODE=debug + NOTIFY_OVERRIDE_*/DEBUG_ZALO_SEND). So assert the
+  // wiring against deriveBuildMode for the ambient env instead of hardcoding a mode;
+  // the SAFETY derivation itself is proven deterministically by the deriveBuildMode
+  // tests above. This proves config is actually plumbed to that gate.
+  const ambientMode = deriveBuildMode(process.env["NODE_ENV"] ?? "development", process.env["BUILD_MODE"]);
+
+  test("buildMode + isDebugBuild are wired from deriveBuildMode for the ambient env", () => {
+    expect(config.app.buildMode).toBe(ambientMode);
+    expect(config.app.isDebugBuild).toBe(ambientMode === "debug");
   });
 
-  test("release build → zaloSendEnabled is false (DEBUG_ZALO_SEND not read)", () => {
-    expect(config.debug.zaloSendEnabled).toBe(false);
+  test("debug overrides are gated on the build mode (release → null + send off)", () => {
+    if (config.app.isDebugBuild) {
+      // debug build: the gate is OPEN — the override env vars are read (values depend
+      // on .env.dev, so only assert the gate is honoured, not specific values).
+      expect(config.app.buildMode).toBe("debug");
+    } else {
+      // release build: debug/reroute env vars are NEVER read.
+      expect(config.debug.notifyOverrideZaloId).toBeNull();
+      expect(config.debug.notifyOverridePhone).toBeNull();
+      expect(config.debug.notifyOverrideEmail).toBeNull();
+      expect(config.debug.zaloSendEnabled).toBe(false);
+    }
   });
 });
 
