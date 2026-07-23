@@ -2,7 +2,7 @@
  * handle-return-reminder.ts — Fires a return_reminder event.
  *
  * Sent 1 day before a patient's scheduled return visit (tái khám).
- * Uses the post-checkup care template (563759) — correct for post-prescription
+ * Uses the post-checkup care template (611468) — correct for post-prescription
  * patients, NOT the appointment-booking reminder (550633) which is for mini-app bookings.
  *
  * The handler durably captures the intent to notify: it marks the event 'done' and
@@ -110,7 +110,7 @@ export async function handleReturnReminder(
     });
     const dest = { phone: routed.phone ?? null, zaloId: routed.zaloId ?? null };
 
-    // Use postCheckup template (563759 — "Chăm Sóc & Thăm Hỏi Sức Khỏe") for post-prescription
+    // Use postCheckup template (611468 — "Chăm Sóc & Thăm Hỏi Sức Khỏe") for post-prescription
     // return reminders. appointmentReminder (550633) is reserved for mini-app booking reminders.
     const templateParams = buildFollowupTemplateParams(
       event.client_full_name,

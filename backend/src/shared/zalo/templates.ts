@@ -22,10 +22,10 @@ import { logger } from "../logger";
 
 /** Hardcoded ZBS template IDs. Empty string = not yet registered → sends will be skipped. */
 export const TEMPLATE_ID = {
-  examConfirm:         "563442",
-  postCheckup:         "563759",
+  examConfirm:         "611469",
+  postCheckup:         "611468",
   appointmentReminder: "", // TODO: register template and fill ID
-  scheduleConfirm:     "565519",
+  scheduleConfirm:     "611467",
 } as const;
 
 // ── Recipient ────────────────────────────────────────────────────────────────
@@ -38,7 +38,7 @@ export interface ZaloRecipient {
 // ── Param types ──────────────────────────────────────────────────────────────
 
 /**
- * ID mẫu ZBS 563442 — "Thông Báo Sau Khám"
+ * ID mẫu ZBS 611469 — "Thông Báo Sau Khám"
  *
  * Template body:
  *   Bệnh nhân: <customer_name>
@@ -54,7 +54,7 @@ export interface ExamConfirmParams extends Record<string, unknown> {
 }
 
 /**
- * ID mẫu ZBS 563759 — "Chăm Sóc & Thăm Hỏi Sức Khỏe"
+ * ID mẫu ZBS 611468 — "Chăm Sóc & Thăm Hỏi Sức Khỏe"
  *
  * Template body:
  *   Xin chào <customer_name>. Bạn có lịch hẹn tái khám ngày <next_date>.
@@ -85,7 +85,7 @@ export interface AppointmentReminderParams extends Record<string, unknown> {
 }
 
 /**
- * ID mẫu ZBS 565519 — "Xác nhận đặt lịch hẹn khám"
+ * ID mẫu ZBS 611467 — "Xác nhận đặt lịch hẹn khám"
  *
  * Template body (planned):
  *   Lịch hẹn của <customer_name> vào ngày <booking_date> lúc <booking_time> đã được xác nhận.
@@ -172,7 +172,7 @@ async function dispatch(
 
 /**
  * Send exam confirmation after a patient visit.
- * ZBS template 563442 — "Thông Báo Sau Khám"
+ * ZBS template 611469 — "Thông Báo Sau Khám"
  *
  * Prefers UID delivery if recipient.zaloId is provided.
  * Throws if any required field is null or empty.
@@ -182,13 +182,13 @@ export async function sendExamConfirm(
   params:    ExamConfirmParams,
 ): Promise<string> {
   const p = formatDateFields(params, ["next_date"]);
-  assertAllFields(p, "ExamConfirm/563442");
+  assertAllFields(p, "ExamConfirm/611469");
   return dispatch(recipient, TEMPLATE_ID.examConfirm, p);
 }
 
 /**
  * Send post-checkup health follow-up message.
- * ZBS template 563759 — "Chăm Sóc & Thăm Hỏi Sức Khỏe"
+ * ZBS template 611468 — "Chăm Sóc & Thăm Hỏi Sức Khỏe"
  *
  * Prefers UID delivery if recipient.zaloId is provided.
  * Throws if any required field is null or empty.
@@ -198,7 +198,7 @@ export async function sendPostCheckup(
   params:    PostCheckupParams,
 ): Promise<string> {
   const p = formatDateFields(params, ["next_date", "date"]);
-  assertAllFields(p, "PostCheckup/563759");
+  assertAllFields(p, "PostCheckup/611468");
   return dispatch(recipient, TEMPLATE_ID.postCheckup, p);
 }
 
@@ -220,7 +220,7 @@ export async function sendAppointmentReminder(
 
 /**
  * Send schedule confirmation after booking.
- * ZBS template 565519 — "Xác nhận đặt lịch hẹn khám"
+ * ZBS template 611467 — "Xác nhận đặt lịch hẹn khám"
  *
  * Prefers UID delivery if recipient.zaloId is provided.
  * Throws if any required field is null or empty.
@@ -230,6 +230,6 @@ export async function sendScheduleConfirm(
   params:    ScheduleConfirmParams,
 ): Promise<string> {
   const p = formatDateFields(params, ["booking_date"]);
-  assertAllFields(p, "ScheduleConfirm/565519");
+  assertAllFields(p, "ScheduleConfirm/611467");
   return dispatch(recipient, TEMPLATE_ID.scheduleConfirm, p);
 }

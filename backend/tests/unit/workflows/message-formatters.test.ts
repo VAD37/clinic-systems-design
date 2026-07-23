@@ -111,7 +111,7 @@ describe("formatPostCheckup", () => {
 
 // ── buildFollowupTemplateParams (F2 — empty-string DATE fields breaking ZBS -1124) ──
 //
-// ZBS template 563759 ("Chăm Sóc & Thăm Hỏi Sức Khỏe") declares both `next_date`
+// ZBS template 611468 ("Chăm Sóc & Thăm Hỏi Sức Khỏe") declares both `next_date`
 // and `date` as type-11 DATE — empty string fails with -1124 "Parameter has invalid
 // format". Same class of bug we just fixed in handle-prescription-delivery.
 

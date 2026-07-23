@@ -27,7 +27,7 @@ import type { ZaloRawResponse }                from "../shared/zalo/errors";
 
 const TEMPLATES = {
   // ── Prescription delivery notification ───────────────────────────────
-  // ZBS template 563442 — "Thông Báo Sau Khám" (registered)
+  // ZBS template 611469 — "Thông Báo Sau Khám" (registered)
   examConfirm: {
     template_name: "Thông Báo Sau Khám",
     template_type: 1,
@@ -55,7 +55,7 @@ const TEMPLATES = {
   },
 
   // ── Post-checkup follow-up ────────────────────────────────────────────
-  // ZBS template 563759 — "Chăm Sóc & Thăm Hỏi Sức Khỏe" (registered)
+  // ZBS template 611468 — "Chăm Sóc & Thăm Hỏi Sức Khỏe" (registered)
   postCheckup: {
     template_name: "Theo dõi sau tái khám",
     template_type: 1,
@@ -70,7 +70,7 @@ const TEMPLATES = {
   },
 
   // ── Schedule confirmation (mini app bookings) ─────────────────────────
-  // ZBS template 565519 — "Xác nhận đặt lịch hẹn khám" (registered)
+  // ZBS template 611467 — "Xác nhận đặt lịch hẹn khám" (registered)
   scheduleConfirm: {
     template_name: "Xác nhận đặt lịch hẹn khám",
     template_type: 1,

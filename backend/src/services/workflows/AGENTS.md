@@ -63,8 +63,8 @@ All sends go through ZBS templates (paid). Template IDs hardcoded in `shared/zal
 
 | Workflow type | Template name | ID |
 |---|---|---|
-| `examConfirm` | "Thông Báo Sau Khám" | 563442 |
-| `postCheckup` | "Chăm Sóc & Thăm Hỏi Sức Khỏe" | 563759 |
+| `examConfirm` | "Thông Báo Sau Khám" | 611469 |
+| `postCheckup` | "Chăm Sóc & Thăm Hỏi Sức Khỏe" | 611468 |
 | `appointmentReminder` | "Nhắc lịch khám trước 1 ngày v2" | (unregistered) |
 
 Recipient routing (`shared/zalo/templates.ts:dispatch`):

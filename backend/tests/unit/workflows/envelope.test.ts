@@ -18,7 +18,7 @@ describe("buildTemplatePayload", () => {
       { customer_name: "A", id: "DT1", doctor_name: "BS", next_date: "01/03/2026" },
     );
     expect(p.kind).toBe("template");
-    expect(p.templateId).toBe("563442");
+    expect(p.templateId).toBe("611469");
     expect(p.params.next_date).toBe("01/03/2026");
   });
 
@@ -33,7 +33,7 @@ describe("buildTemplatePayload", () => {
       "postCheckup",
       { customer_name: "B" },
     );
-    expect(p.templateId).toBe("563759");
+    expect(p.templateId).toBe("611468");
     expect(p.recipient).toEqual({ phone: null, zaloId: "uid-9" });
   });
 });

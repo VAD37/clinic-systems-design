@@ -11,7 +11,7 @@ import { sendExamConfirm, sendPostCheckup } from "../../src/shared/zalo/template
 const TEST_PHONE = "0900000000";
 
 describe("ZBS template send", () => {
-  test("sendExamConfirm → 563442", async () => {
+  test("sendExamConfirm → 611469", async () => {
     const msgId = await sendExamConfirm(TEST_PHONE, {
       customer_name: "Nguyễn Văn A",
       id:            "DT260407001",
@@ -22,7 +22,7 @@ describe("ZBS template send", () => {
     console.log(`  ✓ examConfirm sent, msg_id=${msgId}`);
   });
 
-  test("sendPostCheckup → 563759", async () => {
+  test("sendPostCheckup → 611468", async () => {
     const msgId = await sendPostCheckup(TEST_PHONE, {
       customer_name: "Nguyễn Văn A",
       time_passed:   "1 tuần",

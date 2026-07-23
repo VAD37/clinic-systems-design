@@ -8,8 +8,8 @@
  *   cd backend && npx tsx src/scripts/zalo-send.ts --action=<action> [options]
  *
  * Actions:
- *   --action=exam-confirm   Send "Thông Báo Sau Khám" (template 563442)
- *   --action=post-checkup   Send "Chăm Sóc & Thăm Hỏi Sức Khỏe" (template 563759)
+ *   --action=exam-confirm   Send "Thông Báo Sau Khám" (template 611469)
+ *   --action=post-checkup   Send "Chăm Sóc & Thăm Hỏi Sức Khỏe" (template 611468)
  *
  * Options:
  *   --phone=<number>          Recipient phone (required, any Vietnamese format)
@@ -83,7 +83,7 @@ async function actionExamConfirm(recipient: ZaloRecipient): Promise<void> {
     next_date:     requireDateArg("next-date"),
   };
 
-  console.log("\n── Sending Thông Báo Sau Khám (563442)...");
+  console.log("\n── Sending Thông Báo Sau Khám (611469)...");
   console.log(`  Recipient: ${recipient.zaloId ? `uid=${recipient.zaloId}` : `phone=${recipient.phone}`}`);
   console.log(`  Params:`, params);
 
@@ -101,7 +101,7 @@ async function actionPostCheckup(recipient: ZaloRecipient): Promise<void> {
     id:            requireArg("id"),
   };
 
-  console.log("\n── Sending Chăm Sóc & Thăm Hỏi Sức Khỏe (563759)...");
+  console.log("\n── Sending Chăm Sóc & Thăm Hỏi Sức Khỏe (611468)...");
   console.log(`  Recipient: ${recipient.zaloId ? `uid=${recipient.zaloId}` : `phone=${recipient.phone}`}`);
   console.log(`  Params:`, params);
 

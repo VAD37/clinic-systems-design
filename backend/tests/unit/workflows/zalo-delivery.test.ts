@@ -99,7 +99,7 @@ describe("defaultZaloSend — F3: rejects empty template params", () => {
     expect(result).toBe("fake-msg-id");
     expect(mockSendTemplate).toHaveBeenCalledTimes(1);
     expect(mockSendTemplate).toHaveBeenCalledWith(
-      "+84900000000", "563442", VALID_PARAMS,
+      "+84900000000", "611469", VALID_PARAMS,
     );
   });
 

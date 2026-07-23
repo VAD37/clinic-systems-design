@@ -158,7 +158,7 @@ describe("producers-enqueue (F3)", () => {
     expect(ob.rows[0]!.status).toBe("pending");
     expect(ob.rows[0]!.kind).toBe("template");
     expect(ob.rows[0]!.channel).toBe("zbs");        // phone present, no zaloId → ZBS
-    expect(ob.rows[0]!.template_id).toBe("563442"); // examConfirm
+    expect(ob.rows[0]!.template_id).toBe("611469"); // examConfirm
 
     const evStatus = await query<{ status: string }>(
       "SELECT status FROM patient_workflow_events WHERE id = $1",

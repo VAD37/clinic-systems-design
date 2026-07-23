@@ -23,9 +23,9 @@ const ZBS_DATE_PARAMS = ["next_date", "date"] as const;
 /**
  * Maps the workflow-level template name to a registered ZBS template ID.
  * Mirrors TEMPLATE_ID keys in shared/zalo/templates.ts.
- *   "examConfirm" — prescription notification (563442)
+ *   "examConfirm" — prescription notification (611469)
  *   "reminder"    — 1-day appointment reminder (appointmentReminder, empty until registered)
- *   "postCheckup" — 3-day post-exam follow-up  (563759)
+ *   "postCheckup" — 3-day post-exam follow-up  (611468)
  */
 export type TemplateType = "examConfirm" | "reminder" | "postCheckup";
 
