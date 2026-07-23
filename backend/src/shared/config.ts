@@ -59,6 +59,35 @@ export function deriveBuildMode(
 
 const nodeEnv = optional("NODE_ENV", "development");
 
+/**
+ * Prod fail-loud gate (SAFETY, R6). Prod deploy w/ ANY debug/reroute env var =
+ * dangerous misconfig — stray debug leftover could silence/misroute real patient sends.
+ * Under NODE_ENV=production, presence of any → THROW at config load → container refuses
+ * boot, not silent revert (old fail-safe). Pure → unit-test w/ synthetic env map.
+ * Non-prod never gated here (release build ignores vars: deriveBuildMode + config.debug
+ * null-gate below). "Present" = non-empty; BUILD_MODE offends only when exactly "debug".
+ */
+export function assertNoDebugEnvInProd(
+  nodeEnvRaw: string,
+  env: Record<string, string | undefined>,
+): void {
+  if (nodeEnvRaw.trim().toLowerCase() !== "production") return;
+  const offenders: string[] = [];
+  if (env["BUILD_MODE"]?.trim() === "debug") offenders.push("BUILD_MODE=debug");
+  for (const key of ["NOTIFY_OVERRIDE_ZALO_ID", "NOTIFY_OVERRIDE_PHONE", "NOTIFY_OVERRIDE_EMAIL", "DEBUG_ZALO_SEND"]) {
+    if ((env[key] ?? "").trim() !== "") offenders.push(key);
+  }
+  if (offenders.length > 0) {
+    throw new Error(
+      `[config] SAFETY: NODE_ENV=production must carry no debug/reroute env vars, ` +
+        `but found: ${offenders.join(", ")}. A production build must never enable the ` +
+        `debug send-reroute. Remove these from the prod environment (they belong only ` +
+        `in a debug build outside production).`,
+    );
+  }
+}
+assertNoDebugEnvInProd(nodeEnv, process.env);
+
 // SAFETY-CRITICAL: a release build ignores every debug/reroute setting even when
 // the env var is present. NODE_ENV=production forces "release" (see deriveBuildMode);
 // debug is opt-in only outside prod. Everything under config.debug stays null in
@@ -160,16 +189,22 @@ export const config = {
     isDebugBuild: _isDebugBuild,
   },
 
-  // Debug reroute (SAFETY GATE). Populated ONLY in a debug build — in release
-  // (always the case under NODE_ENV=production) every value is null and the env
-  // vars are not even read, so a stray NOTIFY_OVERRIDE_* in a prod env is inert.
-  // Consumed by shared/notify-route.ts to redirect an outbound send to a dev
-  // destination so a cloned-prod DB can be exercised without messaging a real
-  // patient. Never affects release behaviour.
+  // Debug send-reroute (SAFETY GATE). Populated ONLY in debug build — in release (always
+  // under NODE_ENV=production) every override null + zaloSendEnabled false, env vars not
+  // even read → stray NOTIFY_OVERRIDE_* / DEBUG_ZALO_SEND in non-prod release env inert
+  // (under NODE_ENV=production assertNoDebugEnvInProd already threw). Consumed by
+  // services/delivery/debug-deliver.ts at single send seam:
+  //   - zaloSendEnabled false (default) → debug build LOGS intended send, NO network call;
+  //   - zaloSendEnabled true → send goes out but DEST REPLACED by override → cloned-prod DB
+  //     exercised, never reaches real patient. Never affects release, never touches DB row —
+  //     outbox_messages always persists original recipient.
   debug: {
     notifyOverrideZaloId: _isDebugBuild ? (process.env["NOTIFY_OVERRIDE_ZALO_ID"]?.trim() || null) : null,
     notifyOverridePhone:  _isDebugBuild ? (process.env["NOTIFY_OVERRIDE_PHONE"]?.trim()  || null) : null,
     notifyOverrideEmail:  _isDebugBuild ? (process.env["NOTIFY_OVERRIDE_EMAIL"]?.trim()  || null) : null,
+    // Debug-only "actually send" switch. Default false: debug build logs + skips network.
+    // Honoured only in debug build; false every release build.
+    zaloSendEnabled:      _isDebugBuild ? (process.env["DEBUG_ZALO_SEND"] === "true") : false,
   },
 
   // Structured-logger file rotation (shared/logger.ts). app.log rolls at maxBytes,

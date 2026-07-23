@@ -23,8 +23,6 @@ import { buildDedupKey, enqueueOutbox } from "./outbox";
 import { buildTemplatePayload, buildOaTextPayload } from "../zalo/outbox-envelope";
 import { activeAdmins, formatScheduleMessages } from "../zalo/admin-notify";
 import type { AdminScheduleNotice } from "../zalo/admin-notify";
-import { config } from "../config";
-import { routeRecipient } from "../notify-route";
 import { logger } from "../logger";
 import type { Queryable } from "../../db/client";
 import type { MiniAppAppointmentInsert } from "../schema";
@@ -127,15 +125,10 @@ export async function enqueueBookingConfirms(
   }
 
   // ── Patient scheduleConfirm (channel 'zbs' — softZaloIdentify gives no OA uid) ──
-  // Debug-only recipient reroute (inert in release: config.debug.* are null, so
-  // routeRecipient passes the real { phone, zaloId:null } through unchanged and the
-  // channel stays 'zbs'). Swaps only the DESTINATION — the dedup_key stays keyed on
-  // the persisted saved.id, never on `routed.*`, so idempotency is unaffected.
-  const routedPatient = routeRecipient(
-    { phone: details.phone, zaloId: null },
-    { zaloId: config.debug.notifyOverrideZaloId, phone: config.debug.notifyOverridePhone },
-  );
-  const patientDest = { phone: routedPatient.phone ?? null, zaloId: routedPatient.zaloId ?? null };
+  // Dest = ORIGINAL patient phone. Debug send-reroute lives at single delivery seam
+  // (services/delivery/debug-deliver.ts), NOT here → persisted outbox row always carries
+  // real recipient (R1).
+  const patientDest = { phone: details.phone, zaloId: null as string | null };
   const patientPayload = buildTemplatePayload(
     patientDest,
     "scheduleConfirm",
@@ -175,46 +168,21 @@ export async function enqueueBookingConfirms(
   const chunks = formatScheduleMessages(notice);
 
   for (const uid of adminUids) {
-    // ── Debug-only recipient reroute (A2) ───────────────────────────────────────
-    // A debug/dev stack must NEVER contact the real clinic admin: worker.ts decideGate
-    // deliberately does NOT gate admin_notify (it sends regardless of
-    // notifications_enabled), so rerouting the DESTINATION is the only safe control. In
-    // a debug build every admin destination collapses to the override, so a cloned-prod
-    // booking's real patient PII can never reach the real doctor's Zalo. Inert in
-    // release: config.debug.* are null, routeRecipient passes the real admin uid through
-    // unchanged and the channel stays 'oa'. Swaps ONLY the destination — the dedup_key
-    // below stays keyed on the ORIGINAL admin uid + chunk index (never on the routed
-    // destination), so idempotency is unaffected even when N admins all reroute to one
-    // override (each row keeps its own original-uid key → no collision).
-    const routedAdmin = routeRecipient(
-      { zaloId: uid },
-      { zaloId: config.debug.notifyOverrideZaloId, phone: config.debug.notifyOverridePhone },
-    );
-    const adminDest = { phone: routedAdmin.phone ?? null, zaloId: routedAdmin.zaloId ?? null };
-    const channel = adminDest.zaloId ? "oa" : "zbs";
-
-    // The admin notice is an OA free-text message (oa_text requires an OA uid). A debug
-    // override that sets ONLY a phone (no zaloId) leaves no valid OA target once
-    // routeRecipient has REPLACED the real admin uid — so there is nothing safe to send.
-    // Skip rather than enqueue a guaranteed-dead row OR fall back to the real admin.
-    // Never fires in release (adminDest.zaloId === uid) or under a zaloId override.
-    if (!adminDest.zaloId) {
-      logger.warn(SVC, "Debug override has no zaloId — skipping admin_notify (oa_text needs an OA uid)", {
-        appointment_id: saved.id,
-        original_uid:   uid,
-      });
-      continue;
-    }
-
+    // Dest = ORIGINAL admin uid (channel 'oa' — admin notice is OA free-text, needs OA
+    // uid). "debug/dev stack must NEVER contact real clinic admin" protection now lives
+    // at single delivery seam (services/delivery/debug-deliver.ts): debug build log-skips
+    // or reroutes admin_notify to override. Producer stays debug-agnostic (R1) — outbox
+    // row = authoritative original-recipient state, dedup_key keyed on ORIGINAL admin uid
+    // + chunk index.
     for (let i = 0; i < chunks.length; i++) {
       await enqueueOutbox(
         {
           dedupKey:      buildDedupKey("admin_notify", saved.id, `${uid}:${i}`),
           aggregateType: "admin_notify",
           aggregateId:   saved.id,
-          channel,
+          channel:       "oa",
           templateId:    null,
-          payload:       buildOaTextPayload(adminDest.zaloId, chunks[i]!),
+          payload:       buildOaTextPayload(uid, chunks[i]!),
         },
         exec,
       );

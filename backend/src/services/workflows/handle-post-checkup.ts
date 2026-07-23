@@ -13,9 +13,7 @@
  */
 
 import { query, withTransaction }         from "../../db/client";
-import { config }                         from "../../shared/config";
 import { logger }                         from "../../shared/logger";
-import { routeRecipient }                 from "../../shared/notify-route";
 import {
   markEventRunning,
   markEventDone,
@@ -83,15 +81,10 @@ export async function handlePostCheckup(
       return;
     }
 
-    // ── Debug-only recipient reroute (inert in release: config.debug.* are null,
-    //    so routeRecipient passes the real recipient through unchanged). Swaps only
-    //    the DESTINATION — the dedup_key stays keyed on (prescription_code,
-    //    event_type), never on `routed.*`. ─────────────────────────────────────
-    const routed = routeRecipient(recipient, {
-      zaloId: config.debug.notifyOverrideZaloId,
-      phone:  config.debug.notifyOverridePhone,
-    });
-    const dest = { phone: routed.phone ?? null, zaloId: routed.zaloId ?? null };
+    // ── Dest = ORIGINAL patient. Debug send-reroute lives at single delivery seam
+    //    (services/delivery/debug-deliver.ts), NOT here → persisted outbox row always
+    //    carries real recipient (R1). ────────────────────────────────────────────
+    const dest = { phone: recipient.phone ?? null, zaloId: recipient.zaloId ?? null };
 
     const templateParams = buildFollowupTemplateParams(
       event.client_full_name,

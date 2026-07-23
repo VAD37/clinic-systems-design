@@ -46,6 +46,7 @@ import type { OutboxAggregateType } from "../../shared/schema";
 import { sendAlertEmail } from "../healthcheck/notify";
 import type { RenderedEmail } from "../healthcheck/render";
 import { defaultDeliver, type SendFn } from "./deliver";
+import { makeDebugDeliver } from "./debug-deliver";
 
 const SVC = "delivery:worker";
 
@@ -309,7 +310,17 @@ export function decideGate(aggregateType: OutboxAggregateType, state: OutboxGate
 export async function runOutboxDrainOnce(
   deps: { deliver?: SendFn; batchSize?: number } = {},
 ): Promise<{ sent: number; retried: number; dead: number; skipped: number; gated: number; deferred: number }> {
-  const deliver = deps.deliver ?? defaultDeliver;
+  // Default deliver wrapped in debug send-reroute gate (SAFETY): debug build logs-and-skips
+  // (or reroutes to override) → cloned-prod DB never msgs real patient. Inert in release
+  // (makeDebugDeliver returns inner fn unchanged). Test-injected deliver stays UNWRAPPED —
+  // tests target gate directly in delivery/debug-deliver.test.ts.
+  const deliver =
+    deps.deliver ??
+    makeDebugDeliver(defaultDeliver, {
+      isDebugBuild: config.app.isDebugBuild,
+      sendEnabled: config.debug.zaloSendEnabled,
+      override: { zaloId: config.debug.notifyOverrideZaloId, phone: config.debug.notifyOverridePhone },
+    });
   const batchSize = deps.batchSize ?? config.outbox.batchSize;
   const { maxAttempts, backoffBaseMs, backoffCapMs } = config.outbox;
   const sendTimeoutMs = config.zalo.sendTimeoutMs;
