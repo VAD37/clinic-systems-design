@@ -61,9 +61,11 @@ describe("booking producer — enqueue schedule-confirm + admin-notify in the ap
 
   afterEach(async () => {
     // Remove outbox rows first (they reference the appointment id), then appointments.
+    // aggregate_id is TEXT (generic) but miniapp_appointments.id is UUID — cast the UUID
+    // side to text so Postgres has a text = text operator (no implicit text = uuid).
     await query(
       `DELETE FROM outbox_messages
-        WHERE aggregate_id IN (SELECT id FROM miniapp_appointments WHERE zalo_user_id = $1)`,
+        WHERE aggregate_id IN (SELECT id::text FROM miniapp_appointments WHERE zalo_user_id = $1)`,
       [TEST_UID],
     );
     await query("DELETE FROM miniapp_appointments WHERE zalo_user_id = $1", [TEST_UID]);
