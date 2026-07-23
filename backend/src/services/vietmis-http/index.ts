@@ -27,7 +27,7 @@ import type {
 } from "../../shared/schema";
 
 import { VietmisSession, serializeCookies, type CookieLike } from "./session";
-import { httpPostForm, type HttpContext } from "./http-client";
+import { httpPostForm, httpGetBinary, type HttpContext } from "./http-client";
 import { httpLogin } from "./http-login";
 import { fetchActivities, type ActivityTab } from "./activity";
 import { fetchPatientProfile, type PatientListDates } from "./patient";
@@ -200,6 +200,16 @@ export class VietmisClient {
   }
 
   /**
+   * GET a patient asset (profile image / attached file) as raw bytes over the
+   * authenticated session — browser-free, re-authenticating once on cookie
+   * expiry. `urlOrPath` may be an absolute URL (image URLs are) or a
+   * site-relative download path (attachment paths are).
+   */
+  fetchAsset(urlOrPath: string): Promise<Buffer> {
+    return this.withReauth((ctx) => httpGetBinary(ctx, urlOrPath));
+  }
+
+  /**
    * Collect prescription-list rows across pages via HTTP viewstate pagination.
    * Newest-first (site default); dedupes by prescription code. Bounded by
    * maxPages (default 10) and optional maxRows.
@@ -299,6 +309,7 @@ export {
   type HttpContext,
   httpGetHtml,
   httpPostForm,
+  httpGetBinary,
   looksLikeLoginHtml,
   DEFAULT_USER_AGENT,
 } from "./http-client";

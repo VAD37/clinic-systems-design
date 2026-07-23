@@ -38,6 +38,7 @@ import { runIntegrityCheck } from "./integrity-check";
 import { syncMedicinesFromList, migrateMedicineDetails } from "./medicines";
 import { writeOnePatientProfile, writeOnePrescription } from "./single";
 import { runHttpBootstrap, type HttpBootstrapDeps } from "./http-bootstrap";
+import { syncPatientFilesHttp, defaultHttpPatientFilesDeps } from "./http-patient-files";
 
 // ── Arg parser ────────────────────────────────────────────────────────────────
 
@@ -157,9 +158,12 @@ async function migrateAllMedicineDetails(): Promise<void> {
  * opened here (no getBrowserContext/getLoggedInPage) and no new write path is
  * added — re-running restores hard-deleted rows without creating duplicates.
  *
- * Limitations (kept on the browser path): no patient-list scout enumeration
- * (patients are found only via the prescription list) and no image/file
- * downloads (profile write core only). See docs/services/crawler.md.
+ * Patient images + attached files ARE synced here — over HTTP, no browser:
+ * they are plain cookie-authenticated vietmis URLs, so `syncPatientFilesHttp`
+ * fetches the bytes via the same client and uploads them to MinIO with the
+ * usual change-detection. The only limitation kept on the browser path is
+ * patient-list scout enumeration (patients are found only via the prescription
+ * list). See docs/services/crawler.md.
  */
 async function httpBootstrap(): Promise<void> {
   const argv        = parseArgv();
@@ -168,13 +172,17 @@ async function httpBootstrap(): Promise<void> {
 
   await runService("http-bootstrap", async () => {
     const client = createVietmisClient();
+    // Browser-free asset downloader: fetch image/file bytes over the client's
+    // authenticated session and upload straight to MinIO.
+    const fileDeps = defaultHttpPatientFilesDeps((url) => client.fetchAsset(url));
 
     const deps: HttpBootstrapDeps = {
       client,
-      // Profile write core only — NO image/file downloads (those need the browser).
+      // Profile write core + image/file MinIO sync — all over HTTP, no Chromium.
       syncPatient: async (code: string): Promise<void> => {
-        const profile = await client.getPatientProfile(code);
-        await writeOnePatientProfile(profile, code);
+        const profile      = await client.getPatientProfile(code);
+        const { clientId } = await writeOnePatientProfile(profile, code);
+        await syncPatientFilesHttp(fileDeps, profile, code, clientId);
       },
       // Same HTTP fetch + idempotent upsert the incremental refresh uses.
       syncPrescription: async (row: CrawlerPrescriptionListRow): Promise<void> => {
