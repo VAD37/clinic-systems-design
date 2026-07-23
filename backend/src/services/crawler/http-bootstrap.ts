@@ -21,6 +21,8 @@
  */
 
 import type { CrawlerPrescriptionListRow } from "../../shared/schema";
+import type { ActivityItem } from "../vietmis-crawler/activities";
+import type { ActivityTab } from "../vietmis-http";
 import { logger } from "../../shared/logger";
 
 const SVC = "crawler/http-bootstrap";
@@ -41,6 +43,17 @@ export interface HttpBootstrapLogger {
  * `createVietmisClient()` (VietmisClient) satisfies it.
  */
 export interface HttpBootstrapClient {
+  /**
+   * A withReauth-wrapped data method, called ONCE before the scan to
+   * validate/refresh the session. `scanPrescriptionListPages` is deliberately
+   * NOT withReauth-wrapped (its onPage runs side effects a whole-op retry would
+   * double-fire), so on a stale-but-present __s__ cookie the first list-page GET
+   * returns the login page → uncaught VietmisAuthError aborts the whole bootstrap
+   * with 0 rows and never self-heals. Running getActivities first triggers the
+   * single re-login, exactly as incremental-prescription-refresh does. The
+   * returned activity items are unused here (the bootstrap drains every page).
+   */
+  getActivities(tab?: ActivityTab): Promise<ActivityItem[]>;
   scanPrescriptionListPages(
     onPage: (rows: CrawlerPrescriptionListRow[], pageNum: number) => Promise<boolean>,
     opts?: { maxPages?: number },
@@ -101,6 +114,14 @@ export async function runHttpBootstrap(
   const rowsByCode = new Map<string, CrawlerPrescriptionListRow>();
   const patientCodes = new Set<string>();
   let prescriptionsSeen = 0;
+
+  // Validate/refresh the session BEFORE the un-wrapped scan. getActivities is
+  // withReauth-wrapped, so a stale-but-present __s__ cookie triggers a single
+  // re-login here and the scan below then runs against a valid session. Without
+  // this, the first list-page GET on a stale cookie returns the login page →
+  // uncaught VietmisAuthError aborts the bootstrap with 0 rows and never
+  // self-heals (mirrors incremental-prescription-refresh's pre-scan getActivities).
+  await deps.client.getActivities(1);
 
   await deps.client.scanPrescriptionListPages(
     async (rows, pageNum) => {

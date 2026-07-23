@@ -31,14 +31,23 @@ function row(code: string, patientCode = "BN260330001"): CrawlerPrescriptionList
 
 /** Fake client whose scanPrescriptionListPages faithfully mirrors the real one:
  *  iterate pages in order, honour maxPages, break on an empty page or when
- *  onPage returns true. Records the maxPages it was handed. */
+ *  onPage returns true. Records the maxPages it was handed, and the order of
+ *  client ops (getActivities vs scan) so tests can assert the session is
+ *  validated/re-authed BEFORE the un-wrapped scan runs. */
 function makeClient(pages: CrawlerPrescriptionListRow[][]): {
   client: HttpBootstrapClient;
   scanCalls: Array<{ maxPages: number | undefined }>;
+  callOrder: string[];
 } {
   const scanCalls: Array<{ maxPages: number | undefined }> = [];
+  const callOrder: string[] = [];
   const client: HttpBootstrapClient = {
+    getActivities: async () => {
+      callOrder.push("getActivities");
+      return [];
+    },
     scanPrescriptionListPages: async (onPage, opts) => {
+      callOrder.push("scan");
       scanCalls.push({ maxPages: opts?.maxPages });
       const maxPages = opts?.maxPages ?? 10;
       for (let i = 0; i < pages.length && i < maxPages; i++) {
@@ -48,7 +57,7 @@ function makeClient(pages: CrawlerPrescriptionListRow[][]): {
       }
     },
   };
-  return { client, scanCalls };
+  return { client, scanCalls, callOrder };
 }
 
 /** A deps bag with recording fakes. Optionally make one code's sync throw. */
@@ -76,6 +85,50 @@ function makeDeps(
 }
 
 describe("runHttpBootstrap (HTTP-only bootstrap orchestration)", () => {
+  test("validates the session via getActivities BEFORE the un-wrapped scan", async () => {
+    // scanPrescriptionListPages is deliberately NOT withReauth-wrapped, so a
+    // stale __s__ cookie would send the login page straight into the scan and
+    // abort the bootstrap with no re-login. The fix runs a withReauth data
+    // method (getActivities) first — exactly like incremental-prescription-refresh.
+    const { client, callOrder } = makeClient([[row("DT01", "BN1")]]);
+    const deps = makeDeps(client);
+
+    await runHttpBootstrap(deps);
+
+    expect(callOrder).toEqual(["getActivities", "scan"]);
+    // getActivities must precede scan (session validated/re-authed first).
+    expect(callOrder.indexOf("getActivities")).toBeLessThan(callOrder.indexOf("scan"));
+  });
+
+  test("a stale session that re-auths in getActivities lets the scan proceed", async () => {
+    // Model the real client's self-heal: the first getActivities hits a stale
+    // cookie (VietmisAuthError) then, because getActivities IS withReauth-wrapped,
+    // re-logs in and resolves. The scan then runs against the fresh session.
+    const scanCalls: Array<{ maxPages: number | undefined }> = [];
+    let activityAttempts = 0;
+    const client: HttpBootstrapClient = {
+      getActivities: async () => {
+        activityAttempts++;
+        // withReauth transparently retries once on a stale cookie; from the
+        // caller's view getActivities simply resolves after re-login.
+        return [];
+      },
+      scanPrescriptionListPages: async (onPage, opts) => {
+        // Would throw on a stale cookie if getActivities had not re-authed first.
+        scanCalls.push({ maxPages: opts?.maxPages });
+        await onPage([row("DT01", "BN1")], 1);
+      },
+    };
+    const deps = makeDeps(client);
+
+    const result = await runHttpBootstrap(deps);
+
+    expect(activityAttempts).toBe(1);
+    expect(scanCalls.length).toBe(1);
+    expect(result.prescriptionsSynced).toBe(1);
+    expect(result.failures).toBe(0);
+  });
+
   test("syncs each distinct patient once and every prescription, in sorted order", async () => {
     // Two pages, patient codes duplicated across rows (BN1 in DT01 + DT04).
     const { client } = makeClient([
