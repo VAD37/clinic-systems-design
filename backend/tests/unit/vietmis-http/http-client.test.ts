@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import {
   httpGetHtml,
   httpPostForm,
+  httpGetBinary,
   looksLikeLoginHtml,
   type HttpContext,
 } from "../../../src/services/vietmis-http/http-client";
@@ -83,6 +84,65 @@ describe("httpGetHtml", () => {
     const fetchImpl = vi.fn(async () => (++n === 1 ? res(500, "err") : res(200, "recovered")));
     const body = await httpGetHtml(ctx(fetchImpl, { retries: 1 }), "/x");
     expect(body).toBe("recovered");
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+});
+
+type FakeBinRes = {
+  status: number;
+  ok: boolean;
+  headers: { get: (k: string) => string | null };
+  arrayBuffer: () => Promise<ArrayBuffer>;
+};
+const binRes = (
+  status: number,
+  body: string,
+  contentType = "application/octet-stream",
+): FakeBinRes => ({
+  status,
+  ok: status >= 200 && status < 300,
+  headers: { get: (k) => (k.toLowerCase() === "content-type" ? contentType : null) },
+  arrayBuffer: async () => new TextEncoder().encode(body).buffer as ArrayBuffer,
+});
+
+describe("httpGetBinary", () => {
+  it("returns the bytes on 200 and sends the cookie header", async () => {
+    const fetchImpl = vi.fn(async () => binRes(200, "PNGDATA"));
+    const buf = await httpGetBinary(ctx(fetchImpl), "/image/BN1.jpg");
+    expect(Buffer.isBuffer(buf)).toBe(true);
+    expect(buf.toString()).toBe("PNGDATA");
+    const [url, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://x.test/image/BN1.jpg");
+    expect((init.headers as Record<string, string>).Cookie).toBe("__s__=abc");
+  });
+
+  it("uses an absolute URL verbatim (does not prefix baseUrl)", async () => {
+    const fetchImpl = vi.fn(async () => binRes(200, "X"));
+    await httpGetBinary(ctx(fetchImpl), "https://cdn.other.test/a/b.png");
+    const [url] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://cdn.other.test/a/b.png");
+  });
+
+  it("throws VietmisAuthError when the login HTML page is returned", async () => {
+    // Invalid cookie → vietmis serves the login page as 200 text/html.
+    const fetchImpl = vi.fn(async () => binRes(200, "<html>login</html>", "text/html; charset=utf-8"));
+    await expect(httpGetBinary(ctx(fetchImpl), "/image/BN1.jpg")).rejects.toBeInstanceOf(
+      VietmisAuthError,
+    );
+  });
+
+  it("throws VietmisNotFoundError on 404", async () => {
+    const fetchImpl = vi.fn(async () => binRes(404, "nope"));
+    await expect(httpGetBinary(ctx(fetchImpl), "/image/gone.jpg")).rejects.toBeInstanceOf(
+      VietmisNotFoundError,
+    );
+  });
+
+  it("retries a transient 500 then succeeds", async () => {
+    let n = 0;
+    const fetchImpl = vi.fn(async () => (++n === 1 ? binRes(500, "err") : binRes(200, "ok")));
+    const buf = await httpGetBinary(ctx(fetchImpl, { retries: 1 }), "/image/BN1.jpg");
+    expect(buf.toString()).toBe("ok");
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 });

@@ -34,6 +34,7 @@ vietmis-crawler/ → typed structs  →  crawler/  →  db-sync/
 | `index.ts` | CLI entry point — parses `--action=`, dispatches to modules |
 | `single.ts` | Per-patient + per-prescription sync pipeline with change detection |
 | `http-bootstrap.ts` | Browser-free from-scratch crawl (`--action=http-bootstrap`) — drains the prescription list over HTTP → idempotent upserts. See below. |
+| `http-patient-files.ts` | Browser-free twin of `single.ts`'s `syncPatientFiles`: fetch patient image + attached files over HTTP (`VietmisClient.fetchAsset`) → `uploadBuffer` to MinIO, same change-detection. Used by `http-bootstrap`. |
 | `migration.ts` | One-time full migration (`runMigratePatients`, `runMigratePrescriptions`) |
 | `refresh.ts` | Incremental refresh (`runRefreshPatients`, `runRefreshPrescriptions`, `runFullRefresh`) |
 | `integrity-check.ts` | Gap checker (`runIntegrityCheck`) — runs inside daily maintenance, see below |
@@ -108,12 +109,16 @@ codes each row carries, and sync each one through the **same idempotent db-sync 
   logged but never aborts the batch.
 - **Opens no browser** — the handler never calls `getBrowserContext()`/`getLoggedInPage()`. (The HTTP
   client keeps a headless-login fallback for the auth step only, same as the incremental refresh.)
+- **Syncs images + attached files to MinIO — over HTTP** — patient profile images and attached files
+  are plain cookie-authenticated vietmis URLs (the browser path only ever did `context.request.get`
+  on them), so `syncPatientFilesHttp` (`crawler/http-patient-files.ts`) fetches the bytes via
+  `VietmisClient.fetchAsset` and uploads them with `uploadBuffer`, using the **same** URL/MinIO
+  change-detection as the browser twin `syncPatientFiles`. No Chromium — so the dev harness fully
+  exercises the MinIO round-trip.
 
 **Limitations (deliberately kept on the browser path):**
 - **No patient-list scout enumeration** — patients are discovered *only* via the prescription list,
   so a patient with no prescription is not synced here.
-- **No image / attached-file downloads** — profile *write core* only; MinIO asset sync stays on the
-  Playwright path (`syncPatientFiles`).
 
 Intended for the dev/LAN harness (restore a prod backup → fake-delete → re-run → rows restored),
 not a production cron.

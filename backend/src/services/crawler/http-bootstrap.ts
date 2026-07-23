@@ -10,11 +10,14 @@
  * re-inserts any hard-deleted row — which is exactly what the dev idempotency
  * harness needs, without a browser and without touching prod.
  *
+ * Patient image / attached-file downloads run over HTTP too (they are plain
+ * cookie-authenticated URLs) when the caller injects a `syncPatient` that calls
+ * `syncPatientFilesHttp` — the CLI wiring in `crawler/index.ts` does exactly
+ * that, so a bootstrap fully populates MinIO without a browser.
+ *
  * Deliberately OUT of scope (kept on the browser path):
  *   - patient-list scout enumeration — patients are discovered ONLY via the
- *     prescription list, so a patient with no prescription is not seen here;
- *   - patient image / attached-file downloads — those still need Playwright, so
- *     this path writes the profile core only (no MinIO asset sync).
+ *     prescription list, so a patient with no prescription is not seen here.
  *
  * The orchestration takes its dependencies injected (not hard-imported) so it is
  * unit-testable with a fake client + fake sync helpers — no network, no DB.
@@ -70,9 +73,10 @@ export interface HttpBootstrapDeps {
    */
   syncPrescription: (row: CrawlerPrescriptionListRow) => Promise<void>;
   /**
-   * Fetch + upsert one patient profile over HTTP (write core only — NO image /
-   * file downloads; those stay on the browser path). Optional so the pure
-   * orchestration can be exercised without it.
+   * Fetch + upsert one patient over HTTP. The CLI wiring also syncs the
+   * patient's image + attached files to MinIO here (via `syncPatientFilesHttp`)
+   * — all browser-free. Optional so the pure orchestration can be exercised
+   * without it.
    */
   syncPatient?: (code: string) => Promise<void>;
   logger?: HttpBootstrapLogger;

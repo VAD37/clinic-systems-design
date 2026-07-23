@@ -139,6 +139,82 @@ export function httpGetHtml(ctx: HttpContext, path: string): Promise<string> {
 }
 
 /**
+ * GET binary bytes over the authenticated session (patient image / attached
+ * file). vietmis serves these as plain cookie-authenticated URLs — the same GET
+ * the browser path did via `context.request.get`, just without Chromium.
+ *
+ * `urlOrPath` may be absolute (patient image URLs are) or a site-relative path
+ * (attachment download paths); an absolute URL is used verbatim, otherwise it is
+ * prefixed with `ctx.baseUrl`.
+ *
+ * When the cookie is invalid vietmis answers 200 with the login HTML page — for a
+ * binary GET that would silently corrupt the asset, so a `text/html` content-type
+ * is treated as an auth failure (thrown VietmisAuthError → caller re-auths once),
+ * mirroring `looksLikeLoginHtml` on the text path. Transient failures retry with
+ * the same linear backoff as `requestText`.
+ */
+export async function httpGetBinary(ctx: HttpContext, urlOrPath: string): Promise<Buffer> {
+  const url = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : ctx.baseUrl + urlOrPath;
+  const fetchImpl = ctx.fetchImpl ?? fetch;
+  const retries = ctx.retries ?? 2;
+  const timeoutMs = ctx.timeoutMs ?? 30_000;
+
+  const headers: Record<string, string> = {
+    Cookie: ctx.cookieHeader,
+    "User-Agent": ctx.userAgent ?? DEFAULT_USER_AGENT,
+    Referer: ctx.baseUrl + "/",
+  };
+
+  let lastError: VietmisError | null = null;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetchImpl(url, {
+        method: "GET",
+        headers,
+        redirect: "follow",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      if (res.status === 404) {
+        throw new VietmisNotFoundError(`404 for ${url}`, { status: 404, url });
+      }
+      if (!res.ok) {
+        const e = new VietmisHttpError(`HTTP ${res.status} for ${url}`, { status: res.status, url });
+        if (isTransient(e) && attempt < retries) {
+          lastError = e;
+          await sleep(300 * (attempt + 1));
+          continue;
+        }
+        throw e;
+      }
+
+      const contentType = res.headers.get("content-type") ?? "";
+      if (contentType.toLowerCase().includes("text/html")) {
+        // Cookie rejected — vietmis returns the login page (200, text/html).
+        throw new VietmisAuthError(`login page returned for binary GET ${url} — session invalid`, {
+          status: res.status,
+          url,
+        });
+      }
+
+      const bytes = await res.arrayBuffer();
+      return Buffer.from(bytes);
+    } catch (e) {
+      const ve = toVietmisError(e, url);
+      if (isTransient(ve) && attempt < retries) {
+        lastError = ve;
+        await sleep(300 * (attempt + 1));
+        continue;
+      }
+      throw ve;
+    }
+  }
+
+  throw lastError ?? new VietmisError("network", `binary request failed for ${url}`, { url });
+}
+
+/**
  * POST a urlencoded form to a path, returning the HTML/fragment body.
  * Accepts either a pre-encoded string or a field map.
  */
