@@ -18,8 +18,29 @@
 import { query } from "../../db/client";
 import type { LogEntry } from "../logger";
 
-/** Idempotent — create the ops_log table + indexes if absent. Safe on every boot. */
+/** True when a table/relation of that name already exists in schema public. */
+async function tableExists(name: string): Promise<boolean> {
+  const res = await query<{ reg: string | null }>(`SELECT to_regclass($1) AS reg`, [`public.${name}`]);
+  return res.rows[0]?.reg !== null && res.rows[0]?.reg !== undefined;
+}
+
+/**
+ * Idempotent, create-if-absent — create the ops_log table + indexes only when they
+ * are genuinely missing. Safe on every boot, and callable from BOTH containers.
+ *
+ * Permission-safe (BUG #4): `CREATE TABLE IF NOT EXISTS` still requires CREATE on
+ * schema public — Postgres runs the schema-level ACL check BEFORE the "does it
+ * already exist?" short-circuit, so a role without CREATE (backend-api's clinic_api,
+ * which has USAGE-but-no-CREATE) gets "permission denied for schema public" EVEN
+ * when the table is already there, throwing and leaving the DB severity sink
+ * unwired. Guarding on existence first (mirrors metrics.ts `viewExists`) makes this
+ * a clean no-op for clinic_api against the owner-created table: only the DB owner
+ * (backend-scheduler's clinic_user, on a fresh deploy where db:init hasn't run) ever
+ * reaches the CREATE. clinic_api then wires the sink and INSERTs via its granted
+ * INSERT privilege (see db/init.ts).
+ */
 export async function ensureOpsLogTable(): Promise<void> {
+  if (await tableExists("ops_log")) return; // already provisioned by the owner — no-op
   await query(`
     CREATE TABLE IF NOT EXISTS ops_log (
       id       BIGSERIAL    PRIMARY KEY,

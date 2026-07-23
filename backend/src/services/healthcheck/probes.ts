@@ -417,20 +417,25 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
     outboxDeadLetter24h,
   ] = await Promise.all([
     // ── SQL collectors (each isolated with .catch → fallback) ──
+    //
+    // FAIL-LOUD (BUG #5): the five *failure-signal* collectors below read
+    // scheduler_run_log / patient_workflow_events / outbox_messages — NOT the trivial
+    // `SELECT 1` of probePostgres. A partial DB degradation (corrupt index, statement
+    // timeout, lock, permission drift) can throw these while SELECT 1 still succeeds.
+    // Their catch MUST yield the `null` sentinel — which report.ts classifies as
+    // `down` (health unknown → alert) — NOT the healthy default (0 / false), which
+    // would let a broken, unmonitorable pipeline read as healthy. The freshness /
+    // positive-signal collectors keep their null=no-history-yet meaning.
     getCrawlerLastSuccessMs().catch(() => null),
     getLastNotificationSuccessMs().catch(() => null),
-    getZalo24hCounts().catch((): Zalo24hCounts => ({ delivered: 0, failed: 0 })),
+    getZalo24hCounts().catch((): null => null), // null = counts unknown → delivery down
     getTokenExpiryMs().catch(() => null),
-    getZaloRefreshStatus().catch(
-      (): ZaloRefreshInput => ({ lastSuccessAtMs: null, latestRunFailed: false, latestError: null }),
-    ),
+    getZaloRefreshStatus().catch((): null => null), // null = refresh unknown → token down
     getZaloPaymentFailures24h().catch((): ZaloPaymentInput => ({ count: 0, lastDetail: null })),
     getPrescriptionLastInsertMs().catch(() => null),
-    getCrawlerConsecutiveFailures().catch(() => 0),
-    getVietmisLoginStatus().catch(
-      (): VietmisLoginInput => ({ consecutiveLoginFailures: 0, lastDetail: null }),
-    ),
-    getOutboxDeadLetterCount24h().catch(() => 0),
+    getCrawlerConsecutiveFailures().catch((): null => null), // null = crash-loop unknown → down
+    getVietmisLoginStatus().catch((): null => null), // null = login signal unknown → down
+    getOutboxDeadLetterCount24h().catch((): null => null), // null = dead-letter unknown → down
   ]);
 
   const services: ServiceProbe[] = [
@@ -449,8 +454,9 @@ export async function collectHealthInput(targets: ProbeTargets): Promise<HealthI
     prescriptions: { lastInsertAtMs: prescriptionLastInsertMs },
     notify: { lastSuccessfulSendAtMs: notifyLastSuccessMs },
     zalo: {
-      delivered24h: zalo.delivered,
-      failed24h: zalo.failed,
+      // null (collector threw) propagates as the fail-loud sentinel; otherwise the counts.
+      delivered24h: zalo === null ? null : zalo.delivered,
+      failed24h: zalo === null ? null : zalo.failed,
       tokenExpiresAtMs,
       refresh,
       payment,
