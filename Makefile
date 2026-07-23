@@ -146,9 +146,18 @@ dev-db-init:
 dev-crawl-bootstrap:
 	$(COMPOSE_DEV) exec -T backend-scheduler npm run crawler:http-bootstrap
 
+# Wire the NocoDB admin UI to clinic_dev: create the Main/Test bases + attach the
+# Postgres data source, then sync table metadata. Run once after `dev-up` (and
+# after `dev-db-init`). NOCODB_URL is overridden to the in-network address —
+# .env.dev sets it to localhost:8010 for host use, which does not resolve inside
+# the container. Requires NC_ALLOW_LOCAL_EXTERNAL_DBS=true on the nocodb service.
+dev-noco-bootstrap:
+	$(COMPOSE_DEV) exec -T -e NOCODB_URL=http://nocodb:8080 backend-scheduler npm run noco:bootstrap
+	$(COMPOSE_DEV) exec -T -e NOCODB_URL=http://nocodb:8080 backend-scheduler npm run noco:sync
+
 # Run the health report once inside the dev stack (console board; no email unless enabled).
 dev-healthcheck-now:
 	$(COMPOSE_DEV) exec -T backend-scheduler npm run healthcheck:once
 
 .PHONY: secrets-encrypt secrets-edit prod-run prod-setup prod-up prod-down prod-deploy prod-deploy-api prod-cache-bust prod-backup-now prod-healthcheck-now \
-	dev-up dev-down dev-nuke dev-logs dev-rebuild dev-db-init dev-crawl-bootstrap dev-healthcheck-now
+	dev-up dev-down dev-nuke dev-logs dev-rebuild dev-db-init dev-crawl-bootstrap dev-noco-bootstrap dev-healthcheck-now

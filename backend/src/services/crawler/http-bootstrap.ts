@@ -56,7 +56,7 @@ export interface HttpBootstrapClient {
   getActivities(tab?: ActivityTab): Promise<ActivityItem[]>;
   scanPrescriptionListPages(
     onPage: (rows: CrawlerPrescriptionListRow[], pageNum: number) => Promise<boolean>,
-    opts?: { maxPages?: number },
+    opts?: { maxPages?: number; allDates?: boolean },
   ): Promise<void>;
 }
 
@@ -123,6 +123,9 @@ export async function runHttpBootstrap(
   // self-heals (mirrors incremental-prescription-refresh's pre-scan getActivities).
   await deps.client.getActivities(1);
 
+  // allDates: switch the list off its default ~5-day window to the FULL history
+  // (wide date search + max page size). Without this a "from scratch" bootstrap
+  // only ever sees the most recent ~week of prescriptions.
   await deps.client.scanPrescriptionListPages(
     async (rows, pageNum) => {
       prescriptionsSeen += rows.length;
@@ -134,7 +137,7 @@ export async function runHttpBootstrap(
       log.info(`drained page ${pageNum}: ${rows.length} row(s)`, { seen: prescriptionsSeen });
       return false;
     },
-    { maxPages },
+    { maxPages, allDates: true },
   );
 
   // Deterministic iteration — sort the distinct codes so a re-run visits them in

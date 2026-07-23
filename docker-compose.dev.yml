@@ -95,6 +95,11 @@ services:
       NC_AUTH_JWT_SECRET: ${NC_AUTH_JWT_SECRET:-dev_jwt_secret_change_me}
       NC_DISABLE_TELE: "true"
       NC_INVITE_ONLY_SIGNUP: "true"
+      # Same as prod: allow attaching a same-host (private-IP) Postgres as an
+      # external data source. Without this, NocoDB 0.301.5 rejects the
+      # clinic_dev source create with "Forbidden!!!" and no tables show up.
+      NC_ALLOW_LOCAL_EXTERNAL_DBS: "true"
+      NC_ALLOW_LOCAL_HOOKS: "true"
       DATABASE_URL: "postgresql://${DB_USER:-clinic_user}:${DB_PASSWORD:-clinic_dev_password}@db:5432/noco"
       DB_QUERY_LIMIT_DEFAULT: 100
     ports:
@@ -167,6 +172,14 @@ services:
       HEALTHCHECK_ALERT_EMAIL: you@example.com
       # HEALTHCHECK_ENABLED / MONITOR_DIGEST_ENABLED left unset → false: no health
       # cron, no email is scheduled or sent from the dev stack.
+      # Zalo OA token dir (copied from prod into ./.secrets, gitignored). Read-only:
+      # the dev API never rotates tokens. Without a valid zalo-tokens.json here,
+      # sends fail closed.
+      ZALO_SECRETS_DIR: /data/secrets
+      # Debug build: actually put the rerouted send on the wire. When unset/false
+      # the debug seam log-and-skips (no network). true → send, but ALWAYS to the
+      # NOTIFY_OVERRIDE_* dest — never a patient.
+      DEBUG_ZALO_SEND: "true"
     ports:
       - "${LAN_BIND_ADDR:-127.0.0.1}:${PORT_API:-3002}:${PORT_API:-3002}"
     volumes:
@@ -174,6 +187,8 @@ services:
       # (tsx + deps) from being shadowed by the host bind mount.
       - ./backend:/app
       - /app/node_modules
+      # Zalo token file (copied from prod). Read-only — dev must never write it.
+      - ./.secrets:/data/secrets:ro
     networks:
       - devnet
     healthcheck:
@@ -224,13 +239,20 @@ services:
       NOTIFY_OVERRIDE_PHONE: "0900000000"
       HEALTHCHECK_ALERT_EMAIL: you@example.com
       # ZALO_CAN_REFRESH_TOKENS intentionally UNSET in dev — no single-use token
-      # rotation is attempted against Zalo from the dev stack.
+      # rotation is attempted against Zalo from the dev stack. refreshTokens()
+      # throws before any HTTP call, so dev can never burn prod's refresh_token.
+      ZALO_SECRETS_DIR: /data/secrets
+      # Debug build: put rerouted sends on the wire (else log-and-skip). Every send
+      # is redirected to NOTIFY_OVERRIDE_* — never a patient.
+      DEBUG_ZALO_SEND: "true"
     ports:
       - "${LAN_BIND_ADDR:-127.0.0.1}:${PORT_SCHEDULER:-3001}:${PORT_SCHEDULER:-3001}"
     volumes:
       - ./backend:/app
       - /app/node_modules
       - cache_data_dev:/data/cache
+      # Zalo token file (copied from prod). Read-only — dev must never rotate it.
+      - ./.secrets:/data/secrets:ro
     networks:
       - devnet
     healthcheck:

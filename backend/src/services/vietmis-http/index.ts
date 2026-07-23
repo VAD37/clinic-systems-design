@@ -34,6 +34,7 @@ import { fetchPatientProfile, type PatientListDates } from "./patient";
 import {
   fetchPrescriptionDetail,
   fetchPrescriptionListFirstPage,
+  fetchPrescriptionListAllDatesFirstPage,
   fetchPrescriptionListNextPage,
 } from "./prescription";
 import { VietmisAuthError, VietmisError, toResult, type Result } from "./errors";
@@ -119,6 +120,17 @@ export interface VietmisClientOptions {
 export interface CollectListOptions {
   maxPages?: number;
   maxRows?: number;
+  /** Crawl the FULL history (wide date search + max page size) instead of the
+   *  server's default ~5-day window. Off by default — the 5-min incremental
+   *  refresh wants the recent window + its early-stop. */
+  allDates?: boolean;
+}
+
+/** Options for scanPrescriptionListPages. */
+export interface ScanListOptions {
+  maxPages?: number;
+  /** See CollectListOptions.allDates. */
+  allDates?: boolean;
 }
 
 export class VietmisClient {
@@ -196,13 +208,19 @@ export class VietmisClient {
     const maxPages = opts.maxPages ?? 10;
     return this.withReauth(async (ctx) => {
       const seen = new Map<string, CrawlerPrescriptionListRow>();
-      let page = await fetchPrescriptionListFirstPage(ctx);
+      let page = opts.allDates
+        ? await fetchPrescriptionListAllDatesFirstPage(ctx)
+        : await fetchPrescriptionListFirstPage(ctx);
       for (let p = 1; p <= maxPages; p++) {
         if (p > 1) page = await fetchPrescriptionListNextPage(ctx, page, p);
         if (page.rows.length === 0) break;
+        const before = seen.size;
         for (const r of page.rows) {
           if (!seen.has(r.prescriptionCode)) seen.set(r.prescriptionCode, r);
         }
+        // End-of-list guard: past the last page the site re-serves the last page
+        // (never an empty one), so a page that adds nothing new means we're done.
+        if (seen.size === before) break;
         if (opts.maxRows && seen.size >= opts.maxRows) break;
       }
       return Array.from(seen.values());
@@ -225,14 +243,23 @@ export class VietmisClient {
    */
   async scanPrescriptionListPages(
     onPage: (rows: CrawlerPrescriptionListRow[], pageNum: number) => Promise<boolean>,
-    opts: { maxPages?: number } = {},
+    opts: ScanListOptions = {},
   ): Promise<void> {
     const maxPages = opts.maxPages ?? 10;
     const ctx = await this.context();
-    let page = await fetchPrescriptionListFirstPage(ctx);
+    let page = opts.allDates
+      ? await fetchPrescriptionListAllDatesFirstPage(ctx)
+      : await fetchPrescriptionListFirstPage(ctx);
+    // Track seen codes so we can stop when a page adds nothing new. Past the last
+    // page the site clamps and re-serves the last page forever (never empty), so
+    // without this an all-dates drain (onPage always false) would loop to maxPages.
+    const seenCodes = new Set<string>();
     for (let p = 1; p <= maxPages; p++) {
       if (p > 1) page = await fetchPrescriptionListNextPage(ctx, page, p);
       if (page.rows.length === 0) break;
+      const before = seenCodes.size;
+      for (const r of page.rows) seenCodes.add(r.prescriptionCode);
+      if (p > 1 && seenCodes.size === before) break; // clamp / end-of-list
       const stop = await onPage(page.rows, p);
       if (stop) break;
     }
@@ -288,7 +315,9 @@ export {
   fetchPrescriptionDetail,
   toTypedPrescDetail,
   parsePrescriptionListHtml,
+  serializeListForm,
   fetchPrescriptionListFirstPage,
+  fetchPrescriptionListAllDatesFirstPage,
   fetchPrescriptionListNextPage,
   type PrescriptionListPage,
   PRESC_LIST_PATH,

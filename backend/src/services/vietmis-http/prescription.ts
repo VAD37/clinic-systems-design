@@ -122,11 +122,66 @@ function extractHiddenFields(html: string): Record<string, string> {
   return hidden;
 }
 
+/**
+ * Serialize EVERY successful control in #aspnetForm the way a browser would —
+ * hidden + text inputs, checked checkboxes/radios, selected <option>, textareas.
+ * Submit/button/image/file inputs are excluded (a postback adds exactly the one
+ * button it "clicked").
+ *
+ * Why this exists: extractHiddenFields captures only `type=hidden`, so it DROPS
+ * the page-size <select> (`ddl_PageSize`) and the date `dp_` text inputs. A
+ * pagination postback built from hidden-only fields therefore silently reverts
+ * page size to the default (20) and loses the active date filter. Serializing
+ * the whole form preserves both across pages — required for the all-dates drain.
+ */
+export function serializeListForm(html: string): URLSearchParams {
+  const $ = load(html);
+  const form = new URLSearchParams();
+  $("#aspnetForm [name]").each((_i, el) => {
+    const $el = $(el);
+    const name = $el.attr("name");
+    if (!name) return;
+    const tag = (el as { tagName?: string }).tagName?.toLowerCase();
+    if (tag === "input") {
+      const type = ($el.attr("type") ?? "text").toLowerCase();
+      if (type === "submit" || type === "button" || type === "image" || type === "file") return;
+      if (type === "checkbox" || type === "radio") {
+        if ($el.attr("checked") !== undefined) form.append(name, $el.attr("value") ?? "on");
+        return;
+      }
+      form.append(name, $el.attr("value") ?? "");
+    } else if (tag === "select") {
+      const sel =
+        $el.find("option[selected]").attr("value") ?? $el.find("option").first().attr("value") ?? "";
+      form.append(name, sel);
+    } else if (tag === "textarea") {
+      form.append(name, $el.text() ?? "");
+    }
+  });
+  return form;
+}
+
 export interface PrescriptionListPage {
   rows: CrawlerPrescriptionListRow[];
   /** Hidden WebForms fields (__VIEWSTATE etc.) needed to POST the next page. */
   hidden: Record<string, string>;
+  /** FULL serialized #aspnetForm (all successful controls) — used for the next
+   *  postback so page size + the active date filter survive pagination. */
+  form: URLSearchParams;
   pageNum: number;
+}
+
+// The prescription list defaults to a ~5-day date filter, so a plain GET only
+// ever exposes the most recent handful of rows. To crawl the entire history we
+// submit the site's own "search" with a wide date range + the max page size.
+const PRESC_ALL_DATES_FROM = "1/1/2000"; // predates any vietmis data (d/m/yyyy)
+const PRESC_MAX_PAGE_SIZE = "200"; // the largest option the page-size <select> offers
+
+/** Today's date in Vietnam time (UTC+7) as d/m/yyyy with no leading zeros —
+ *  the format the list's datepicker inputs use. */
+function vnTodayDmy(): string {
+  const vn = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  return `${vn.getUTCDate()}/${vn.getUTCMonth() + 1}/${vn.getUTCFullYear()}`;
 }
 
 /** Fetch list page 1 and capture the viewstate needed for pagination. */
@@ -135,22 +190,65 @@ export async function fetchPrescriptionListFirstPage(
   listPath: string = PRESC_LIST_PATH,
 ): Promise<PrescriptionListPage> {
   const html = await httpGetHtml(ctx, listPath);
-  return { rows: parsePrescriptionListHtml(html), hidden: extractHiddenFields(html), pageNum: 1 };
+  return {
+    rows: parsePrescriptionListHtml(html),
+    hidden: extractHiddenFields(html),
+    form: serializeListForm(html),
+    pageNum: 1,
+  };
 }
 
-/** POST the WebForms pagination postback for `pageNum`, using `prev`'s viewstate. */
+/**
+ * Establish the "all dates" view and return its first page. GETs the list to
+ * capture a fresh viewstate, then POSTs the site's search form with a wide date
+ * range (1/1/2000 → today) and the max page size, so the server switches from
+ * its default ~5-day window to the full history. Subsequent pages are fetched
+ * with fetchPrescriptionListNextPage, which preserves the filter + page size via
+ * the full serialized form.
+ */
+export async function fetchPrescriptionListAllDatesFirstPage(
+  ctx: HttpContext,
+  opts: { from?: string; to?: string; pageSize?: string; listPath?: string } = {},
+): Promise<PrescriptionListPage> {
+  const listPath = opts.listPath ?? PRESC_LIST_PATH;
+  const seedHtml = await httpGetHtml(ctx, listPath);
+  const form = serializeListForm(seedHtml);
+  form.set("__EVENTTARGET", "");
+  form.set("__EVENTARGUMENT", "");
+  form.set("dp_ucDMDataManager2_Search1", opts.from ?? PRESC_ALL_DATES_FROM);
+  form.set("dp_ucDMDataManager2_Search12", opts.to ?? vnTodayDmy());
+  form.set("ucDMDataManager2$Search1$btn_Search", "Tìm kiếm");
+  form.set("ucDMDataManager2$Paging21$ddl_PageSize", opts.pageSize ?? PRESC_MAX_PAGE_SIZE);
+  form.set("ucDMDataManager2$Paging21$hdf_OldPageSize", "20");
+  form.set("ucDMDataManager2$Paging21$txt_PageIndex", "1");
+
+  const html = await httpPostForm(ctx, listPath, form);
+  return {
+    rows: parsePrescriptionListHtml(html),
+    hidden: extractHiddenFields(html),
+    form: serializeListForm(html),
+    pageNum: 1,
+  };
+}
+
+/** POST the WebForms pagination postback for `pageNum`, using `prev`'s FULL form
+ *  (viewstate + page size + active date filter — not just hidden fields). */
 export async function fetchPrescriptionListNextPage(
   ctx: HttpContext,
   prev: PrescriptionListPage,
   pageNum: number,
   listPath: string = PRESC_LIST_PATH,
 ): Promise<PrescriptionListPage> {
-  const form = new URLSearchParams();
-  for (const [k, v] of Object.entries(prev.hidden)) form.set(k, v);
+  const form = new URLSearchParams(prev.form); // clone: preserves ddl_PageSize + dp_ dates
   form.set("__EVENTTARGET", "ucDMDataManager2$Paging21$btn_Go");
   form.set("__EVENTARGUMENT", "");
   form.set("ucDMDataManager2$Paging21$txt_PageIndex", String(pageNum));
 
   const html = await httpPostForm(ctx, listPath, form);
-  return { rows: parsePrescriptionListHtml(html), hidden: extractHiddenFields(html), pageNum };
+  return {
+    rows: parsePrescriptionListHtml(html),
+    hidden: extractHiddenFields(html),
+    form: serializeListForm(html),
+    pageNum,
+  };
 }

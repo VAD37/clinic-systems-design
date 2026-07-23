@@ -25,6 +25,7 @@ backend/dist/
 backend/exports/
 backend/.vietmis-session.json
 .vietmis-session.json
+.playwright-mcp
 
 # Logs
 backend/logs/
