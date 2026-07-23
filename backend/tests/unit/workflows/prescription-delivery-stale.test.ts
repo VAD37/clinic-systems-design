@@ -23,7 +23,7 @@
  * Run: npx vitest run --project=unit tests/unit/workflows/prescription-delivery-stale.test.ts
  */
 
-import { describe, test, expect, vi, beforeEach } from "vitest";
+import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -108,6 +108,11 @@ beforeEach(() => {
   dbState.prescRow = { effective_created_at: FRESH, doctor_name: "BS Test" };
 });
 
+// Some cases freeze the clock (vi.setSystemTime) to pin "today"; always restore.
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("prescription-delivery stale × revisit matrix", () => {
   test("notifications OFF → skipped, no exam-confirm, no reminder", async () => {
     dbState.notificationsEnabled = false;
@@ -179,9 +184,20 @@ describe("prescription-delivery stale × revisit matrix", () => {
     // return_reminder is created with a past scheduled_at and fires on the next
     // outbox pass (intended "fires immediately"). isRevisitUpcoming uses >= today
     // VN midnight, so today must NOT be treated as already-passed.
-    dbState.prescRow = { effective_created_at: STALE, doctor_name: "BS Test" };
+    //
+    // Freeze the clock so the test and the handler observe the SAME "now": with a
+    // live clock the revisit (captured in setup) and the handler's Date.now() can
+    // straddle VN midnight, flipping the >= boundary and flaking. 09:00Z = 16:00 VN,
+    // mid-day, and the frozen instant makes prescCreatedAt reliably >24h stale.
+    const frozen = new Date("2026-06-15T09:00:00Z");
+    vi.useFakeTimers({ toFake: ["Date"] });   // mock Date only; leave real timers intact
+    vi.setSystemTime(frozen);
+    dbState.prescRow = {
+      effective_created_at: new Date(frozen.getTime() - 48 * HOUR),
+      doctor_name: "BS Test",
+    };
     await handlePrescriptionDelivery(makeEvent({
-      payload: { next_exam_date_iso: new Date(Date.now()).toISOString() },
+      payload: { next_exam_date_iso: frozen.toISOString() },
     }));
     expect(mockEnqueue).not.toHaveBeenCalled();                 // late exam-confirm denied
     expect(mockCreateEvt).toHaveBeenCalledTimes(1);             // reminder still queued
