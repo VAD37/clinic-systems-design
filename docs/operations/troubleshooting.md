@@ -196,7 +196,7 @@ find /backups -type f -printf '%T+ %p\n' | sort -r | head
 ## Other deliberate deviations from older docs
 
 - **No more `clinic_test`-only gating for Zalo work.** AGENTS.md still says "Phase 2 — all Zalo work uses `clinic_test` until validated"; that gate is no longer in effect. Production runs against `clinic`. `clinic_test` is for integration tests only.
-- **Authentik / OIDC / forward-auth removed** from `docker-compose.prod.yml` (~2026-04-09). The OIDC vars in `.env.example.prod` and `.env.production` are residue — do not wire them up.
+- **Authentik / OIDC / forward-auth removed** from `docker-compose.prod.yml` (~2026-04-09). The OIDC vars in `.env.production` are residue — do not wire them up (they are no longer in `.env.example`).
 - **`backend-zalo` is built but disabled** behind `profiles: [disabled]` in compose. The OA webhook isn't live.
 - **Schedule changes (cron expressions) are redeploy-only** — no DB override path. Notification on/off and work hours stay live-editable in NocoDB.
 

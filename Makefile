@@ -53,7 +53,7 @@ prod-run:
 
 # ── Production ───────────────────────────────────────────────────────────────
 # Prerequisites on the host:
-#   1. cp .env.example.prod .env.production  and fill in all values
+#   1. cp .env.example .env.production  and fill in all values (see PROD ONLY section)
 #   2. make secrets-encrypt   (then rm .env.production — it must not linger)
 #   3. Register the host's age key (see infra/scripts/auto-deploy.sh header),
 #      then: make prod-setup

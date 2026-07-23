@@ -27,7 +27,7 @@
 #     Net: a debug stack on a cloned-prod DB can never message a real patient or admin.
 #
 # Run it:
-#   cp .env.example.dev .env.dev            # then fill in the creds
+#   cp .env.example .env.dev                # then uncomment the DEV OVERRIDES block
 #   docker compose --env-file .env.dev -f docker-compose.dev.yml up -d
 #   #   --env-file .env.dev feeds BOTH the ${...} substitutions below AND the
 #   #   backend containers' env_file, so infra creds and app creds stay in sync.

@@ -1,161 +1,219 @@
 # Clinic Backend
 
-Backend system for Phong Kham Co Xuong Khop (Musculoskeletal and Spine Clinic, Q5 HCMC).
+Backend + mini-app for **Phòng Khám Cơ Xương Khớp**, a small musculoskeletal clinic in
+HCMC. It scrapes the clinic's existing medical-records SaaS (vietmis.vn), keeps a clean
+copy in Postgres, and drives an automated patient-messaging cycle over Zalo
+(prescription-ready → return reminder → post-checkup follow-up). Nurses manage everything
+through a NocoDB spreadsheet UI; patients book through a Zalo mini app.
 
 ---
 
-## Current Status (2026-04)
+## Why this exists (read me first)
 
-### Done
-- Core backend services complete (crawler, db-sync, scheduler, workflows scaffold)
-- Production deployment tested live on Linux (Cloudflare Tunnel + Traefik + all containers)
-- Daily/hourly cron jobs deployed — awaiting live production testing over real time window
+> *This is a **learning project**. Backend + frontend maintenance for a small clinic,
+> deliberately built to **follow DDD** and take inspiration from a **distributed-systems
+> scaling** playbook. It is **overkill for a clinic with only ~10 patients a day** — on
+> purpose.*
 
-### In Progress: Zalo Integration
-Main focus. Work order:
-1. Test message send (manual, against `clinic_test` DB)
-2. API + webhook end-to-end test (Zalo OA verification + inbound event)
-3. ZBS template send test
-4. Full Zalo ↔ DB integration (all paths use `clinic_test` DB until validated)
+The clinic's real load is tiny. A cron job and a Google Sheet would run it. Instead this
+repo treats a small, real, production problem as a sandbox for the patterns you'd reach
+for at 1000× the scale:
 
-### Blocked / Delayed
-- RPI4 self-hosting: waiting on hardware parts — Linux VM deployment is stand-in until then
+| Pattern | Where it lives | Why it's "too much" here |
+|---|---|---|
+| **Domain-driven service boundaries** | `backend/src/services/*` — pure crawler, pure db-sync, a single bridge, workflow state machine, Zalo client (see [boundary rules](AGENTS.md)) | Enforced as convention, compiler can't; overkill for one developer |
+| **Transactional outbox + durable delivery worker** | `services/delivery`, `outbox_messages` | Guarantees exactly-one message per stage across crashes — for ~10 msgs/day |
+| **Reconciler / watermark** re-derives missing work from DB state | `services/delivery/reconciler.ts` | Self-heals a pipeline that rarely breaks |
+| **Layered watchdogs** (wall-clock guard → in-mem lock → stale-recovery → liveness → autoheal → external dead-man's-switch) | [`architecture/overview.md`](docs/architecture/overview.md) § Watchdog layers | Five layers to restart a single-host container |
+| **Single-writer invariant, idempotency, claim leases** | Zalo token refresh, `UNIQUE(workflow_id, prescription_code, event_type)` | Distributed-systems hygiene on a one-instance deployment |
+| **Target-state system design docs** | [`docs/design/`](docs/design/) — 8 "systems" | A design-of-record for software that fits in one head |
+
+The value isn't the clinic — it's a **fully-documented, deployed, load-bearing system**
+small enough to reason about end-to-end, where every over-engineering decision is written
+down (including the ones that later bit us — see
+[`troubleshooting.md`](docs/operations/troubleshooting.md) and
+[`must-fix.md`](docs/dev/must-fix.md)).
 
 ---
 
-## Local Dev Setup
+## Architecture at a glance
 
-Uses a lightweight stack (Postgres + NocoDB only). No Authentik, Traefik, or MinIO.
+One codebase (`backend/`), three entrypoints, one host behind a Cloudflare Tunnel.
 
-### Prerequisites
+| Container | Entrypoint | Role |
+|---|---|---|
+| `backend-api` | `src/index-api.ts` | Public mini-app API (clinic data, appointments) + daily health report. Redis 5-min cache → Postgres fallback, Zalo token auth, rate-limited writes. |
+| `backend-scheduler` | `src/index-scheduler.ts` | All cron jobs + Playwright crawler + **sole** Zalo token writer. |
+| `backend-zalo` | `src/index-zalo.ts` | Inbound OA webhook — built but disabled in prod. |
 
-| Tool | Version |
+**Data flow — vietmis → patient notification:** crawler scrapes vietmis → `db-sync` writes
+Postgres/MinIO → scheduler detects a new prescription → creates a `patient_workflow_event`
+→ workflow handler (gated by `notifications_enabled`) → outbox → Zalo ZBS send.
+
+**Data flow — mini-app booking:** Zalo mini app → Cloudflare Tunnel → Traefik → `backend-api`
+→ Postgres `miniapp_appointments` + fire-and-forget Zalo confirmation.
+
+Full diagrams, cron table, and load-bearing invariants:
+[`docs/architecture/overview.md`](docs/architecture/overview.md).
+
+Infra: Postgres 16 · Redis 7 · NocoDB (nurse UI) · MinIO (images/files) · Traefik ·
+cloudflared · nightly `pg_dump` → local + Cloudflare R2 · autoheal.
+
+---
+
+## Navigate the repo
+
+Docs are the source of truth — **read them before source**. Precedence when docs disagree:
+operations/ wins on infra facts, `troubleshooting.md` wins on failure behavior,
+`design/` is target-state and **never** current-state.
+
+| Start here | For |
 |---|---|
-| Docker Desktop | latest |
-| Node.js | 22+ |
-| npm | 10+ |
+| [`CLAUDE.md`](CLAUDE.md) / [`AGENTS.md`](AGENTS.md) | The contract: commands, conventions, current-state overrides, service boundaries |
+| [`docs/README.md`](docs/README.md) | Index of every doc with a status badge (CURRENT / TARGET-DESIGN / HISTORICAL / STALE) |
+| [`docs/architecture/overview.md`](docs/architecture/overview.md) | Current-state architecture: containers, the 6 real cron jobs, watchdogs, invariants |
+| [`docs/services/<name>.md`](docs/services/) | Per-service contract (role, API, file map, testing) before touching that service |
+| [`docs/operations/`](docs/operations/) | Operator truth: `deploy.md`, `verification.md`, `runbook.md`, `backup-restore.md`, `troubleshooting.md` |
+| [`docs/design/`](docs/design/) | Target-state system design (aspirational, not what's running) |
+| [`docs/dev/standards.md`](docs/dev/standards.md) | TypeScript rules + TDD mandate |
 
-### First-time setup
-
-```bash
-cp .env.example .env       # fill in DB_PASSWORD, ADMIN_USER, ADMIN_PASSWORD, NC_AUTH_JWT_SECRET
-make setup                 # installs deps, starts containers, inits DB schema, bootstraps NocoDB
 ```
-
-`make setup` runs: `npm install` → `docker compose up -d` → `db:init` → `db:init:test` → `noco:bootstrap`
-
-Verify at http://localhost:8010 — bases `Main` and `Test` should exist.
-
-### Daily dev workflow
-
-```bash
-make dev      # start Postgres + NocoDB
-make logs     # tail compose logs
-make down     # stop
-```
-
-Backend service and crawler run locally from `backend/` scripts:
-
-```bash
-cd backend
-npm run dev              # watch mode — Express server + scheduler
-npm run crawler -- --action=<action>
+backend/     TypeScript service — the product (crawler, scheduler, api, workflows, db-sync, zalo)
+miniapp/     Vite frontend for the Zalo mini app (separate package.json)
+docs/        All documentation (see index above)
+infra/       DB init SQL, backup container (cron + rclone → R2), docker-proxy
+Makefile     Infra-only: Docker compose orchestration + SOPS secrets
+docker-compose.prod.yml   Production stack
+.env.example              Single env template (see Configure)
 ```
 
 ---
 
-## Command Matrix
+## Infrastructure requirements
 
-### Dev make targets
+**To run production** (all on one Linux host — a Raspberry Pi 5 / small VM is enough):
 
-```bash
-make setup
-make dev
-make down
-make logs
-make db-init
-make noco-bootstrap
-make scout
-make crawl-debug
-make crawl-patients-300
-make crawl-prescriptions-500
-make clean
-```
+- Docker + Docker Compose
+- [SOPS](https://github.com/getsops/sops) + [age](https://github.com/FiloSottile/age) — in-memory secret injection (no plaintext `.env` on disk)
+- A domain in **Cloudflare** + a **Cloudflare Tunnel** (public ingress; no open ports)
+- A **Cloudflare R2** bucket (off-site DB backups)
+- A **Zalo Official Account** + Zalo Developers app (patient messaging)
+- A **vietmis.vn** clinic login (the upstream medical-records SaaS this crawls)
+- An SMTP sender (Gmail App Password) for alert emails
+- Credentials the clinic already owns; secrets are delivered to the host out-of-band
 
-### Production make targets
-
-See [docs/operations/deploy.md](docs/operations/deploy.md) for the full production guide.
-
-```bash
-make prod-setup
-make prod-blueprint
-make prod-migrate
-make prod-up
-make prod-down
-make prod-logs [SVC=<name>]
-make prod-db-init
-make prod-db-create
-make prod-deploy
-make prod-restart-auth
-make prod-noco-bootstrap
-```
-
-### Backend npm scripts
-
-```bash
-cd backend
-npm run dev
-npm run build
-npm run start
-npm run db:init
-npm run db:init:test
-npm run noco:bootstrap
-npm run crawler -- --action=<action>
-```
-
-### Crawler actions
-
-```bash
-npm run crawler -- --action=scout
-npm run crawler -- --action=debug
-npm run crawler -- --action=scrape-patient-details --limit=300
-npm run crawler -- --action=scrape-presc-details --discover=html --limit=500
-npm run crawler -- --action=migrate-patients [--limit=N]
-npm run crawler -- --action=migrate-prescriptions [--limit=N] [--concurrency=N]
-npm run crawler -- --action=refresh-patients [--days=N]
-```
-
-### Integration tests
-
-```bash
-cd backend
-npm run test:infra                   # DB + MinIO reachable
-npm run test:crawler:pagination      # pagination counts
-npm run test:crawler:paginate-40     # collect 40 patient codes
-npm run migrate:test:40              # migrate 40 patients end-to-end
-```
+**To run locally** — no cloud needed. `cd backend && npm run dev` (tsx watch) against an
+externally-provided Postgres/Redis/NocoDB/MinIO, or the LAN-only debug Docker stack
+([`docs/operations/dev-stack.md`](docs/operations/dev-stack.md)). Node 22+, npm 10+.
 
 ---
 
-## Project Structure
+## Configure — env + gathering vendor credentials
 
-| Path | Purpose |
-|---|---|
-| [AGENTS.md](AGENTS.md) | AI operating contract |
-| [Makefile](Makefile) | Infra + secrets shortcuts (prod compose, sops) |
-| [docker-compose.prod.yml](docker-compose.prod.yml) | Production stack: full services |
-| [.sops.yaml](.sops.yaml) | SOPS recipients for encrypted env files |
-| [docs/services/](docs/services/) | Service contracts (role, API, file map, testing) |
-| [docs/dev/](docs/dev/) | Architecture, standards, local + prod dev guides |
-| [docs/clinic/](docs/clinic/) | Clinic operational content (FAQ, templates, flows) |
-| [docs/research/](docs/research/) | Vietmis site research and findings |
+All configuration is environment variables, read in exactly one place
+([`backend/src/shared/config.ts`](backend/src/shared/config.ts) — never `process.env`
+elsewhere). There is **one** template, [`.env.example`](.env.example), split into
+`COMMON` / `DEV OVERRIDES` / `PROD ONLY` / `OPTIONAL TUNABLES`.
+
+```bash
+# Production
+cp .env.example .env.production      # fill COMMON + PROD ONLY sections
+
+# Local dev
+cp .env.example .env.dev             # fill COMMON, then uncomment the DEV OVERRIDES block
+```
+
+`config.ts` loads `.env.production` when `NODE_ENV=production`, else `.env.dev`. There is
+**no plain `.env`**. Both files are gitignored — never commit real secrets.
+
+### Where each vendor credential comes from
+
+| Vendor | Vars | How to get it |
+|---|---|---|
+| **Cloudflare Tunnel** | `CF_TUNNEL_TOKEN`, `DOMAIN` | Zero Trust → Networks → Tunnels → Create → *Cloudflared* connector. Copy the token; route `pk.<DOMAIN>` and `pks3.<DOMAIN>` to `http://traefik:80`. |
+| **Cloudflare R2** | `CF_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 → Create bucket → Manage API Tokens (Object Read & Write); Account ID is on the R2 overview. |
+| **Zalo OA** | `ZALO_OA_ID`, `ZALO_APP_ID`, `ZALO_SECRET_KEY` | Zalo OA Manager (OA ID, Secret Key) + the Zalo Developers app that owns the OA (App ID). The access token is refreshed at runtime by the scheduler. |
+| **vietmis.vn** | `VIETMIS_USER`, `VIETMIS_PASS` | The clinic's existing medical-records SaaS login. |
+| **SMTP** | `NC_SMTP_*` | Gmail → enable App Passwords, generate one. |
+| **NocoDB / MinIO / DB** | `ADMIN_USER`, `ADMIN_PASSWORD`, `NC_AUTH_JWT_SECRET`, `DB_*` | You choose these; `NC_AUTH_JWT_SECRET` = `openssl rand -hex 32`. MinIO root **must** equal `ADMIN_USER`/`ADMIN_PASSWORD`. |
+
+### Secrets never touch disk in production
+
+`.env.production` is only used to **author** secrets. Encrypt and delete the plaintext:
+
+```bash
+make secrets-encrypt     # .env.production → secrets.production.env (SOPS/age, committed)
+rm .env.production        # never leave plaintext on the host
+make secrets-edit        # later in-place edits, no plaintext file
+```
+
+Every prod command wraps compose in `sops exec-env secrets.production.env '<cmd>'`, which
+decrypts in-memory and injects values into the process env. Details: [CLAUDE.md](CLAUDE.md)
+§ *Server access & deploy model*.
 
 ---
 
-## Command Maintenance Rule
+## Boot it
 
-When command behavior changes, update in this order:
+### Production (GitHub-pull, automatic)
 
-1. [Makefile](Makefile), [docker-compose.prod.yml](docker-compose.prod.yml), [backend/package.json](backend/package.json)
-2. [README.md](README.md)
-3. [AGENTS.md](AGENTS.md) only if AI behavior assumptions changed
+Deploy is **hands-off**: a systemd timer on the host polls `origin/master` every 2 min →
+`git pull --ff-only` → `make prod-deploy` (rebuilds the backend containers). **You never
+deploy by hand — you push to `master`.** First-host bring-up:
+
+```bash
+cp .env.example .env.production   # fill it in, then: make secrets-encrypt && rm .env.production
+make prod-setup                   # npm install → build → up -d → db:init → NocoDB bootstrap
+```
+
+Full from-scratch + disaster-recovery procedure: [`docs/operations/deploy.md`](docs/operations/deploy.md).
+Verify a deploy: [`docs/operations/verification.md`](docs/operations/verification.md).
+
+### Local development
+
+```bash
+cd backend
+npm install
+npm run dev            # tsx watch on src/index.ts (combined dev entrypoint)
+```
+
+Or the isolated LAN debug Docker stack (own `clinic_dev` DB, notifications off + rerouted,
+can never message a real patient): [`docs/operations/dev-stack.md`](docs/operations/dev-stack.md).
+
+### Common commands
+
+```bash
+# Infra (Makefile — Docker/SOPS only)
+make prod-deploy          # rebuild + restart backend containers
+make prod-backup-now      # run the Postgres backup immediately
+make prod-run CMD='…'     # any host command with secrets injected in-memory
+
+# App (cd backend, npm)
+npm run build             # tsc
+npm run db:init           # apply schema.sql (additive-only)
+npm run crawler -- --action=<scout|migrate-patients|refresh-patients|…>
+npm test                  # vitest, unit project
+npx tsc --noEmit          # type-check (run before commit)
+```
+
+The full, authoritative command list is in [CLAUDE.md](CLAUDE.md) § *Commands*
+(the Makefile is infra-only; app commands live in `backend/package.json`).
+
+---
+
+## Tech stack
+
+TypeScript (strict) · Node 22 · Express · Postgres 16 (`pg`) · Redis (`ioredis`) ·
+Playwright (crawler) · MinIO (S3) · NocoDB (nurse UI) · Zalo OA/ZBS API · Vitest ·
+Docker Compose · Traefik · Cloudflare Tunnel + R2 · SOPS/age.
+
+## Status & honest caveats
+
+Production is live. It is a **single-host, single-instance** deployment — the invariants
+that keep it correct (one scheduler replica, one Zalo token writer, in-memory locks) are
+documented and load-bearing. Known gaps, deliberate trade-offs, and the "is this a bug?"
+FAQ live in [`docs/operations/troubleshooting.md`](docs/operations/troubleshooting.md) and
+the tracked [`docs/dev/must-fix.md`](docs/dev/must-fix.md) register. This repo scrubs real
+patient/operator data per [`docs/dev/data-anonymization.md`](docs/dev/data-anonymization.md).
+
+**Clinic:** 907/9 Trần Hưng Đạo, Phường Chợ Quán, TP.HCM · 0968945045 · https://zalo.me/0968945045

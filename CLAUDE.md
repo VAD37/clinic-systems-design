@@ -34,7 +34,7 @@ Never commit real patient, operator, or infrastructure-identifying data. Canonic
 ## Current state — overrides for stale items
 
 - **Production is live** on the remote server (Cloudflare Tunnel → Traefik → containers). AGENTS.md still says "Phase 2 — all Zalo work uses `clinic_test` until validated"; that gating is no longer in effect. Production paths run against `clinic`. `clinic_test` exists only for integration tests.
-- **Authentik / OIDC / forward-auth was removed** from `docker-compose.prod.yml`. The OIDC vars in `.env.example.prod` and `.env.production` are residue — do not wire them up.
+- **Authentik / OIDC / forward-auth was removed** from `docker-compose.prod.yml`. Any residual OIDC vars in `.env.production` are residue — do not wire them up. (The OIDC/Authentik block has been dropped from `.env.example`.)
 - **Production stack** (`docker-compose.prod.yml`): Postgres, Redis, NocoDB, MinIO, Traefik, Cloudflare Tunnel (cloudflared), backup (cron + rclone → R2), autoheal (restarts `backend-scheduler` on unhealthy), `backend-api`, `backend-scheduler`. `backend-zalo` is built but gated behind `profiles: [disabled]`.
 - **Public routes**: `pk.${DOMAIN}` → NocoDB; `pk.${DOMAIN}/miniapp/*` → `backend-api` (Traefik strips `/miniapp`); `pks3.${DOMAIN}` → MinIO S3 API. `backend-scheduler` has no public route — internal `/health` and `/health/zalo-token` only.
 - **Env files**: `shared/config.ts` loads `.env.dev` by default and `.env.production` when `NODE_ENV=production`, both from the repo root. There is no plain `.env`. Production secrets are **not committed** (this repo is public) — the SOPS-encrypted `secrets.production.env` is gitignored and delivered to the server out of band; `.sops.yaml` keeps the age recipients for local re-encryption. The trailing `.env` lets SOPS auto-detect dotenv format so VS Code SOPS extensions can edit it directly.
@@ -168,4 +168,4 @@ There are no per-job DB toggles. The crawler jobs always run. Outbound Zalo mess
 - `docs/dev/` — standards, audit register, must-fix register, historical runbooks.
 - `docs/clinic/`, `docs/research/` — operational and crawler reference content.
 - `infra/` — db init SQL, backup container (cron + rclone → Cloudflare R2), docker-proxy.
-- `.env.dev`, `.env.production` — gitignored. Templates: `.env.example`, `.env.example.prod`.
+- `.env.dev`, `.env.production` — gitignored. Single template for both: `.env.example` (section-split: COMMON / DEV OVERRIDES / PROD ONLY / OPTIONAL).

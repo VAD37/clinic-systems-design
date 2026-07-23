@@ -196,7 +196,7 @@ cd ~/clinic-backend
 # First host ever: author secrets locally, then `make secrets-encrypt` and commit.
 # If the encrypted secrets.production.env is already in the repo (normal case), you
 # only need this host's age key registered (see host prerequisites) — no plaintext file.
-cp .env.example.prod .env.production    # only when authoring secrets for the first time
+cp .env.example .env.production         # only when authoring secrets for the first time
 # fill in every value; pre-generate:
 #   NC_AUTH_JWT_SECRET     → openssl rand -hex 32
 #   TRAEFIK_DASHBOARD_AUTH → htpasswd -nb admin <pw>   (replace each $ with $$)
@@ -291,7 +291,7 @@ make prod-run CMD='docker compose -f docker-compose.prod.yml logs -f backend-sch
 ## Adding a new env var for production
 
 1. Add to `backend/src/shared/config.ts` (the only place `process.env` is read).
-2. Add to `.env.example.prod` with a description.
+2. Add to `.env.example` with a description.
 3. Add the key (null value = pass-through) to the `x-backend-env` anchor in
    `docker-compose.prod.yml` so all three backend containers receive it, **or** set it on a
    specific service's `environment:` block if it should not be global. There is no
