@@ -87,6 +87,13 @@ async function ensureReaderUser(pool: import("pg").Pool): Promise<void> {
   await pool.query(`GRANT INSERT, UPDATE ON miniapp_appointments TO clinic_api`);
   await pool.query(`GRANT INSERT, UPDATE ON zalo_contacts TO clinic_api`);
   await pool.query(`GRANT INSERT ON zalo_messages TO clinic_api`);
+  // Severity sink: backend-api (running as clinic_api) forwards warn/error log lines
+  // into ops_log via setDbLogger(insertOpsLog). clinic_api has USAGE-but-no-CREATE on
+  // schema public, so it can never own/create ops_log — the owner creates it during
+  // db:init and we grant INSERT here (least-privilege: INSERT only, no CREATE). Without
+  // this grant the sink's INSERT is denied and silently swallowed. See BUG #4 and
+  // shared/db/ops-log.ts (ensureOpsLogTable now skips CREATE when the table exists).
+  await pool.query(`GRANT INSERT ON ops_log TO clinic_api`);
   // Sequence access — required for INSERT on tables with serial/auto-increment columns
   await pool.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO clinic_api`);
   await pool.query(

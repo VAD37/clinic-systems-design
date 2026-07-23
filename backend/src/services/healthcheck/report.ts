@@ -73,10 +73,12 @@ export interface HealthInput {
     /**
      * Consecutive most-recent `cron-incremental-prescription-refresh` runs that failed
      * (counting back from the newest, stopping at the first `ok`). Drives the
-     * crawler-crash-loop check. Optional so older callers/fixtures still compile —
-     * absent = 0 (no crash loop observed).
+     * crawler-crash-loop check. Optional so older callers/fixtures still compile.
+     *   - absent (`undefined`) = 0 (no crash loop observed) — legacy/fixture default.
+     *   - `null` = the collector itself THREW (partial DB degradation) → fail loud:
+     *     the dimension is classified `down`, never the healthy default (BUG #5).
      */
-    consecutiveFailures?: number;
+    consecutiveFailures?: number | null;
   };
   /**
    * New-prescription inflow: epoch ms of the most recently *inserted* prescription row
@@ -89,16 +91,21 @@ export interface HealthInput {
   notify: { lastSuccessfulSendAtMs: number | null };
   /**
    * vietmis login health — consecutive login-distinct crawler failures. Optional so older
-   * callers/fixtures still compile — absent = no login failures observed (ok).
+   * callers/fixtures still compile.
+   *   - absent (`undefined`) = no login failures observed (ok) — legacy/fixture default.
+   *   - `null` = the collector THREW → fail loud, classified `down` (BUG #5).
    */
-  vietmisLogin?: VietmisLoginInput;
+  vietmisLogin?: VietmisLoginInput | null;
   zalo: {
-    delivered24h: number;
-    failed24h: number;
+    /** 24h delivered count; `null` = the 24h-counts collector THREW → delivery `down` (BUG #5). */
+    delivered24h: number | null;
+    /** 24h failed count; `null` = the 24h-counts collector THREW → delivery `down` (BUG #5). */
+    failed24h: number | null;
     /** Zalo token expiry epoch ms; null = no token file. */
     tokenExpiresAtMs: number | null;
-    /** Health of the every-4h token-refresh cron — the real "refresh failing" signal. */
-    refresh: ZaloRefreshInput;
+    /** Health of the every-4h token-refresh cron — the real "refresh failing" signal.
+     *  `null` = the refresh-status collector THREW → token `down` (fail loud, BUG #5). */
+    refresh: ZaloRefreshInput | null;
     /**
      * Billing/charge failures (-137/-115/…) in the last 24h, by persisted error_code.
      * Optional so older callers/fixtures still compile — absent = treated as none.
@@ -110,9 +117,10 @@ export interface HealthInput {
    * in the last 24h. This is the durable "an outbound send permanently failed"
    * signal after the F-phase cutover (true send failures surface here, not on the
    * event status). Optional so older callers/fixtures still compile — absent = 0
-   * (no dead letters observed).
+   * (no dead letters observed). `deadLetter24h = null` = the collector THREW →
+   * fail loud, classified `down` (BUG #5).
    */
-  outbox?: { deadLetter24h: number };
+  outbox?: { deadLetter24h: number | null };
   /** backend-scheduler process uptime; null = couldn't reach it (service probe covers that). */
   schedulerUptimeSeconds: number | null;
   /**
@@ -260,10 +268,19 @@ function classifyNotificationSilence(
 
 function classifyZaloToken(
   tokenExpiresAtMs: number | null,
-  refresh: ZaloRefreshInput,
+  refresh: ZaloRefreshInput | null,
   nowMs: number,
   t: HealthThresholds,
 ): HealthCheck {
+  // Fail loud: the refresh-status collector threw (partial DB degradation) — the
+  // token/refresh signal is UNKNOWN, so page rather than assume "refresh ok" (BUG #5).
+  if (refresh === null) {
+    return {
+      name: "zalo-token",
+      severity: "down",
+      detail: "Zalo token-refresh signal unavailable — could not read scheduler_run_log (health unknown)",
+    };
+  }
   if (tokenExpiresAtMs === null) {
     return { name: "zalo-token", severity: "down", detail: "Zalo token missing — sends will fail" };
   }
@@ -301,7 +318,20 @@ function classifyZaloToken(
   return { name: "zalo-token", severity: "ok", detail: `Zalo token valid for ${remainingH}h` };
 }
 
-function classifyZaloDelivery(delivered: number, failed: number, t: HealthThresholds): HealthCheck {
+function classifyZaloDelivery(
+  delivered: number | null,
+  failed: number | null,
+  t: HealthThresholds,
+): HealthCheck {
+  // Fail loud: the 24h-counts collector threw — the delivery signal is UNKNOWN, so
+  // page rather than assume "0 failures" (BUG #5).
+  if (delivered === null || failed === null) {
+    return {
+      name: "zalo-delivery",
+      severity: "down",
+      detail: "Zalo delivery signal unavailable — could not read messaging events (health unknown)",
+    };
+  }
   const total = delivered + failed;
   if (total < t.zaloMinVolume) {
     return { name: "zalo-delivery", severity: "ok", detail: `only ${total} sends in 24h — too few to judge` };
@@ -365,63 +395,104 @@ function classifyPrescriptionInflow(
   return { name: "prescription-inflow", severity: "ok", detail: `last new prescription ${ageH}h ago` };
 }
 
-function classifyCrawlerCrashLoop(consecutiveFailures: number, downThreshold: number): HealthCheck {
-  // Distinct from classifyCrawler (staleness): this fires on *repeated crashes*, not
-  // on age. At the 5-min cadence, `downThreshold` (default 6) consecutive failures ≈
-  // 30 min of the crawler failing on every single tick.
-  if (consecutiveFailures >= downThreshold) {
-    const approxMin = consecutiveFailures * 5; // 5-min incremental-refresh cadence
+function classifyCrawlerCrashLoop(
+  consecutiveFailures: number | null | undefined,
+  downThreshold: number,
+): HealthCheck {
+  // Fail loud: null = the collector threw (partial DB degradation) — the crash-loop
+  // signal is UNKNOWN, so page rather than assume "0 failures" (BUG #5). undefined =
+  // legacy/fixture absence = 0 (ok).
+  if (consecutiveFailures === null) {
     return {
       name: "crawler-crash-loop",
       severity: "down",
-      detail: `crawler failing every run — ${consecutiveFailures} consecutive failures (~${approxMin} min)`,
+      detail: "crawler crash-loop signal unavailable — could not read scheduler_run_log (health unknown)",
+    };
+  }
+  const failures = consecutiveFailures ?? 0;
+  // Distinct from classifyCrawler (staleness): this fires on *repeated crashes*, not
+  // on age. At the 5-min cadence, `downThreshold` (default 6) consecutive failures ≈
+  // 30 min of the crawler failing on every single tick.
+  if (failures >= downThreshold) {
+    const approxMin = failures * 5; // 5-min incremental-refresh cadence
+    return {
+      name: "crawler-crash-loop",
+      severity: "down",
+      detail: `crawler failing every run — ${failures} consecutive failures (~${approxMin} min)`,
     };
   }
   return {
     name: "crawler-crash-loop",
     severity: "ok",
     detail:
-      consecutiveFailures > 0
-        ? `${consecutiveFailures} recent crawler failure(s) — below the crash-loop threshold`
+      failures > 0
+        ? `${failures} recent crawler failure(s) — below the crash-loop threshold`
         : "no consecutive crawler failures",
   };
 }
 
-function classifyVietmisLogin(login: VietmisLoginInput, downThreshold: number): HealthCheck {
+function classifyVietmisLogin(
+  login: VietmisLoginInput | null | undefined,
+  downThreshold: number,
+): HealthCheck {
+  // Fail loud: null = the collector threw — the login signal is UNKNOWN, so page
+  // rather than assume "login ok" (BUG #5). undefined = legacy/fixture absence = ok.
+  if (login === null) {
+    return {
+      name: "vietmis-login",
+      severity: "down",
+      detail: "vietmis-login signal unavailable — could not read scheduler_run_log (health unknown)",
+    };
+  }
+  const status = login ?? { consecutiveLoginFailures: 0, lastDetail: null };
   // Its own check_name so the alert reads "login broken", not "crawl broken": a login
   // outage and a scrape/selector outage need different first responses (rotate creds
   // vs fix a selector). `downThreshold` (default 2) consecutive login-distinct failures
   // rules out a one-off transient before paging.
-  if (login.consecutiveLoginFailures >= downThreshold) {
-    const why = login.lastDetail ? `: ${login.lastDetail}` : "";
+  if (status.consecutiveLoginFailures >= downThreshold) {
+    const why = status.lastDetail ? `: ${status.lastDetail}` : "";
     return {
       name: "vietmis-login",
       severity: "down",
-      detail: `vietmis login broken — ${login.consecutiveLoginFailures} consecutive login failures${why}`,
+      detail: `vietmis login broken — ${status.consecutiveLoginFailures} consecutive login failures${why}`,
     };
   }
   return { name: "vietmis-login", severity: "ok", detail: "vietmis login ok" };
 }
 
-export function classifyOutboxDeadLetter(deadCount24h: number, downThreshold: number): HealthCheck {
+export function classifyOutboxDeadLetter(
+  deadCount24h: number | null | undefined,
+  downThreshold: number,
+): HealthCheck {
+  // Fail loud: null = the collector threw — the dead-letter signal is UNKNOWN, so
+  // page rather than assume "0 dead letters" (BUG #5). undefined = legacy/fixture
+  // absence = 0 (ok).
+  if (deadCount24h === null) {
+    return {
+      name: "outbox-deadletter",
+      severity: "down",
+      detail: "outbox dead-letter signal unavailable — could not read outbox_messages (health unknown)",
+    };
+  }
+  const deadCount = deadCount24h ?? 0;
   // The authoritative "a send actually failed for good" signal after the outbox
   // cutover: a 'dead' row was retried to the ceiling (or failed non-retryably) and
   // permanently abandoned. Distinct from zalo-delivery (a fail-RATE over attempts) —
   // this is terminal give-ups. The worker also emails on each newly-dead batch; this
   // dimension is the durable board/alert-state signal.
-  if (deadCount24h >= downThreshold) {
+  if (deadCount >= downThreshold) {
     return {
       name: "outbox-deadletter",
       severity: "down",
-      detail: `${deadCount24h} outbound message(s) dead-lettered in 24h — permanent send failures (check Zalo token/billing/template)`,
+      detail: `${deadCount} outbound message(s) dead-lettered in 24h — permanent send failures (check Zalo token/billing/template)`,
     };
   }
   return {
     name: "outbox-deadletter",
     severity: "ok",
     detail:
-      deadCount24h > 0
-        ? `${deadCount24h} dead-lettered in 24h — below the alert threshold`
+      deadCount > 0
+        ? `${deadCount} dead-lettered in 24h — below the alert threshold`
         : "no dead-lettered messages in 24h",
   };
 }
@@ -468,12 +539,12 @@ export function buildHealthReport(
     classifyNotificationSilence(input.notify.lastSuccessfulSendAtMs, input.nowMs, t.notifySilenceDownMs),
     classifyZaloPayment(input.zalo.payment),
     classifyPrescriptionInflow(input.prescriptions.lastInsertAtMs, input.nowMs, t.prescriptionSilenceDownMs),
-    classifyCrawlerCrashLoop(input.crawler.consecutiveFailures ?? 0, t.crawlerCrashLoopDown),
-    classifyVietmisLogin(
-      input.vietmisLogin ?? { consecutiveLoginFailures: 0, lastDetail: null },
-      t.vietmisLoginFailuresDown,
-    ),
-    classifyOutboxDeadLetter(input.outbox?.deadLetter24h ?? 0, t.outboxDeadLetterDown),
+    // Pass the raw value (which may be the `null` collector-error sentinel) straight
+    // through — each classifier distinguishes null (collector threw → down, fail loud)
+    // from undefined (legacy absence → healthy default). See BUG #5.
+    classifyCrawlerCrashLoop(input.crawler.consecutiveFailures, t.crawlerCrashLoopDown),
+    classifyVietmisLogin(input.vietmisLogin, t.vietmisLoginFailuresDown),
+    classifyOutboxDeadLetter(input.outbox ? input.outbox.deadLetter24h : undefined, t.outboxDeadLetterDown),
     classifyDiskUsage(input.diskUsedPercent ?? null, t),
   ];
 
