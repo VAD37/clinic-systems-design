@@ -20,6 +20,7 @@
 
 import { v7 as uuidv7 } from "uuid";
 import { getPool, query, type Queryable } from "../../db/client";
+import { logger } from "../logger";
 import type {
   OutboxAggregateType,
   OutboxChannel,
@@ -199,12 +200,50 @@ function rowToOutbox(r: Record<string, unknown>): OutboxMessage {
 }
 
 /**
+ * Dead-letter a single "poison" claimed row whose columns failed validation — a row
+ * rowToOutbox cannot map (unparseable payload, or an out-of-union aggregate_type/channel:
+ * the table has NO CHECK on those). Direct UPDATE to 'dead' with an error reason; it
+ * deliberately does NOT reuse markOutboxDead, because markOutboxDead re-parses the very
+ * domain columns that are malformed (reqAggregateType) and would throw again. Fenced on
+ * `status = 'claimed'` — the row was just claimed by the caller. Best-effort: never throws,
+ * so it can never re-poison the batch it is trying to rescue.
+ */
+async function deadLetterPoisonRow(raw: Record<string, unknown>, reason: string): Promise<void> {
+  const rawId = raw["id"];
+  if (typeof rawId !== "string") {
+    // No usable id — cannot target the row. Log so ops can find it; the reaper will
+    // eventually reset the orphaned 'claimed' row, but it may re-poison until pruned.
+    logger.error("outbox:claim", "poison outbox row with no string id — cannot dead-letter", { reason });
+    return;
+  }
+  try {
+    await query(
+      `UPDATE outbox_messages
+          SET status = 'dead', claimed_at = NULL, last_error = $2::jsonb
+        WHERE id = $1 AND status = 'claimed'`,
+      [rawId, JSON.stringify({ poison: true, message: reason })],
+    );
+    logger.error("outbox:claim", "dead-lettered unparseable outbox row (poison-row quarantine)", { id: rawId, reason });
+  } catch (err) {
+    // Even the dead-letter UPDATE failing must not abort the claim — log and move on.
+    logger.error("outbox:claim", "failed to dead-letter poison outbox row", { id: rawId, reason, err: String(err) });
+  }
+}
+
+/**
  * Atomic claim — used by the F2 worker. Marks a due 'pending' batch 'claimed' with
  * FOR UPDATE SKIP LOCKED so concurrent drains never hand out the same row. Exported
  * here so F1 can integration-test the claim SQL.
+ *
+ * POISON-ROW RESILIENCE: the batch is already committed 'claimed' before we map it, so a
+ * throw here would strand the whole claimed batch (the reaper resets it → re-claimed →
+ * re-poisoned every tick, stalling ALL delivery with no dead-letter, no self-heal). So map
+ * each row in its own try/catch: a row that fails validation is dead-lettered out-of-band
+ * (leaves rotation) and dropped from the result; every valid row is still returned and
+ * delivered. A single malformed row can never poison the batch.
  */
 export async function claimOutboxBatch(limit: number): Promise<OutboxMessage[]> {
-  const res = await query(
+  const res = await query<Record<string, unknown>>(
     `UPDATE outbox_messages
         SET status = 'claimed', claimed_at = now()
       WHERE id IN (
@@ -217,7 +256,19 @@ export async function claimOutboxBatch(limit: number): Promise<OutboxMessage[]> 
       RETURNING *`,
     [limit],
   );
-  return res.rows.map(rowToOutbox);
+  const claimed: OutboxMessage[] = [];
+  for (const raw of res.rows) {
+    let msg: OutboxMessage;
+    try {
+      msg = rowToOutbox(raw);
+    } catch (err) {
+      // Poison row — quarantine it so it leaves rotation and cannot stall the pipeline.
+      await deadLetterPoisonRow(raw, err instanceof Error ? err.message : String(err));
+      continue;
+    }
+    claimed.push(msg);
+  }
+  return claimed;
 }
 
 /**
