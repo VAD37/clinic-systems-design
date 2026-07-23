@@ -339,6 +339,22 @@ export const config = {
     failedLookbackDays: Number(optional("RECONCILER_FAILED_LOOKBACK_DAYS", "7")),
   },
 
+  // Patient-workflow timing thresholds (services/workflows). All env-tunable so a
+  // schedule/policy change needs no code edit — no magic numbers buried in handlers.
+  workflows: {
+    // A prescription created more than this long ago is "stale": it never sends a
+    // late exam-confirm (would confuse the patient). Default 24h.
+    staleThresholdMs: Number(optional("WORKFLOW_STALE_THRESHOLD_MS", String(24 * 60 * 60 * 1000))),
+    // When the nurse didn't set a revisit date, the exam-confirm still goes out with a
+    // +N-day placeholder (ZBS next_date is type 11/DATE, rejects non-dates); no
+    // downstream reminder is scheduled (the fallback date is fake). Default 7 days.
+    fallbackRevisitDays: Number(optional("WORKFLOW_FALLBACK_REVISIT_DAYS", "7")),
+    // The return_reminder fires this long BEFORE the (absolute) revisit date. Default 1 day.
+    reminderLeadMs: Number(optional("WORKFLOW_REMINDER_LEAD_MS", String(24 * 60 * 60 * 1000))),
+    // The post_checkup follow-up fires this long AFTER the revisit date. Default 3 days.
+    postCheckupLeadMs: Number(optional("WORKFLOW_POST_CHECKUP_LEAD_MS", String(3 * 24 * 60 * 60 * 1000))),
+  },
+
   // Reuses the Gmail SMTP already configured for NocoDB invite emails
   // (NC_SMTP_*). Used by the daily health-report alert (services/healthcheck).
   smtp: {

@@ -14,12 +14,28 @@
  * notification still goes out. No return_reminder (and therefore no post_checkup)
  * is scheduled — the fallback date is fake.
  *
+ * STALE HANDLING (two axes, independent):
+ *   - staleness   = the *prescription* was created >24h ago (imported late).
+ *   - revisit     = next_exam_date_at is an ABSOLUTE date (prescription date +
+ *                   interval), NOT relative to today.
+ * A stale prescription NEVER sends a late exam-confirm (would confuse the patient).
+ * But the return_reminder must still fire near the revisit, so:
+ *   - stale + revisit still upcoming (>= today VN) → deny the exam-confirm, but
+ *     STILL schedule the return_reminder (patient gets nothing today, gets the
+ *     revisit reminder later); event marked 'skipped'.
+ *   - stale + revisit passed / null            → skip the whole workflow, no
+ *     downstream events; event marked 'skipped'.
+ * Everything downstream is idempotent (createWorkflowEvent + enqueueOutbox are
+ * ON CONFLICT DO NOTHING), so a reimport of the same prescription code never
+ * duplicates or overrides an event/notification that already fired.
+ *
  * Gated by the single `notifications_enabled` settings row — when off, the event is
  * marked skipped (not failed) and NO outbox row is written (Invariant 6: the gate
  * stays producer-side).
  */
 
 import { query, withTransaction }         from "../../db/client";
+import { config }                          from "../../shared/config";
 import { logger }                         from "../../shared/logger";
 import {
   markEventRunning,
@@ -38,19 +54,58 @@ import { formatVnDate }                    from "./message-formatters";
 
 const SVC = "workflow:prescription-delivery";
 
-/**
- * Prescriptions imported more than 24 hours ago are considered stale.
- * This happens when a server is restarted after a long downtime and processes a
- * backlog of old imports. Sending stale notifications would confuse patients.
- * The event is marked skipped (not failed) — the import cycle is recorded,
- * but no outbox row is written and no return_reminder is created.
- */
-const STALE_THRESHOLD_MS = 24 * 60 * 60 * 1000;
+// Unit constants (not policy — the tunable thresholds live in config.workflows).
+const MS_PER_HOUR = 60 * 60 * 1000;
+const MS_PER_DAY = 24 * MS_PER_HOUR;
+// Vietnam is UTC+7, no DST — used to derive "today" for the revisit-in-range check.
+const VN_OFFSET_MS = 7 * MS_PER_HOUR;
 
-// ZBS `next_date` is type 11 (DATE); non-date strings return Zalo -1124.
-// When the nurse didn't pick a return date, default to +7 days so the message
-// still goes out — but skip downstream events (the fallback is fake).
-const FALLBACK_DAYS = 7;
+/** Epoch ms of the most recent VN midnight at or before `nowMs`. */
+function startOfTodayVnMs(nowMs: number): number {
+  const vn = new Date(nowMs + VN_OFFSET_MS);
+  return Date.UTC(vn.getUTCFullYear(), vn.getUTCMonth(), vn.getUTCDate()) - VN_OFFSET_MS;
+}
+
+/**
+ * A revisit is still worth a reminder when its (absolute) date is today (VN) or
+ * later. next_exam_date_at is stored as a date at midnight, so same-day revisits
+ * count as upcoming — their reminder (revisit - 1 day) simply fires immediately.
+ */
+function isRevisitUpcoming(nextExamDate: Date, nowMs: number): boolean {
+  return nextExamDate.getTime() >= startOfTodayVnMs(nowMs);
+}
+
+/**
+ * Create the return_reminder event for `next_exam_date - 1 day`, preserving the
+ * prescription's original created_at clock time so sends stay spread across the
+ * day (avoids a burst at midnight). Idempotent via createWorkflowEvent's
+ * ON CONFLICT (workflow_id, prescription_code, event_type) DO NOTHING — a reimport
+ * never creates a second reminder or overrides one that already fired. May throw;
+ * the caller decides whether a failure should re-drive the event.
+ */
+async function scheduleReturnReminder(
+  event:          WorkflowEventWithPatient,
+  nextExamDate:   Date,
+  prescCreatedAt: Date | null,
+  payloadIso:     string | null,
+): Promise<void> {
+  const reminderDate = new Date(nextExamDate.getTime() - config.workflows.reminderLeadMs);
+  if (prescCreatedAt !== null) {
+    reminderDate.setUTCHours(
+      prescCreatedAt.getUTCHours(),
+      prescCreatedAt.getUTCMinutes(),
+      prescCreatedAt.getUTCSeconds(),
+      prescCreatedAt.getUTCMilliseconds(),
+    );
+  }
+  await createWorkflowEvent({
+    workflowId:       event.workflow_id,
+    prescriptionCode: event.prescription_code,
+    eventType:        "return_reminder",
+    payload:          { next_exam_date_iso: payloadIso },
+    scheduledAt:      reminderDate,
+  });
+}
 
 export async function handlePrescriptionDelivery(
   event:      WorkflowEventWithPatient,
@@ -98,23 +153,54 @@ export async function handlePrescriptionDelivery(
       [event.prescription_code],
     );
 
-    // ── Stale guard: skip if prescription was created more than 24h ago ───────
     prescCreatedAt = infoRes.rows[0]?.effective_created_at ?? null;
-    if (prescCreatedAt !== null && Date.now() - prescCreatedAt.getTime() > STALE_THRESHOLD_MS) {
-      const ageHours = Math.floor((Date.now() - prescCreatedAt.getTime()) / 3_600_000);
+    nextExamDate = payload.next_exam_date_iso ? new Date(payload.next_exam_date_iso) : null;
+
+    // ── Stale guard: a prescription created >24h ago never sends a late exam-confirm ──
+    const isStale =
+      prescCreatedAt !== null &&
+      Date.now() - prescCreatedAt.getTime() > config.workflows.staleThresholdMs;
+    if (isStale) {
+      const ageHours = Math.floor((Date.now() - prescCreatedAt!.getTime()) / MS_PER_HOUR);
+
+      // Revisit still upcoming → deny the exam-confirm but keep the reminder alive,
+      // so a patient examined days ago still gets the revisit reminder on schedule.
+      if (nextExamDate !== null && isRevisitUpcoming(nextExamDate, Date.now())) {
+        try {
+          await scheduleReturnReminder(event, nextExamDate, prescCreatedAt, payloadIso);
+          await markEventSkipped(event.id);
+          logger.info(
+            SVC,
+            `${event.id} stale (${ageHours}h): exam-confirm denied, return_reminder scheduled (revisit upcoming)`,
+            { prescriptionCode: event.prescription_code, ageHours, nextExam: nextExamDate.toISOString() },
+          );
+        } catch (err) {
+          // Reminder scheduling failed — mark failed so the F4 reconciler re-drives
+          // (idempotent create makes the retry safe; no message was sent).
+          const error = err instanceof Error ? err.message : String(err);
+          logger.error(SVC, `${event.id} stale: return_reminder scheduling failed: ${error}`);
+          try {
+            await markEventFailed(event.id, `stale: return_reminder scheduling failed: ${error}`);
+          } catch (writeErr) {
+            logger.error(SVC, `${event.id} failed to persist stale-schedule failure`, { err: String(writeErr) });
+          }
+        }
+        return;
+      }
+
+      // Revisit already passed (or none) → nothing downstream is useful. Full skip.
+      await markEventSkipped(event.id);
       logger.info(
         SVC,
-        `${event.id} skipped: prescription ${event.prescription_code} is ${ageHours}h old (stale threshold 24h)`,
-        { prescriptionCode: event.prescription_code, ageHours },
+        `${event.id} skipped: prescription ${event.prescription_code} is ${ageHours}h old and revisit is out of range/null — full workflow skipped`,
+        { prescriptionCode: event.prescription_code, ageHours, nextExam: nextExamDate?.toISOString() ?? null },
       );
-      await markEventSkipped(event.id);
       return;
     }
 
     const doctorName = infoRes.rows[0]?.doctor_name ?? "";
-    nextExamDate = payload.next_exam_date_iso ? new Date(payload.next_exam_date_iso) : null;
     const templateNextDate = nextExamDate
-      ?? new Date(Date.now() + FALLBACK_DAYS * 86400_000);
+      ?? new Date(Date.now() + config.workflows.fallbackRevisitDays * MS_PER_DAY);
 
     // ── Recipient — no phone AND no zaloId is a terminal fail (as today) ──────
     const recipient = {
@@ -180,32 +266,13 @@ export async function handlePrescriptionDelivery(
 
   try {
     if (!nextExamDate) {
-      logger.warn(SVC, `${event.id} no next_exam_date — enqueued with +${FALLBACK_DAYS}d fallback; return_reminder + post_checkup skipped`);
+      logger.warn(SVC, `${event.id} no next_exam_date — enqueued with +${config.workflows.fallbackRevisitDays}d fallback; return_reminder + post_checkup skipped`);
       return;
     }
 
-    // Schedule return_reminder: next_exam_date - 24h.
-    // Keep each prescription's original created_at time to avoid burst sends.
-    const reminderDate = new Date(nextExamDate.getTime() - 86400_000);
-    if (prescCreatedAt !== null) {
-      reminderDate.setUTCHours(
-        prescCreatedAt.getUTCHours(),
-        prescCreatedAt.getUTCMinutes(),
-        prescCreatedAt.getUTCSeconds(),
-        prescCreatedAt.getUTCMilliseconds(),
-      );
-    }
-
-    await createWorkflowEvent({
-      workflowId:       event.workflow_id,
-      prescriptionCode: event.prescription_code,
-      eventType:        "return_reminder",
-      payload:          { next_exam_date_iso: payloadIso },
-      scheduledAt:      reminderDate,
-    });
-
+    await scheduleReturnReminder(event, nextExamDate, prescCreatedAt, payloadIso);
     logger.info(SVC, `${event.id} return_reminder scheduled`, {
-      scheduledAt: reminderDate.toISOString(),
+      scheduledAt: new Date(nextExamDate.getTime() - config.workflows.reminderLeadMs).toISOString(),
     });
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);

@@ -13,6 +13,7 @@
  */
 
 import { query, withTransaction }         from "../../db/client";
+import { config }                          from "../../shared/config";
 import { logger }                         from "../../shared/logger";
 import {
   markEventRunning,
@@ -150,9 +151,9 @@ export async function handleReturnReminder(
   if (!enqueued || !nextExamDate) return;
 
   try {
-    // Schedule post_checkup: next_exam_date + 3 days.
+    // Schedule post_checkup: next_exam_date + config.workflows.postCheckupLeadMs (default 3 days).
     // Keep created_at clock time so sends are distributed across the day.
-    const postCheckupAt = new Date(nextExamDate.getTime() + 3 * 86400_000);
+    const postCheckupAt = new Date(nextExamDate.getTime() + config.workflows.postCheckupLeadMs);
     if (prescCreatedAt !== null) {
       postCheckupAt.setUTCHours(
         prescCreatedAt.getUTCHours(),
