@@ -108,7 +108,7 @@ For emergencies, please call [emergency number] or go to the nearest emergency r
 
 | Field | Value |
 |-------|-------|
-| NocoDB URL | https://pk.\<DOMAIN\> |
+| NocoDB URL | https://nocodb.\<DOMAIN\> |
 | Admin account | you@example.com (Google login) |
 | Admin role | Super Admin (first Google sign-in) |
 | Traefik dashboard | SSH tunnel: `ssh -L 8080:localhost:8080 clinic-0` → http://localhost:8080/dashboard/ |

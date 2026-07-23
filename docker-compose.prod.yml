@@ -196,7 +196,7 @@ services:
       - prodnet
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.nocodb.rule=Host(`nocodb.${DOMAIN}`)"
+      - "traefik.http.routers.nocodb.rule=Host(`pk.${DOMAIN}`)"
       - "traefik.http.routers.nocodb.entrypoints=web"
       - "traefik.http.services.nocodb.loadbalancer.server.port=8080"
       - "traefik.http.routers.nocodb.priority=1"
@@ -243,7 +243,7 @@ services:
       # - "traefik.http.routers.minio-console.service=minio-console-svc"
       # - "traefik.http.services.minio-console-svc.loadbalancer.server.port=9001"
       # S3 API
-      - "traefik.http.routers.minio-s3.rule=Host(`s3.${DOMAIN}`)"
+      - "traefik.http.routers.minio-s3.rule=Host(`pks3.${DOMAIN}`)"
       - "traefik.http.routers.minio-s3.entrypoints=web"
       - "traefik.http.routers.minio-s3.service=minio-s3-svc"
       - "traefik.http.services.minio-s3-svc.loadbalancer.server.port=9000"
@@ -410,7 +410,7 @@ services:
       - prodnet
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.clinic-api.rule=Host(`nocodb.${DOMAIN}`) && PathPrefix(`/miniapp`)"
+      - "traefik.http.routers.clinic-api.rule=Host(`pk.${DOMAIN}`) && PathPrefix(`/miniapp`)"
       - "traefik.http.routers.clinic-api.entrypoints=web"
       - "traefik.http.routers.clinic-api.middlewares=strip-miniapp@docker"
       - "traefik.http.middlewares.strip-miniapp.stripprefix.prefixes=/miniapp"
