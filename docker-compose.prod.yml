@@ -8,9 +8,9 @@
 # No inbound ports needed on the host firewall — cloudflared dials out.
 #
 # Public services (via Cloudflare Tunnel → Traefik):
-#   pk.DOMAIN          — NocoDB         (NocoDB login — ADMIN_USER/ADMIN_PASSWORD)
-#   pk.DOMAIN/miniapp  — Backend API    (Zalo mini app — clinic data + appointments)
-#   pks3.DOMAIN        — MinIO S3 API   (S3 client endpoint)
+#   nocodb.DOMAIN          — NocoDB         (NocoDB login — ADMIN_USER/ADMIN_PASSWORD)
+#   nocodb.DOMAIN/miniapp  — Backend API    (Zalo mini app — clinic data + appointments)
+#   s3.DOMAIN        — MinIO S3 API   (S3 client endpoint)
 #
 # Admin ports (Postgres 5432, NocoDB 8010, MinIO 9000/9001) publish on
 # ${LAN_BIND_ADDR} — default 127.0.0.1 (loopback only). Set LAN_BIND_ADDR to the
@@ -151,7 +151,7 @@ services:
       retries: 5
 
   # ── NocoDB ────────────────────────────────────────────────────────────────────
-  # Public via pk.DOMAIN (CF Tunnel → Traefik). Also reachable at :8010 via Tailscale.
+  # Public via nocodb.DOMAIN (CF Tunnel → Traefik). Also reachable at :8010 via Tailscale.
   nocodb:
     container_name: clinic_nocodb_prod
     image: nocodb/nocodb:0.301.5
@@ -187,7 +187,7 @@ services:
       NC_S3_ACCESS_SECRET: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
       NC_S3_FORCE_PATH_STYLE: "true"
     ports:
-      # Admin/Tailscale only — public access is via pk.DOMAIN (Traefik). Default
+      # Admin/Tailscale only — public access is via nocodb.DOMAIN (Traefik). Default
       # loopback; set LAN_BIND_ADDR to the Tailscale IP for LAN. Never 0.0.0.0.
       - "${LAN_BIND_ADDR:-127.0.0.1}:8010:8080"
     volumes:
@@ -196,14 +196,14 @@ services:
       - prodnet
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.nocodb.rule=Host(`pk.${DOMAIN}`)"
+      - "traefik.http.routers.nocodb.rule=Host(`nocodb.${DOMAIN}`)"
       - "traefik.http.routers.nocodb.entrypoints=web"
       - "traefik.http.services.nocodb.loadbalancer.server.port=8080"
       - "traefik.http.routers.nocodb.priority=1"
 
   # ── MinIO ─────────────────────────────────────────────────────────────────────
   # Console public via opbj.DOMAIN (CF Tunnel → Traefik).
-  # S3 API  public via pks3.DOMAIN (CF Tunnel → Traefik).
+  # S3 API  public via s3.DOMAIN (CF Tunnel → Traefik).
   # Also reachable at :9001 (console) and :9000 (S3) via Tailscale.
   # Backend uses internal http://minio:9000 — never goes through Traefik.
   minio:
@@ -215,9 +215,9 @@ services:
       MINIO_ROOT_USER: ${ADMIN_USER:?ADMIN_USER is required}
       MINIO_ROOT_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}
       # # Browser requests against S3 API are redirected to console URL.
-      # MINIO_BROWSER_REDIRECT_URL: https://pkobj.${DOMAIN}
+      # MINIO_BROWSER_REDIRECT_URL: https://minio.${DOMAIN}
     ports:
-      # Admin/Tailscale only — S3 API is public via pks3.DOMAIN (Traefik); the
+      # Admin/Tailscale only — S3 API is public via s3.DOMAIN (Traefik); the
       # console is not public. Default loopback; set LAN_BIND_ADDR to the Tailscale
       # IP for LAN admin. Never 0.0.0.0 on a public-IP host.
       - "${LAN_BIND_ADDR:-127.0.0.1}:9000:9000" # S3 API
@@ -237,13 +237,13 @@ services:
       start_period: 10s
     labels:
       - "traefik.enable=true"
-      # Console UI (public via pkobj.DOMAIN):
-      # - "traefik.http.routers.minio-console.rule=Host(`pkobj.${DOMAIN}`)"
+      # Console UI (public via minio.DOMAIN):
+      # - "traefik.http.routers.minio-console.rule=Host(`minio.${DOMAIN}`)"
       # - "traefik.http.routers.minio-console.entrypoints=web"
       # - "traefik.http.routers.minio-console.service=minio-console-svc"
       # - "traefik.http.services.minio-console-svc.loadbalancer.server.port=9001"
       # S3 API
-      - "traefik.http.routers.minio-s3.rule=Host(`pks3.${DOMAIN}`)"
+      - "traefik.http.routers.minio-s3.rule=Host(`s3.${DOMAIN}`)"
       - "traefik.http.routers.minio-s3.entrypoints=web"
       - "traefik.http.routers.minio-s3.service=minio-s3-svc"
       - "traefik.http.services.minio-s3-svc.loadbalancer.server.port=9000"
@@ -283,8 +283,8 @@ services:
   # Dials out to Cloudflare — no inbound ports needed on the host firewall.
   # All entries point to http://traefik:80 — Traefik routes by Host header.
   # Configure in CF Zero Trust → Networks → Tunnels → your tunnel → Public Hostnames:
-  #   pk.DOMAIN          → http://traefik:80   (NocoDB + miniapp API via /miniapp path)
-  #   pks3.DOMAIN        → http://traefik:80   (MinIO S3 API)
+  #   nocodb.DOMAIN          → http://traefik:80   (NocoDB + miniapp API via /miniapp path)
+  #   s3.DOMAIN        → http://traefik:80   (MinIO S3 API)
   cloudflared:
     container_name: clinic_cloudflared
     image: cloudflare/cloudflared:latest
@@ -368,8 +368,8 @@ services:
       - prodnet
 
   # ── Backend: Public API (Zalo mini app) ──────────────────────────────────────
-  # Serves clinic info + accepts appointments. Shares pk.DOMAIN with NocoDB
-  # via path prefix: pk.DOMAIN/miniapp/* → backend-api (Traefik strips /miniapp).
+  # Serves clinic info + accepts appointments. Shares nocodb.DOMAIN with NocoDB
+  # via path prefix: nocodb.DOMAIN/miniapp/* → backend-api (Traefik strips /miniapp).
   backend-api:
     container_name: clinic_backend_api
     build:
@@ -410,7 +410,7 @@ services:
       - prodnet
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.clinic-api.rule=Host(`pk.${DOMAIN}`) && PathPrefix(`/miniapp`)"
+      - "traefik.http.routers.clinic-api.rule=Host(`nocodb.${DOMAIN}`) && PathPrefix(`/miniapp`)"
       - "traefik.http.routers.clinic-api.entrypoints=web"
       - "traefik.http.routers.clinic-api.middlewares=strip-miniapp@docker"
       - "traefik.http.middlewares.strip-miniapp.stripprefix.prefixes=/miniapp"

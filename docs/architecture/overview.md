@@ -123,7 +123,7 @@ retry/backoff, and dead-letters after `OUTBOX_MAX_ATTEMPTS` (with an alert). `fa
 flowchart TD
     MA["Zalo mini app (miniapp/)"] -->|HTTPS| CF["Cloudflare edge → Tunnel (cloudflared)"]
     MA -.->|"parallel dual-write (PII surface — M4)"| GS[("Google Sheet")]
-    CF --> T["Traefik :80 — Host pk.DOMAIN + PathPrefix /miniapp (stripped)"]
+    CF --> T["Traefik :80 — Host nocodb.DOMAIN + PathPrefix /miniapp (stripped)"]
     T --> API["index-api.ts (backend-api, clinic_api DB user)"]
     API -->|"GET /api/v1/clinic*<br/>ClinicPublicData · WorkingHours · ClinicHoursOverride"| R[("Redis clinic:config:v2, TTL 300 s")]
     R -->|"miss/down → read pool (5 conn)"| PG[("Postgres clinic_config")]

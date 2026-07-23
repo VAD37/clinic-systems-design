@@ -78,8 +78,6 @@ prod-setup:
 	$(SOPS_ENV) '$(COMPOSE_PROD) run --rm --no-deps -e NODE_ENV=production -e DB_HOST=db -e NOCODB_URL=http://nocodb:8080 backend-zalo node dist/db/noco-bootstrap.js'
 	@echo ""
 	@echo "Production stack is up."
-	@echo "  NocoDB    → https://pk.bsxuanctch.com"
-	@echo "  MinIO S3  → https://pks3.bsxuanctch.com"
 
 # Start / stop the full stack (secrets injected in-memory).
 prod-up:

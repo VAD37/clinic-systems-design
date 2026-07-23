@@ -47,7 +47,7 @@ anchor in `docker-compose.prod.yml` — the values are injected into the compose
 | `MINIO_ENDPOINT` | `http://localhost:9000` | scheduler | compose: `http://minio:9000` |
 | `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | `minioadmin` | scheduler, MinIO, NocoDB S3 | |
 | `MINIO_BUCKET` | `clinic` | scheduler | |
-| `MINIO_PUBLIC_BASE` | `http://localhost:9000/clinic` | scheduler (stored URLs) | prod: `https://pks3.<domain>/clinic` |
+| `MINIO_PUBLIC_BASE` | `http://localhost:9000/clinic` | scheduler (stored URLs) | prod: `https://s3.<domain>/clinic` |
 | `CACHE_DIR` | `.cache` | scheduler | Docker volume `cache_data` |
 | `ZALO_APP_ID` / `ZALO_SECRET_KEY` / `ZALO_OA_ID` | *(required, lazy)* | api, scheduler, zalo | |
 | `ZALO_API_BASE` | `https://openapi.zalo.me` | shared/zalo | |

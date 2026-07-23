@@ -78,9 +78,9 @@ touches DNS.
 
 | URL | Service | Auth |
 |---|---|---|
-| `pk.DOMAIN` | NocoDB | NocoDB login (`ADMIN_USER` / `ADMIN_PASSWORD`) |
-| `pk.DOMAIN/miniapp/*` | Backend API | Public (Zalo mini app) — Traefik strips `/miniapp` |
-| `pks3.DOMAIN` | MinIO S3 API | MinIO credentials |
+| `nocodb.DOMAIN` | NocoDB | NocoDB login (`ADMIN_USER` / `ADMIN_PASSWORD`) |
+| `nocodb.DOMAIN/miniapp/*` | Backend API | Public (Zalo mini app) — Traefik strips `/miniapp` |
+| `s3.DOMAIN` | MinIO S3 API | MinIO credentials |
 | Traefik dashboard | SSH tunnel only (`ssh -L 8080:localhost:8080 clinic-0`) | Basic auth (`TRAEFIK_DASHBOARD_AUTH`) |
 
 ---
@@ -183,8 +183,8 @@ host's **age public key**. Then (operator, in order):
 1. Cloudflare **Zero Trust → Networks → Tunnels → Create a tunnel**, connector = Cloudflared.
 2. Copy the tunnel token → `.env.production` `CF_TUNNEL_TOKEN`.
 3. In **Public Hostnames**, point each at `http://traefik:80`:
-   - `pk.DOMAIN` — NocoDB + miniapp API
-   - `pks3.DOMAIN` — MinIO S3 API
+   - `nocodb.DOMAIN` — NocoDB + miniapp API
+   - `s3.DOMAIN` — MinIO S3 API
 
 > Reusing an existing tunnel token on a new host just moves the connector — no dashboard
 > change needed (this is how a host-to-host cutover hands over).

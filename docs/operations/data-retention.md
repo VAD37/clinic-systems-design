@@ -25,7 +25,7 @@ description: Current facts about where patient data lives and how long it is kep
 | `miniapp_appointments` | name, phone, address, **symptoms free-text**, schedule | Indefinite |
 | `patient_workflow_events` | prescription codes, error strings (may embed phone/name from failures) | Indefinite (append-only by design) |
 | Postgres `noco` | NocoDB metadata: views, comments nurses may write on patient rows | Indefinite |
-| MinIO `./minio-data/` (host bind-mount) | patient **profile photos** + attached **medical files** (PDF/images) | Indefinite; **bucket is public-read** behind the `pks3.<domain>` route — key-guessing is the only barrier (must-fix M7) |
+| MinIO `./minio-data/` (host bind-mount) | patient **profile photos** + attached **medical files** (PDF/images) | Indefinite; **bucket is public-read** behind the `s3.<domain>` route — key-guessing is the only barrier (must-fix M7) |
 | `backend/logs/app.log` (in-container) | log lines routinely include patient codes, phones, names in warn/error context | Unbounded growth, **no rotation** (must-fix G6) — but ephemeral: the file lives inside the container layer and is lost on every rebuild/redeploy. No shipping, no archive |
 | Backups — local `<repo>/backups/` | full `clinic` + `noco` dumps (= everything above) | **7 daily + monthly kept 90 d** — the only rotation that exists anywhere |
 | Backups — R2 `clinic-backups/db/` | same dumps off-site | daily 30 d, weekly 84 d (bucket lifecycle) — objects exist only since 2026-07-21 |

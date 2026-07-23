@@ -27,9 +27,9 @@ reachable by anyone who knows a hostname.
 
 | Surface | Public? | Control today | Status |
 |---|---|---|---|
-| NocoDB (`pk.DOMAIN`) — full patient DB grid | Yes, open internet | Single shared admin login | ⚠ **UNHARDENED** — recommend Cloudflare Access / IP allowlist |
-| MinIO S3 (`pks3.DOMAIN`) — patient images | Yes, open internet | Bucket is **public-read by code** (`s3:GetObject` for `*`) | ⚠ **PUBLIC BY DESIGN** — recommend review |
-| backend-api (`pk.DOMAIN/miniapp/*`) | Yes, open internet | Zalo Bearer + `appsecret_proof`; soft-auth on `/appointments`; rate limits; least-priv DB user | ✅ Controls in place (see caveats) |
+| NocoDB (`nocodb.DOMAIN`) — full patient DB grid | Yes, open internet | Single shared admin login | ⚠ **UNHARDENED** — recommend Cloudflare Access / IP allowlist |
+| MinIO S3 (`s3.DOMAIN`) — patient images | Yes, open internet | Bucket is **public-read by code** (`s3:GetObject` for `*`) | ⚠ **PUBLIC BY DESIGN** — recommend review |
+| backend-api (`nocodb.DOMAIN/miniapp/*`) | Yes, open internet | Zalo Bearer + `appsecret_proof`; soft-auth on `/appointments`; rate limits; least-priv DB user | ✅ Controls in place (see caveats) |
 | MinIO console (`:9001`) | No — not routed | Traefik label commented out | ✅ Internal only |
 | backend-scheduler | No public route | prodnet-internal only | ✅ Internal only |
 | Postgres / NocoDB `:8010` / MinIO `:9000` admin ports | No (loopback/Tailscale) | Bound to `LAN_BIND_ADDR` (default `127.0.0.1`) | ✅ Not public *if bind addr is loopback/Tailscale* |
@@ -40,7 +40,7 @@ reachable by anyone who knows a hostname.
 
 ## 1. NocoDB — the full patient DB on the public internet
 
-**Fact.** `pk.${DOMAIN}` routes (Cloudflare Tunnel → Traefik → NocoDB) straight to the
+**Fact.** `nocodb.${DOMAIN}` routes (Cloudflare Tunnel → Traefik → NocoDB) straight to the
 NocoDB data-grid UI, which is a live editor over the `clinic` Postgres database — every
 patient row, prescription, phone number, and symptom. The **only** thing between the
 public internet and that data is one NocoDB login (`ADMIN_USER` / `ADMIN_PASSWORD`).
@@ -51,7 +51,7 @@ This is [`../dev/must-fix.md`](../dev/must-fix.md) **M7 (critical)**: "NocoDB = 
 patient DB on the public internet behind one password."
 
 > **RECOMMENDATION (operator TODO — cloud console, out of repo scope).**
-> Put `pk.${DOMAIN}` behind **Cloudflare Access** (free on the Zero Trust plan already in
+> Put `nocodb.${DOMAIN}` behind **Cloudflare Access** (free on the Zero Trust plan already in
 > use for the tunnel — no new container, no new host software). A Cloudflare Access policy
 > in front of the hostname forces an identity check (email OTP / Google login / allowed
 > email list) *before* the request ever reaches Traefik, so an anonymous hit to the NocoDB
@@ -61,7 +61,7 @@ patient DB on the public internet behind one password."
 >   unauthenticated at the network layer) — carve `/miniapp/*` out of the Access policy or
 >   apply Access to a NocoDB-only bypass rule. Verify the carve-out after enabling.
 > - **Alternative** if Access is undesirable: a Cloudflare WAF IP-allowlist rule limiting
->   `pk.${DOMAIN}` (minus `/miniapp/*`) to the clinic + operator IPs.
+>   `nocodb.${DOMAIN}` (minus `/miniapp/*`) to the clinic + operator IPs.
 > This requires the Cloudflare dashboard and is **not** expressible in this repo. It is
 > **not done** — do not treat this section as an implemented control.
 
@@ -69,7 +69,7 @@ patient DB on the public internet behind one password."
 
 ## 2. MinIO S3 — patient images are anonymously readable
 
-**Fact.** `pks3.${DOMAIN}` routes to the MinIO **S3 API** (port 9000) on the public
+**Fact.** `s3.${DOMAIN}` routes to the MinIO **S3 API** (port 9000) on the public
 internet. The MinIO **console** (9001) is *not* routed (its Traefik label is commented
 out in `docker-compose.prod.yml`), so the admin UI is not exposed — but the object API is.
 
@@ -82,7 +82,7 @@ applies this policy on every run (it runs on scheduler boot and `db:init`):
   "Action": ["s3:GetObject"], "Resource": ["arn:aws:s3:::<bucket>/*"] }
 ```
 
-So **any anonymous request to `https://pks3.${DOMAIN}/<bucket>/<object-key>` returns the
+So **any anonymous request to `https://s3.${DOMAIN}/<bucket>/<object-key>` returns the
 object** — patient scan/photo images. The comment in the code explains why (NocoDB and
 browsers render attachment URLs directly and would otherwise 403), so this is deliberate,
 not accidental. Two mitigating nuances, neither of which makes it private:
@@ -96,7 +96,7 @@ not accidental. Two mitigating nuances, neither of which makes it private:
 > Decide whether patient images may be anonymously readable at all. Options, cheapest first:
 > - **Keep public but review**: confirm in the MinIO console exactly which buckets carry a
 >   public-read policy and that no bucket beyond the intended patient-images bucket is
->   exposed; confirm `pks3.${DOMAIN}` serves only that bucket. Document the accepted risk.
+>   exposed; confirm `s3.${DOMAIN}` serves only that bucket. Document the accepted risk.
 > - **Lock down**: drop the public-read policy and serve images through a
 >   signed-URL / authenticated path instead. This is a **code + infra change** (it touches
 >   `minio.ts` and how NocoDB/mini-app fetch attachments) and is out of scope for this
@@ -108,7 +108,7 @@ not accidental. Two mitigating nuances, neither of which makes it private:
 
 ## 3. backend-api — the controls that *are* in place
 
-The public API (`pk.${DOMAIN}/miniapp/*` → `backend-api`) is the one internet-facing
+The public API (`nocodb.${DOMAIN}/miniapp/*` → `backend-api`) is the one internet-facing
 surface with real, code-enforced controls. Full contract:
 [`../services/backend-api.md`](../services/backend-api.md). Security-relevant summary:
 
@@ -217,7 +217,7 @@ reasonable low-risk cleanup.)
 |---|---|---|
 | Postgres `clinic` DB | Everything — demographics, phone, prescriptions, symptoms | Not public directly; reachable via NocoDB (§1) and the backup copies. |
 | MinIO patient-images bucket | Patient images/scans | **Anonymously readable** on predictable keys (§2). |
-| NocoDB grid (`pk.DOMAIN`) | Live editor over the whole DB | One password on the public internet (§1). |
+| NocoDB grid (`nocodb.DOMAIN`) | Live editor over the whole DB | One password on the public internet (§1). |
 | Postgres backups | Full DB dumps | Local `<repo>/backups/` + Cloudflare **R2** (dedicated backup bucket). R2 token is object-scoped. |
 | **Google Sheet booking dual-write** | Every booking: name, phone, symptoms, address, extra notes | **Present in current code** — see below. |
 
@@ -282,10 +282,10 @@ These are **in place today**, verifiable in the repo:
 These **cannot** be done in this repo — they need a cloud console — and none of them are
 done. Listed most-impactful first:
 
-1. **Cloudflare Access (or WAF IP-allowlist) in front of NocoDB** (`pk.${DOMAIN}`, minus
+1. **Cloudflare Access (or WAF IP-allowlist) in front of NocoDB** (`nocodb.${DOMAIN}`, minus
    `/miniapp/*`). Cloudflare Zero Trust dashboard. Closes M7's headline exposure. *(§1)*
 2. **MinIO bucket-policy review** in the MinIO console: confirm which buckets are
-   public-read, confirm `pks3.${DOMAIN}` serves only the intended patient-images bucket, and record an
+   public-read, confirm `s3.${DOMAIN}` serves only the intended patient-images bucket, and record an
    accept-or-lock-down decision. *(§2)*
 3. **Google Sheet retention/PII decision**: restrict sharing on the booking sheet, set a
    retention rule, and decide whether to keep the dual-write. *(§5, M4)*

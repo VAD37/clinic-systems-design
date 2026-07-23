@@ -282,10 +282,10 @@ the explicit `CREATE USER` above for a data restore so `db:init` never touches t
 
 - [ ] `docker compose ps` — all containers `Up` / `healthy` (scheduler may be `starting` for 5 min).
 - [ ] Postgres row counts (`patients`, `prescriptions`, `miniapp_appointments`) match GCP's last numbers.
-- [ ] `noco` restored — log in to `https://pk.<domain>`, tables render.
-- [ ] MinIO images present — open a patient attachment URL (`https://pks3.<domain>/clinic/...`).
+- [ ] `noco` restored — log in to `https://nocodb.<domain>`, tables render.
+- [ ] MinIO images present — open a patient attachment URL (`https://s3.<domain>/clinic/...`).
 - [ ] `.secrets/` in place — scheduler logs show a **successful Zalo token refresh on boot** (not a `-501`/burn error). This is the single most important check.
-- [ ] Public API: `curl https://pk.<domain>/miniapp/health` → 200.
+- [ ] Public API: `curl https://nocodb.<domain>/miniapp/health` → 200.
 - [ ] Tunnel is serving from DO: Cloudflare Zero Trust → the tunnel shows the DO connector `Healthy`, GCP connector gone.
 - [ ] `make prod-healthcheck-now` → board all-green, no alert email.
 - [ ] Auto-deploy timer green: `systemctl status clinic-deploy.timer`; push a trivial commit and confirm it deploys.

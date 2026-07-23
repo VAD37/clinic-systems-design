@@ -130,7 +130,7 @@ cp .env.example .env.dev             # fill COMMON, then uncomment the DEV OVERR
 
 | Vendor | Vars | How to get it |
 |---|---|---|
-| **Cloudflare Tunnel** | `CF_TUNNEL_TOKEN`, `DOMAIN` | Zero Trust → Networks → Tunnels → Create → *Cloudflared* connector. Copy the token; route `pk.<DOMAIN>` and `pks3.<DOMAIN>` to `http://traefik:80`. |
+| **Cloudflare Tunnel** | `CF_TUNNEL_TOKEN`, `DOMAIN` | Zero Trust → Networks → Tunnels → Create → *Cloudflared* connector. Copy the token; route `nocodb.<DOMAIN>` and `s3.<DOMAIN>` to `http://traefik:80`. |
 | **Cloudflare R2** | `CF_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 → Create bucket → Manage API Tokens (Object Read & Write); Account ID is on the R2 overview. |
 | **Zalo OA** | `ZALO_OA_ID`, `ZALO_APP_ID`, `ZALO_SECRET_KEY` | Zalo OA Manager (OA ID, Secret Key) + the Zalo Developers app that owns the OA (App ID). The access token is refreshed at runtime by the scheduler. |
 | **vietmis.vn** | `VIETMIS_USER`, `VIETMIS_PASS` | The clinic's existing medical-records SaaS login. |
@@ -196,7 +196,7 @@ npm test                  # vitest, unit project
 npx tsc --noEmit          # type-check (run before commit)
 ```
 
-The full, authoritative command list is in [CLAUDE.md](CLAUDE.md) § *Commands*
+The full, authoritative command list is in [docs/operations/commands.md](docs/operations/commands.md)
 (the Makefile is infra-only; app commands live in `backend/package.json`).
 
 ---

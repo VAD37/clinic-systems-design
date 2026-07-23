@@ -32,11 +32,11 @@ design is host-agnostic: one Debian node, one Compose file: `docker-compose.prod
 |---|---|---|---|
 | `clinic_db_prod` | `postgres:16.3-alpine` | Truth store — `clinic`, `clinic_test`, `noco` DBs | no (Tailscale `:5432`) |
 | `clinic_redis` | `redis:7-alpine` | 5-min read cache for `backend-api` | no |
-| `clinic_nocodb_prod` | `nocodb/nocodb` | Nurse data grid | **yes** `pk.${DOMAIN}` |
-| `clinic_minio_prod` | `minio/minio` | Blob store (patient images) | **yes** `pks3.${DOMAIN}` |
+| `clinic_nocodb_prod` | `nocodb/nocodb` | Nurse data grid | **yes** `nocodb.${DOMAIN}` |
+| `clinic_minio_prod` | `minio/minio` | Blob store (patient images) | **yes** `s3.${DOMAIN}` |
 | `clinic_traefik` | `traefik:v3.6` | Reverse proxy, routes by Host + path | internal edge |
 | `clinic_cloudflared` | `cloudflare/cloudflared` | Tunnel agent (dials out) | edge |
-| `clinic_backend_api` | build `production-api` | System 5 + Observability cron | **yes** `pk.../miniapp` |
+| `clinic_backend_api` | build `production-api` | System 5 + Observability cron | **yes** `nocodb.../miniapp` |
 | `clinic_backend_scheduler` | build `production-scheduler` | Systems 1/3/4 + Zalo token refresh | no (health only) |
 | `clinic_backend_zalo` | build `production-zalo` | System 6 — gated `profiles: [disabled]` | (off) |
 | `clinic_backup` | build `infra/backup` | Nightly `pg_dump` → local + R2 | no |
@@ -57,9 +57,9 @@ Traefik routes by Host header + path prefix using Docker labels:
 
 | Public URL | → Container | Notes |
 |---|---|---|
-| `pk.${DOMAIN}` | `nocodb` | router priority 1 (catch-all for the host) |
-| `pk.${DOMAIN}/miniapp/*` | `backend-api` | priority 100; `strip-miniapp` middleware removes `/miniapp` so the app sees `/api/v1/...` |
-| `pks3.${DOMAIN}` | `minio` (S3 API :9000) | S3 clients + NocoDB attachments |
+| `nocodb.${DOMAIN}` | `nocodb` | router priority 1 (catch-all for the host) |
+| `nocodb.${DOMAIN}/miniapp/*` | `backend-api` | priority 100; `strip-miniapp` middleware removes `/miniapp` so the app sees `/api/v1/...` |
+| `s3.${DOMAIN}` | `minio` (S3 API :9000) | S3 clients + NocoDB attachments |
 
 `backend-scheduler` has **no public route** — it exposes `/health`, `/health/liveness`, and
 `/health/zalo-token` on the internal port only, reachable at `http://backend-scheduler:3001`

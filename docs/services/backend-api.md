@@ -8,13 +8,13 @@ description: Service contract for the public read-only API serving the Zalo mini
 > Status: CURRENT — verified 2026-07-21 against `backend/src/index-api.ts`
 
 Public HTTP API for the Zalo mini app. Runs as `backend-api` Docker container (`production-api` target).
-Served at `pk.DOMAIN/miniapp/*` — shares hostname with NocoDB via Traefik PathPrefix routing.
+Served at `nocodb.DOMAIN/miniapp/*` — shares hostname with NocoDB via Traefik PathPrefix routing.
 
 ---
 
 ## Role
 
-Serve clinic data and accept appointment submissions from the Zalo mini app. This is the only internet-facing backend service — at `pk.DOMAIN/miniapp/*` (there is no `pkapi.DOMAIN`; that route never shipped).
+Serve clinic data and accept appointment submissions from the Zalo mini app. This is the only internet-facing backend service — at `nocodb.DOMAIN/miniapp/*` (there is no `api.DOMAIN`; that route never shipped).
 
 This container also hosts the **health report/alert cron**, which runs every ~15 min (`HEALTHCHECK_CRON`, `*/15 * * * *`); the separate daily business digest runs at `0 0 * * *` UTC (= 07:00 VN) — see [Healthcheck](#healthcheck-runs-inside-this-container).
 
@@ -176,7 +176,7 @@ covered indirectly:
   (global setup `tests/setup/setup-db.ts`).
 - Healthcheck module tests live in `tests/unit/healthcheck/` + `tests/integration/healthcheck/`;
   see [healthcheck.md](healthcheck.md).
-- Prod smoke: `curl https://pk.<domain>/miniapp/health` → 200, then `/health/report` from
+- Prod smoke: `curl https://nocodb.<domain>/miniapp/health` → 200, then `/health/report` from
   the host.
 
 ---
@@ -211,7 +211,7 @@ cd backend && npm run test:integration      # DB paths against clinic_test
 Prod — [`../operations/verification.md`](../operations/verification.md) steps 3, 7, 8, 10:
 
 ```bash
-curl -s https://pk.<domain>/miniapp/health                   # {"ok":true,"mode":"api"}
+curl -s https://nocodb.<domain>/miniapp/health                   # {"ok":true,"mode":"api"}
 docker exec clinic_backend_api node -e \
   "fetch('http://localhost:3002/health/report').then(r=>r.text()).then(console.log)"   # healthy:true
 ```
@@ -223,7 +223,7 @@ docker exec clinic_backend_api node -e \
 - **Target:** `production-api` (Alpine, no Chromium)
 - **Port:** 3002 (configurable via `PORT_API`)
 - **Container:** `clinic_backend_api`
-- **Public route:** `pk.DOMAIN/miniapp/*` → Traefik strips `/miniapp` → port 3002
+- **Public route:** `nocodb.DOMAIN/miniapp/*` → Traefik strips `/miniapp` → port 3002
 - **Depends on:** `db` (healthy), `redis` (healthy)
 
 ---

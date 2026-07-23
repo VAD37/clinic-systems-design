@@ -96,7 +96,7 @@ Review found these actively lie:
 | `dev/backend-overview.md` | Dead make targets, dead `.env` flow, "setDbLogger not implemented" (it is) | **Archive**; fold surviving truths into `docs/README.md` + operations/deploy.md |
 | `dev/architecture.md` | 5 dead cron jobs w/ DB toggles (`:76-88`), `patient_workflows` as source of truth (`:94-96`) — flagged by audit DATA-10, never fixed | **Rewrite** as `architecture/overview.md` (Task A.3) |
 | `services/zalo-library.md` | 20h token cron (actual 4h, `scheduler.ts:84`); file map missing `client.ts`/`errors.ts`/`admin-notify.ts` | **Patch** those sections only |
-| `services/backend-api.md` | `pkapi.DOMAIN` residue (`:15`); claims `/appointments` hard-auth (soft-auth is deliberate, `troubleshooting.md`); omits `/health/report` + healthcheck cron | **Patch** |
+| `services/backend-api.md` | `api.DOMAIN` residue (`:15`); claims `/appointments` hard-auth (soft-auth is deliberate, `troubleshooting.md`); omits `/health/report` + healthcheck cron | **Patch** |
 | `services/crawler.md` | Integrity-cron that isn't registered (`:105`); dead `npm run migrate --` CLI (`:111-118`) | **Patch** + add "production consumer = 5-min incremental refresh; replacement path = vietmis-http" |
 | `dev/standards.md` | Pre-vitest bootstrap + standalone test-runner era (`:50-52`) | **Patch** testing section: vitest projects, `tests/setup/setup-db.ts`, `clinic_test` |
 

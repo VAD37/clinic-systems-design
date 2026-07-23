@@ -224,8 +224,8 @@ source host's last numbers), and the run-log tail shows a
 ## 10. Public route (through Cloudflare + Traefik) `[anywhere]`
 
 ```bash
-curl -s https://pk.<domain>/miniapp/health
-curl -s https://pk.<domain>/miniapp/api/v1/clinic | head -c 300
+curl -s https://nocodb.<domain>/miniapp/health
+curl -s https://nocodb.<domain>/miniapp/api/v1/clinic | head -c 300
 ```
 
 Expected:
@@ -235,7 +235,7 @@ Expected:
 {"ok":true,"data":{"clinic_name":"Phòng Khám Cơ Xương Khớp","clinic_address":"907/9 Trần Hưng Đạo, Q5, TP.HCM","clinic_phone":"0968945045","working_hours":"{\"mon\":{...
 ```
 
-Also confirm NocoDB renders: open `https://pk.<domain>` and log in. A timeout/522 here
+Also confirm NocoDB renders: open `https://nocodb.<domain>` and log in. A timeout/522 here
 with steps 1–9 green = tunnel problem → [runbook.md](runbook.md) Cloudflare-tunnel row.
 
 ## 11. (Restores and schema changes only) backup ran
