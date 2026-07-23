@@ -192,7 +192,9 @@ describe("enqueueBookingConfirms — producer is debug-agnostic (patient schedul
     symptoms:        "đau lưng",
     additional_help: null,
   };
-  const EXPECTED_BOOKING_DEDUP = "appointment:appt-123:confirm";
+  // dedup_key now folds in the booking slot (scheduled_at epoch-ms) so a same-day
+  // rebook to a NEW time re-notifies instead of colliding (Bug #3).
+  const EXPECTED_BOOKING_DEDUP = `appointment:appt-123:confirm:${details.scheduled_at.getTime()}`;
 
   test("no override → patient dest = real phone via ZBS, dedup_key stable", async () => {
     await enqueueBookingConfirms(fakeExec, saved, details, []);
@@ -238,6 +240,8 @@ describe("enqueueBookingConfirms — producer is debug-agnostic (admin fan-out)"
   };
   const ADMIN_A = "1111111111111111111";
   const ADMIN_B = "2222222222222222222";
+  // Booking slot folded into the admin dedup_key (Bug #3) — same epoch as details above.
+  const SLOT = details.scheduled_at.getTime();
 
   function adminRows(): CapturedEnqueue[] {
     return enqueueCalls.filter((c) => c.dedupKey.startsWith("admin_notify:"));
@@ -248,10 +252,10 @@ describe("enqueueBookingConfirms — producer is debug-agnostic (admin fan-out)"
 
     const admins = adminRows();
     expect(admins).toHaveLength(2);
-    expect(admins[0]!.dedupKey).toBe(`admin_notify:${saved.id}:${ADMIN_A}:0`);
+    expect(admins[0]!.dedupKey).toBe(`admin_notify:${saved.id}:${ADMIN_A}:0:${SLOT}`);
     expect(admins[0]!.channel).toBe("oa");
     expect(admins[0]!.payload.recipient.zaloId).toBe(ADMIN_A);
-    expect(admins[1]!.dedupKey).toBe(`admin_notify:${saved.id}:${ADMIN_B}:0`);
+    expect(admins[1]!.dedupKey).toBe(`admin_notify:${saved.id}:${ADMIN_B}:0:${SLOT}`);
     expect(admins[1]!.channel).toBe("oa");
     expect(admins[1]!.payload.recipient.zaloId).toBe(ADMIN_B);
   });
