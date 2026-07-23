@@ -19,6 +19,9 @@ Scheduled background jobs. `startCronScheduler()` is called once at server boot 
 | [incremental-prescription-refresh.ts](incremental-prescription-refresh.ts) | Frequent DT scrape + workflow trigger |
 | [run-once.ts](run-once.ts) | Manual one-shot job runner (`npm run scheduler:once -- --job=<name>`) |
 | [lock.ts](lock.ts) | In-memory lock — prevents crawler jobs from overlapping |
+| [crawler-guard.ts](crawler-guard.ts) | Wall-clock guard wrapping crawler jobs |
+| [liveness.ts](liveness.ts) | Pure decision logic for the scheduler Docker healthcheck (`GET /health/liveness`) |
+| [patient-mismatch-refresh.ts](patient-mismatch-refresh.ts) | Re-sync patients whose vietmis list dates mismatch the DB snapshot |
 
 ---
 
@@ -42,6 +45,10 @@ There is no DB override path. Want a different cadence? Edit the constant in [sc
 | `cron-reminder-check` | Every 5 min | `workflows/handle-return-reminder` |
 | `cron-post-exam-check` | Every 5 min | `workflows/handle-post-checkup` |
 | `cron-zalo-token-refresh` | Every 4 h | `shared/zalo/auth` |
+| `cron-outbox-worker` | High-frequency drain (`config.outbox.workerIntervalMs`) | `delivery/worker.ts` (`runOutboxDrainOnce`) |
+| `cron-outbox-reaper` | Every `config.outbox.reaperIntervalMs` (~1 min) | `shared/db/outbox` (`reapStaleOutboxClaims`) |
+| `cron-reconciler` | Every 30 min | `delivery/reconciler.ts` (`runReconcilePass`) |
+| `cron-tags-rebuild` | Daily 03:00 VN | `delivery/tags-rebuild.ts` (`rebuildAllClientTags`) |
 
 ---
 
@@ -55,7 +62,7 @@ UPDATE settings SET enabled = false WHERE key_name = 'notifications_enabled';
 
 The check lives inside each workflow handler (`handle-prescription-delivery`, `handle-return-reminder`, `handle-post-checkup`). When off, the workflow event is marked `skipped` — the cycle is recorded, the patient gets nothing.
 
-The scheduler itself does **not** check this flag — crawler jobs always run, and the `runPending*` runners always fire. Only the actual Zalo-send sites consult `notifications_enabled`.
+Crawler jobs always run and the `runPending*` runners always fire regardless of the flag. But the scheduler is **no longer** flag-blind: the outbox delivery job `cron-outbox-worker` applies a second, drain-time `notifications_enabled` gate via [shared/db/notifications.ts](../../../shared/db/notifications.ts) (RISK-4) — re-checked once per drain tick, only for gated `workflow_event` rows. When off, those queued messages are held (`gated`), not sent; `appointment` + `admin_notify` rows are never gated. So the flag is consulted in two places now: the workflow handler at enqueue time, and the outbox worker at drain time.
 
 ---
 

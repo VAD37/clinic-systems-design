@@ -23,9 +23,12 @@ decides *that it happens, reliably*.
 
 ## Why an outbox (the problem it removes)
 
-Today there is no outbox. Sends happen **inline**, inside workflow handlers and inside the
-public API, by calling `shared/zalo/` directly. That couples the send to whatever transaction
-(or none) the caller happens to be in, and it produces two distinct data-loss classes:
+**As of 2026-07-23 the outbox has shipped:** `outbox_messages` + `shared/db/outbox.ts`, with
+handlers and the public API now **enqueuing** intent in-transaction and a delivery worker
+(`services/delivery/worker.ts`) draining it with retry/backoff + dead-letter. The problem
+statement below describes the *prior* design (sends happened **inline**, inside workflow
+handlers and inside the public API, by calling `shared/zalo/` directly) and the two data-loss
+classes the outbox removes — retained for the rationale:
 
 - **A failed send is terminal.** A workflow handler calls `sendExamConfirm`, the Zalo POST
   throws a transient `-32` rate-limit or a `-200` delivery blip, the event is marked `failed`,
@@ -132,8 +135,8 @@ the raw-fault source of truth.
   and `sendTemplate` (ZBS template by phone, paid per message). `templates.ts:dispatch`
   (`:144`) encodes the routing the worker reuses: if a `zaloId` is present, try the UID path and
   **fall back to the phone path on a delivery/permission failure** (`:155`–`:166`); otherwise go
-  straight to phone. Registered template IDs are fixed: `examConfirm 563442`,
-  `postCheckup 563759`, `scheduleConfirm 565519` (`templates.ts:24`).
+  straight to phone. Registered template IDs are fixed: `examConfirm 611469`,
+  `postCheckup 611468`, `scheduleConfirm 611467` (`templates.ts:24`).
 - **HTTP + one-shot auth recovery.** `client.ts` (`callOaApi`/`callZbsApi`) attaches the
   `appsecret_proof` HMAC and, on an auth-code response, invalidates the cache and retries once
   with a fresh token (`client.ts:94`). Under the target, that one-shot stays for the fast path,
@@ -207,13 +210,13 @@ built entirely from primitives already in the stack.
 
 | Today | Target |
 |---|---|
-| Sends inline in handlers/API via `shared/zalo/` | Producers enqueue; one durable worker sends |
-| `failed` is terminal — no retry, no dead-letter (DEL-2) | `attempts` + `next_attempt_at` + bounded backoff → `dead` + alert |
-| `zalo_messages` success-only, logged after send (`send.ts:133`→`:136`, DEL-5) | Every attempt logged; audit write decoupled from send outcome |
-| `ZaloApiError` flattened to `.message` (ERR-4) | Mapped to `AppError{kind,code,retryable}`, stored in `last_error` |
-| Booking confirm/admin notify `void…catch(log)` after `201` (`index-api.ts:620,634`, REQ-1) | `outbox_messages` row written in the booking transaction |
+| **Shipped 2026-07-23** — producers enqueue in-txn; `services/delivery/worker.ts` drains | Producers enqueue; one durable worker sends |
+| **Shipped 2026-07-23** — outbox worker retries with backoff + dead-letters (DEL-2 resolved) | `attempts` + `next_attempt_at` + bounded backoff → `dead` + alert |
+| **Shipped 2026-07-23** — intent written to outbox before send (DEL-5 resolved) | Every attempt logged; audit write decoupled from send outcome |
+| **Shipped 2026-07-23** — worker persists structured `last_error{code,category,retryable}` (ERR-4 resolved) | Mapped to `AppError{kind,code,retryable}`, stored in `last_error` |
+| **Shipped 2026-07-23** — booking confirm + admin notify enqueued in the booking txn (`index-api.ts:639`, REQ-1 resolved) | `outbox_messages` row written in the booking transaction |
 | Contact/phone persistence fire-and-forget (`index-api.ts:240,497`, REQ-2) | Outbox row / await-with-record |
 | `tracking_id: clinic_${Date.now()}` — no dedup (DEL-7) | Stable `dedup_key = type:id:stage`, `UNIQUE`, passed to Zalo |
 | Auth retried once, no backoff; `-32` never retried (`client.ts:94`, CRAWL-3) | Exponential backoff keyed on `AppError.retryable` |
 | In-memory lock; `SELECT` without `FOR UPDATE` (DEL-7) | Atomic `FOR UPDATE SKIP LOCKED` claim; safe under 2 instances |
-| Failure surfaces on a daily aggregate poll (OBS-6) | Dead-letter emits an event-driven alert (System 7) |
+| **Shipped 2026-07-23** — outbox dead-letter emits an alert on exhaustion (general daily-poll gap OBS-6 remains) | Dead-letter emits an event-driven alert (System 7) |

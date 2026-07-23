@@ -8,7 +8,7 @@ Read order before touching anything here: `CLAUDE.md` → `AGENTS.md` → `docs/
 
 ## Zalo Graph API is geo-blocked from production (accepted, not actively fixed)
 
-**State:** the GCP VM's egress IP is outside Vietnam, so `graph.zalo.me/v2.0/me` and `graph.zalo.me/v2.0/me/info` return `error=-501` ("Personal information is limited due to IP address not inside Vietnam"). This blocks resolving the patient's phone number from the Zalo access token in the mini app.
+**State:** the prod host's egress IP (the home server — Raspberry Pi 5, alias `clinic-0`; formerly the now-retired GCP VM) is outside Vietnam, so `graph.zalo.me/v2.0/me` and `graph.zalo.me/v2.0/me/info` return `error=-501` ("Personal information is limited due to IP address not inside Vietnam"). This blocks resolving the patient's phone number from the Zalo access token in the mini app.
 
 **What still works:** OA send, ZNS template send, and OAuth token refresh — those endpoints are *not* geo-locked. Outbound notifications and bookings continue to function.
 

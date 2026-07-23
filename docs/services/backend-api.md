@@ -16,7 +16,7 @@ Served at `pk.DOMAIN/miniapp/*` — shares hostname with NocoDB via Traefik Path
 
 Serve clinic data and accept appointment submissions from the Zalo mini app. This is the only internet-facing backend service — at `pk.DOMAIN/miniapp/*` (there is no `pkapi.DOMAIN`; that route never shipped).
 
-This container also hosts the **daily healthcheck cron** (07:00 VN, `0 0 * * *` UTC) — see [Healthcheck](#healthcheck-runs-inside-this-container).
+This container also hosts the **health report/alert cron**, which runs every ~15 min (`HEALTHCHECK_CRON`, `*/15 * * * *`); the separate daily business digest runs at `0 0 * * *` UTC (= 07:00 VN) — see [Healthcheck](#healthcheck-runs-inside-this-container).
 
 ---
 
@@ -155,8 +155,10 @@ The daily health report (`backend/src/services/healthcheck/`) is wired in
 `index-api.ts` — **not** in the scheduler — so it can observe the scheduler/crawler from
 outside (the 33-day wedge failure mode the scheduler could not self-report):
 
-- Cron `0 0 * * *` UTC (= 07:00 VN), gated by `HEALTHCHECK_ENABLED` — **defaults `false`**
-  in `docker-compose.prod.yml`; set it in `.env.production` to turn the cron on.
+- Health report/alert cron runs every ~15 min (`HEALTHCHECK_CRON`, `*/15 * * * *`), gated
+  by `HEALTHCHECK_ENABLED` — **defaults `false`** in `docker-compose.prod.yml`; set it in
+  `.env.production` to turn the cron on. The `0 0 * * *` UTC (= 07:00 VN) cron is the
+  separate daily business digest.
 - `GET /health/report` serves the same snapshot on demand (200 healthy / 503 down).
 - Manual run: `make prod-healthcheck-now` (append `--force-email` to smoke-test SMTP).
 - Full contract: [healthcheck.md](healthcheck.md).

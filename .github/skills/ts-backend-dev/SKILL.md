@@ -37,5 +37,5 @@ Use `.expected.ts` files, not `.json`, for expected values.
 
 - Type-check: `cd backend && npx tsc --noEmit`
 - Init DB: `cd backend && npm run db:init`
-- Start local stack: `make dev`
+- Start local dev loop: `cd backend && npm run dev` (tsx watch; the LAN debug stack alternative is `make dev-up` via `docker-compose.dev.yml`)
 - Crawler debug: `cd backend && npm run crawler -- --action=debug`

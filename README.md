@@ -71,7 +71,7 @@ operations/ wins on infra facts, `troubleshooting.md` wins on failure behavior,
 |---|---|
 | [`CLAUDE.md`](CLAUDE.md) / [`AGENTS.md`](AGENTS.md) | The contract: commands, conventions, current-state overrides, service boundaries |
 | [`docs/README.md`](docs/README.md) | Index of every doc with a status badge (CURRENT / TARGET-DESIGN / HISTORICAL / STALE) |
-| [`docs/architecture/overview.md`](docs/architecture/overview.md) | Current-state architecture: containers, the 6 real cron jobs, watchdogs, invariants |
+| [`docs/architecture/overview.md`](docs/architecture/overview.md) | Current-state architecture: containers, the cron jobs + outbox workers, watchdogs, invariants |
 | [`docs/services/<name>.md`](docs/services/) | Per-service contract (role, API, file map, testing) before touching that service |
 | [`docs/operations/`](docs/operations/) | Operator truth: `deploy.md`, `verification.md`, `runbook.md`, `backup-restore.md`, `troubleshooting.md` |
 | [`docs/design/`](docs/design/) | Target-state system design (aspirational, not what's running) |

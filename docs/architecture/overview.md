@@ -43,16 +43,22 @@ Every run is recorded in `scheduler_run_log` (`insertSchedulerRun`), success or 
 | `cron-daily-maintenance` | 02:00 VN (`0 19 * * *` UTC) | `runDailyMaintenance` — 6-phase nightly sweep: patient-list freshness scan + client sync, DB-driven repair (broken links, stale dates, missing uploads), today+yesterday prescription resync, full vietmis-vs-DB gap detection (`runIntegrityCheck`), client exam-date reconciliation, orphaned-pending-event cleanup. Owns one browser session for the whole sweep (~17 min observed) |
 | `cron-medicines-sync` | 04:00 VN (`0 21 * * *` UTC) | `syncMedicinesFromList` — full medicines-catalog scrape (~1.3 min observed) |
 | `cron-incremental-prescription-refresh` | every 5 min (`setInterval`, not node-cron) | Drain leftover `prescription_delivery` events; check the vietmis activity feed — no change ⇒ skip; else scan the prescription list (≤ 10 pages, ≤ 50 patients), sync new patients + prescriptions, create `prescription_delivery` events and **fire them immediately** (~35 s observed) |
-| `cron-reminder-check` | every 5 min (`*/5 * * * *`) | `runPendingReturnReminders` — send due `return_reminder` events (+ legacy `appointment_reminder` rows) |
-| `cron-post-exam-check` | every 5 min (`*/5 * * * *`) | `runPendingPostCheckups` — send due `post_checkup` events |
+| `cron-reminder-check` | every 5 min (`*/5 * * * *`) | `runPendingReturnReminders` — enqueue due `return_reminder` events to the outbox (+ legacy `appointment_reminder` rows) |
+| `cron-post-exam-check` | every 5 min (`*/5 * * * *`) | `runPendingPostCheckups` — enqueue due `post_checkup` events to the outbox |
 | `cron-zalo-token-refresh` | every 4 h (`0 */4 * * *`) + once at boot | `refreshTokens` — rotate the 25 h access token (~6 retry slots before expiry) |
+| `cron-reconciler` | every 30 min | Re-derive missing `prescription_delivery` events from DB state so a crash between DB write and enqueue can't drop a message; watermark (`reconcile_watermark`) seeded to deploy time |
+| `cron-tags-rebuild` | daily 03:00 VN (`0 20 * * *` UTC) | Rebuild `clients.tags` from `patient_workflow_events` (derived cache, not source of truth) |
+| `cron-outbox-worker` | ~15 s interval (`setInterval`) | Drain `outbox_messages` via `FOR UPDATE SKIP LOCKED` claim; send with retry/backoff; dead-letter after `OUTBOX_MAX_ATTEMPTS` (with an alert). `notifications_enabled` is checked here at drain time |
+| `cron-outbox-reaper` | ~1 min interval (`setInterval`) | Reclaim outbox rows stuck `in-flight` (worker crashed mid-send) back to `pending` for redelivery |
 
-Plus, **in the api container**: the daily health report, `0 0 * * *` UTC = 07:00 VN,
-gated by `HEALTHCHECK_ENABLED` (`index-api.ts:668`).
+Plus, **in the api container**: the health report/alert cron runs every ~15 min
+(`HEALTHCHECK_CRON`, `*/15 * * * *`), gated by `HEALTHCHECK_ENABLED`. The separate
+daily business digest runs at `0 0 * * *` UTC = 07:00 VN.
 
 The `JobName` union in `shared/schema.ts` still lists retired names
-(`cron-sync-patients`, `cron-admin-digest`, `crawler-*`) — only the six above are
-registered.
+(`cron-sync-patients`, `cron-admin-digest`, `crawler-*`) and now also includes the four
+new names (`cron-reconciler`, `cron-tags-rebuild`, `cron-outbox-worker`,
+`cron-outbox-reaper`) — the ten jobs above are registered.
 
 ## Watchdog layers (what restarts/recovers what)
 
@@ -90,7 +96,7 @@ Named types at each hop are from `backend/src/shared/schema.ts` unless noted.
 
 ```mermaid
 flowchart TD
-    V[vietmis.vn HTML/XHR] -->|"Playwright scrape (services/vietmis-crawler)<br/>[vietmis-http: built, parity-verified, NOT wired — G8]"| C
+    V[vietmis.vn HTML/XHR] -->|"HTTP ingestion (services/vietmis-http — wired as path of record<br/>for incremental refresh); Playwright lazy-only for image/file downloads"| C
     C["services/crawler (single.ts — the only bridge)<br/>CrawlerPatientProfile · CrawlerPrescriptionListRow ·<br/>CrawlerPrescriptionDetail · CrawlerMedicineItem"]
     C -->|"VietmisPatientInsert · VietmisPrescriptionInsert ·<br/>VietmisPrescriptionMedicineInsert"| D["services/db-sync"]
     D --> PG[("Postgres: vietmis_patients ·<br/>vietmis_prescriptions · vietmis_prescription_medicines")]
@@ -98,14 +104,18 @@ flowchart TD
     S["scheduler: incremental-prescription-refresh<br/>(new DT detected)"] -->|"PatientWorkflowEventInsert<br/>UNIQUE(workflow_id, prescription_code, event_type)"| E[("patient_workflow_events<br/>pending → running → done | failed | skipped")]
     PG --> S
     E -->|"WorkflowEventWithPatient<br/>(shared/db/workflows.ts)"| W["services/workflows handlers<br/>prescription_delivery → return_reminder (exam−1d)<br/>→ post_checkup (exam+3d)"]
-    W -->|"notifications_enabled? off ⇒ mark skipped, stop"| W
-    W -->|"ZaloSendFn → sendTemplate (ZBS, paid)<br/>template params (zalo-delivery.ts)"| Z["Zalo ZBS API<br/>business.openapi.zalo.me"]
+    W -->|"enqueueOutbox(...) IN the same DB txn — never sends inline"| OB[("outbox_messages<br/>pending → in-flight → sent | dead")]
+    OB -->|"cron-outbox-worker drains via SKIP LOCKED;<br/>notifications_enabled gate; sendTemplate (ZBS, paid)<br/>retry/backoff, dead-letter after OUTBOX_MAX_ATTEMPTS"| Z["Zalo ZBS API<br/>business.openapi.zalo.me"]
     Z -->|"message_id"| ZM[("zalo_messages — ZaloMessageInsert,<br/>direction='out', written by shared/zalo/send.ts")]
 ```
 
 Notes: the workflow event row is the state machine (`patient_workflows` is just the
-per-patient parent; `clients.tags` at best a derived cache). Send success also marks the
-event `done` and creates the next stage; `failed` is terminal today (audit DEL-2).
+per-patient parent; `clients.tags` at best a derived cache). Handlers enqueue the send to
+`outbox_messages` in the same DB transaction and never send inline; the delivery worker
+(`services/delivery/worker.ts`, `cron-outbox-worker`) drains the outbox, sends with
+retry/backoff, and dead-letters after `OUTBOX_MAX_ATTEMPTS` (with an alert). `failed` is
+**no longer terminal** — the worker retries and `cron-reconciler` re-derives dropped
+`prescription_delivery` events. Errors surface as `ZaloApiError`.
 
 ## Data flow 2 — miniapp booking
 

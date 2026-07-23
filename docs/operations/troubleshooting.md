@@ -68,7 +68,7 @@ You read `backend/src/index-api.ts` and notice `/api/v1/appointments` uses `soft
 softZaloIdentify
 ├── never calls graph.zalo.me
 ├── never returns 401
-├── Bearer token present → zalo_user_id = "unverified:<sha256(token)/24>"
+├── Bearer token present → zalo_user_id = "unverified:<sha256(token)/32>"
 │                          (stable per session, used as upsert dedup key)
 └── Bearer token absent  → zalo_user_id = "anon:<uuidv7>"
                            (per-request, no dedup)

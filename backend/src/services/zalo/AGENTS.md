@@ -15,6 +15,8 @@ Mounted on the Express server in [src/index-zalo.ts](../../../index-zalo.ts) (pr
 | File | Purpose |
 |---|---|
 | [webhook.ts](webhook.ts) | Route registration + event dispatch + admin command handling |
+| [verify-token.ts](verify-token.ts) | `requireZaloAuth` — verifies a Zalo Mini App access token against the Zalo Open API (with `appsecret_proof` HMAC). Load-bearing: used by [index-api.ts](../../../index-api.ts) |
+| [resolve-phone.ts](resolve-phone.ts) | Resolves a Zalo Mini App phone number (access-token → phone) |
 
 ---
 
@@ -59,7 +61,6 @@ All handlers wrapped in [shared/runner.ts](../../../shared/runner.ts) `runServic
 | `crawlerExportPatients` not exported | [vietmis-crawler/index.ts](../vietmis-crawler/index.ts) |
 | `crawlerSearch` not exported | [vietmis-crawler/index.ts](../vietmis-crawler/index.ts) |
 | No other event types handled (`follow`, `unfollow`, `payment`) | [webhook.ts](webhook.ts) |
-| No outbound Zalo API client (cannot send reply messages) | needs new file |
 
 ---
 

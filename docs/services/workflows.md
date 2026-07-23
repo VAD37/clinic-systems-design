@@ -28,8 +28,10 @@ stop), patients silently stop receiving messages while events pile up `pending`.
 - Once an event is `done`, a post-send scheduling failure **must not** flip it back
   (re-driving would duplicate-send) — the scheduling step is isolated outside the send
   try/catch in both chaining handlers.
-- MUST NOT import from `services/scheduler/` or `services/zalo/` — sends go through
-  `shared/zalo/` via the injectable `ZaloSendFn` (`zalo-delivery.ts`).
+- MUST NOT import from `services/scheduler/` or `services/zalo/`. Handlers **never send
+  inline** — they `enqueueOutbox(...)` to `outbox_messages` in the same DB transaction;
+  the delivery worker (`services/delivery/worker.ts`, `cron-outbox-worker`) does the
+  actual Zalo send. The old injectable `zaloSend` param is now unused (`_zaloSend`).
 - Triggered only by the scheduler (or the manual runner) — no timers of its own.
 
 ## LOGIC
@@ -46,15 +48,15 @@ one-per-patient parent row; `clients.tags` is at best a derived cache.
    (`handle-prescription-delivery.ts:50-183`):
    `markEventRunning` (:54) → gate check (:63) → **stale guard**: prescription created
    > 24 h ago ⇒ `skipped` — protects against backlog blasts after downtime (:43,96) →
-   send ZBS template `examConfirm` 563442; a null `next_exam_date` substitutes a fake
+   enqueue ZBS template `examConfirm` 611469; a null `next_exam_date` substitutes a fake
    +7-day date so the message still goes out, but then **no** downstream events are
    created (:45-48,151-153) → `done`, then schedule `return_reminder` at
    `next_exam_date − 1 day` keeping the prescription's original clock time (:156-174).
 2. **`return_reminder`** — drained due-by-now by `cron-reminder-check`
    (`run-workflow.ts:95-119`; also drains legacy `appointment_reminder` rows :99-103).
    Handler (`handle-return-reminder.ts`): re-reads fresh `next_exam_date_at` from the DB
-   (the nurse may have edited it) (:52-77); missing exam date ⇒ `failed` (:79-82); sends
-   template `postCheckup` 563759 (deliberately — 550633 is reserved for mini-app booking
+   (the nurse may have edited it) (:52-77); missing exam date ⇒ `failed` (:79-82); enqueues
+   template `postCheckup` 611468 (deliberately — 550633 is reserved for mini-app booking
    reminders, :93-94) → `done`, then schedule `post_checkup` at `next_exam_date + 3 days`
    (:125-147).
 3. **`post_checkup`** — drained by `cron-post-exam-check` (`run-workflow.ts:121-140`).
@@ -74,9 +76,11 @@ one-per-patient parent row; `clients.tags` is at best a derived cache.
   ignoring schedules (`run-workflow.ts:144-193`).
 
 **Known defect modes (open, by design of this doc to be honest):** `running` orphan on
-crash (no reaper — audit DEL-1); **`failed` is terminal** — no retry/attempts, transient
-Zalo errors permanently drop the stage and its downstream (DEL-2); `skipped` at stage 1
-dead-ends the cycle even if notifications are re-enabled later (DEL-3).
+crash (no reaper — audit DEL-1); `skipped` at stage 1 dead-ends the cycle even if
+notifications are re-enabled later (DEL-3). Note `failed` is **no longer terminal** for
+the send itself: the enqueued outbox row is retried with backoff by `cron-outbox-worker`
+and dead-lettered only after `OUTBOX_MAX_ATTEMPTS`, and `cron-reconciler` re-derives a
+`prescription_delivery` event that was dropped between DB write and enqueue (DEL-2 closed).
 
 ## DATA IN / OUT
 
@@ -85,8 +89,8 @@ dead-ends the cycle even if notifications are re-enabled later (DEL-3).
 | in (drained events) | `WorkflowEventWithPatient` (event + patient join: name, normalized phone, zalo contact) | `shared/db/workflows.ts:17-23` |
 | state rows | `PatientWorkflowEvent` / `PatientWorkflowEventInsert`, `WorkflowEventStatus` | `shared/schema.ts:462-476` |
 | event payload | per-type parsed by `parseEventPayload` (e.g. `{next_exam_date_iso}`) | `event-schemas.ts` |
-| out (send) | `ZaloSendFn` → ZBS `sendTemplate`; params built by `buildFollowupTemplateParams` | `zalo-delivery.ts:33`, `message-formatters.ts` |
-| side effect | outbound row in `zalo_messages` (written inside `shared/zalo/send.ts`) | `shared/schema.ts:394` |
+| out (enqueue) | `enqueueOutbox(...)` → `OutboxMessageInsert` row in `outbox_messages` (params built by `buildFollowupTemplateParams`); the delivery worker later does the ZBS `sendTemplate` | `outbox_messages` (`shared/schema.ts`), `message-formatters.ts` |
+| side effect (at worker send time) | outbound row in `zalo_messages` (written inside `shared/zalo/send.ts`) | `shared/schema.ts:394` |
 | reads | `vietmis_prescriptions` (fresh dates/doctor), `settings` (gate) | `db/schema.sql` |
 
 ## RUN ALONE

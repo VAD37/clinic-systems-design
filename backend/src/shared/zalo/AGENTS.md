@@ -15,8 +15,10 @@ Any service that needs to send a Zalo message or look up a contact imports from 
 | `client.ts` | Centralized HTTP client — `callOaApi` / `callZbsApi` with auth retry for all three API surfaces |
 | `send.ts` | Send text messages (OA API) and ZBS template messages (ZBS API) |
 | `contacts.ts` | Look up a Zalo user ID by phone number; link contact to client |
-| `__tests__/run-zalo-send-test.ts` | Unit tests for send.ts (mocked HTTP) |
-| `__tests__/run-zalo-contacts-test.ts` | Integration tests for contacts.ts (clinic_test DB) |
+| `templates.ts` | Hardcoded ZBS template IDs (`TEMPLATE_ID`) + recipient dispatch/routing |
+| `errors.ts` | `ZaloApiError` + error-code registry (`ZALO_ERROR_CODES`) + `assertZaloSuccess` |
+| `outbox-envelope.ts` | Build typed outbox payloads (`buildTemplatePayload`, `buildOaTextPayload`) for the delivery queue |
+| `admin-notify.ts` | Notify configured admins (e.g. of a new schedule) over Zalo |
 
 ## API
 
@@ -31,10 +33,12 @@ refreshTokens(): Promise<void>
 invalidateCache(): void
 // → clear in-memory cache (call on -201 auth error)
 
-readTemplates(): Promise<{ prescription, reminder, postCheckup }>
-writeTemplates(templates): Promise<void>
-// → read/write .secrets/zalo-templates.json
+getTokenExpiry(): Promise<Date | null>
+// → current access-token expiry, or null if unknown
 ```
+
+There are **no** `readTemplates()` / `writeTemplates()` functions. Template IDs are hardcoded
+in [templates.ts](templates.ts) (`TEMPLATE_ID`) — not read from any secrets file.
 
 ### `send.ts`
 ```typescript
@@ -84,11 +88,11 @@ Static credentials from `shared/config.ts`:
 - `config.zalo.zbsApiBase` — ZBS API base (`business.openapi.zalo.me`)
 - `config.zalo.secretsDir` — path to secrets directory
 
-Dynamic tokens in `.secrets/zalo-tokens.json`. Template IDs in `.secrets/zalo-templates.json`.
+Dynamic tokens in `.secrets/zalo-tokens.json`. Template IDs are **hardcoded** in [templates.ts](templates.ts) (`TEMPLATE_ID`) — there is no `.secrets/zalo-templates.json`.
 
 ## Rules
 
 - **Never import** from `services/` — this is a library, not a service.
 - Every outbound message **must** be logged to `zalo_messages` before returning.
-- On delivery failure, throw `ZaloDeliveryError` — callers decide whether to retry.
+- On delivery failure, throw `ZaloApiError` (there is no `ZaloDeliveryError`) — its `category` / `isRetryable` tell callers whether to retry.
 - On auth failure (-201), call `invalidateCache()` and retry once before throwing.

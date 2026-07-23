@@ -55,12 +55,23 @@ anchor in `docker-compose.prod.yml` — the values are injected into the compose
 | `ZALO_SECRETS_DIR` | `<repo>/.secrets` | api (ro), scheduler (rw), zalo (ro) | compose: `/data/secrets` |
 | `ZALO_CAN_REFRESH_TOKENS` | `false` | **scheduler only** = `true` | single-writer invariant — never set elsewhere (refresh_token is single-use) |
 | `NC_SMTP_HOST` / `NC_SMTP_PORT` / `NC_SMTP_USERNAME` / `NC_SMTP_PASSWORD` / `NC_SMTP_FROM` | `""` / `465` / … | NocoDB (invites), api (healthcheck email) | one Gmail account serves both |
-| `HEALTHCHECK_ENABLED` | **`false`** | api | gates the daily 07:00 VN report cron (must-fix G1 — flipping the default is roadmap Phase C, a code/compose PR) |
+| `HEALTHCHECK_ENABLED` | **`false`** | api | gates the every-15-min report/alert cron (must-fix G1 — flipping the default is roadmap Phase C, a code/compose PR) |
 | `HEALTHCHECK_ALERT_EMAIL` | `""` | api | alert recipient |
 | `HEALTHCHECK_NOTIFY_SILENCE_DAYS` | `2` (garbage-guarded) | api | notify-silence window; raise if quiet weekends page you |
 | `HEALTHCHECK_PRESCRIPTION_SILENCE_HOURS` | `72` (garbage-guarded) | api | silent-empty-crawl window: hours with no new prescription row before `prescription-inflow` pages; raise during multi-day closures (Tet) |
 | `HEALTHCHECK_PING_URL` | `""` (disabled) | api | Healthchecks.io dead-man's-switch |
 | `HEALTHCHECK_SCHEDULER_URL` / `HEALTHCHECK_MINIO_URL` / `HEALTHCHECK_NOCODB_URL` | compose-DNS defaults | api | probe targets |
+| `HEALTHCHECK_CRON` | `*/15 * * * *` | api | schedule for the health report/alert cron |
+| `HEALTHCHECK_ALERT_REPEAT_HOURS` | `6` | api | min hours before the same `down` alert re-emails (dedup via `alert_state`) |
+| `HEALTHCHECK_OUTBOX_DEADLETTER_DOWN` | `1` | api | dead-letter count that trips the `outbox-deadletter` dimension `down` |
+| `OUTBOX_*` group | worker `15000` ms · batch `20` · claim TTL `10` min · reaper `60000` ms · max attempts `5` · backoff base `60000` / cap `3600000` ms | scheduler | outbox worker/reaper tuning (`OUTBOX_WORKER_INTERVAL_MS`, `OUTBOX_BATCH_SIZE`, `OUTBOX_CLAIM_TTL_MINUTES`, `OUTBOX_REAPER_INTERVAL_MS`, `OUTBOX_MAX_ATTEMPTS`, `OUTBOX_BACKOFF_BASE_MS`, `OUTBOX_BACKOFF_CAP_MS`) |
+| `RECONCILER_*` group | batch `200` · safety lap `1800000` ms (30 min) · failed-lookback `7` d | scheduler | reconciler tuning (`RECONCILER_BATCH_LIMIT`, `RECONCILER_SAFETY_LAP_MS`, `RECONCILER_FAILED_LOOKBACK_DAYS`) |
+| `MONITOR_DIGEST_ENABLED` | `false` | api | gates the daily business-digest email cron |
+| `MONITOR_DIGEST_CRON` | `0 0 * * *` (07:00 VN) | api | business-digest schedule |
+| `LOG_MAX_BYTES` | `10485760` (10 MB) | all backend | log-file rotation size threshold |
+| `LOG_KEEP_FILES` | `5` | all backend | rotated log files retained |
+| `ZALO_SEND_MAX_ATTEMPTS` | `5` | shared/zalo | max attempts per outbound Zalo send |
+| `ZALO_SEND_TIMEOUT_MS` | `20000` | shared/zalo | per-send HTTP timeout (ms) |
 
 **Compose/infra-only vars** (never read by `config.ts` — consumed by
 `docker-compose.prod.yml` templating, infra containers, or `backup.sh`):
@@ -96,10 +107,11 @@ To force an immediate re-read: `docker exec clinic_redis redis-cli DEL clinic:co
 
 | Constant | Value | Where |
 |---|---|---|
-| Cron schedules (all 6 jobs) | see [conventions.md](conventions.md) table | `scheduler.ts:80-85` |
-| Daily health report cron | `0 0 * * *` UTC (07:00 VN) | `index-api.ts:668` |
-| Crawler wall-clock timeouts | incremental 10 min · medicines 30 min · daily 5 h · browser-close 30 s | `scheduler.ts:55-61` |
-| Startup-recovery stale thresholds | incremental 30 min · daily 25 h · token refresh 5 h | `scheduler.ts:110-115` |
+| Cron schedules (all 10 jobs) | see [conventions.md](conventions.md) table | `scheduler.ts:85-92` |
+| Health report / alert cron | `*/15 * * * *` (every 15 min) | `index-api.ts:685` |
+| Business digest cron | `0 0 * * *` UTC (07:00 VN) | `index-api.ts:701` |
+| Crawler wall-clock timeouts | incremental 10 min · medicines 30 min · daily 5 h · browser-close 30 s | `scheduler.ts:60-64` |
+| Startup-recovery stale thresholds | incremental 30 min · daily 25 h · token refresh 5 h | `scheduler.ts:117-122` |
 | Liveness wedge window | 45 min | `index-scheduler.ts:48` (`REFRESH_STALE_MS`) |
 | Hygiene-restart hour / min-uptime | 00:00 VN / 12 h | `index-scheduler.ts:49-50` |
 | `/health/zalo-token` alert threshold | 2 h | `index-scheduler.ts:26` |
@@ -108,7 +120,7 @@ To force an immediate re-read: `docker exec clinic_redis redis-cli DEL clinic:co
 | Rate limits | appointments 5/15 min/IP · profile 60/15 min/IP · per-UID 5 bookings/day | `index-api.ts:164-180,341` |
 | Workflow timing | stale-prescription skip 24 h · no-exam-date fallback +7 d · reminder = exam−1 d · post-checkup = exam+3 d · drain limit 1000 | `handle-prescription-delivery.ts:43,48`, `handle-return-reminder.ts:128`, `run-workflow.ts:39` |
 | Incremental-refresh scan caps | 10 pages · 50 patients per tick | `incremental-prescription-refresh.ts:28-31` |
-| ZBS template IDs | examConfirm 563442 · postCheckup 563759 · appointmentReminder unregistered | `shared/zalo/templates.ts` |
+| ZBS template IDs | examConfirm 611469 · postCheckup 611468 · scheduleConfirm 611467 · appointmentReminder unregistered | `shared/zalo/templates.ts` |
 | Autoheal cadence | poll 30 s · start-period 300 s | `docker-compose.prod.yml` (autoheal env) |
 | Scheduler container mem/heap | `mem_limit 1280m` · V8 heap 384 m | `docker-compose.prod.yml` (backend-scheduler) |
 | Backup schedule | 23:00 VN (container-local TZ) | `infra/backup/Dockerfile` crontab |

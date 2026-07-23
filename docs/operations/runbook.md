@@ -11,11 +11,14 @@ description: Alert-to-action map for every healthcheck dimension, plus a depende
 > [troubleshooting.md](troubleshooting.md) (known gotchas / deliberate trade-offs).
 
 **How alerts reach you today:** the health board is computed on demand at
-`GET /health/report` and once daily at 07:00 VN by the cron inside `backend-api` —
-which emails you **only** when a check is `down`, **only** if `HEALTHCHECK_ENABLED=true`
-(defaults **false** in compose — must-fix G1), and at most once per day (no immediate
-push — G2). The Healthchecks.io dead-man's-switch pings on every completed run.
-Between daily runs, run `make prod-healthcheck-now` or hit `/health/report` yourself.
+`GET /health/report` and every ~15 min by the alert cron inside `backend-api`
+(`HEALTHCHECK_CRON=*/15 * * * *`) — which emails you **only** when a check is `down`,
+**only** if `HEALTHCHECK_ENABLED=true` (defaults **false** in compose — must-fix G1),
+deduped via `alert_state` so the same `down` re-emails at most once per
+`HEALTHCHECK_ALERT_REPEAT_HOURS` (default 6 h). The separate 07:00-VN daily cron is now
+the business digest (`MONITOR_DIGEST_CRON`), not the health report. The Healthchecks.io
+dead-man's-switch pings on every completed run. Between runs, run
+`make prod-healthcheck-now` or hit `/health/report` yourself.
 
 ---
 
