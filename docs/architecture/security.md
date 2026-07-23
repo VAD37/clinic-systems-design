@@ -157,8 +157,14 @@ to the repo **encrypted** as `secrets.production.env` using **SOPS + age**. Reci
 | `age1062…v9xjm` | legacy prod host (retired, VM stopped) |
 
 Only a machine holding one of those age **private** keys can decrypt. On the prod host the
-deploy pipeline runs `make secrets-decrypt` → `.env.production` before each
-`make prod-deploy`; the plaintext `.env.production` is gitignored and never committed.
+deploy pipeline **never writes a plaintext secrets file**: `make prod-deploy` wraps Compose
+in `sops exec-env secrets.production.env '<cmd>'`, which decrypts in-memory and injects the
+values into the child process environment for the duration of that command only. Compose
+consumes them for `${VAR}` interpolation and for the null-valued `environment:` pass-through
+keys (the `x-backend-env` anchor in `docker-compose.prod.yml`). The old
+`make secrets-decrypt` → `.env.production` → `env_file:` flow was removed — a plaintext
+secrets file at rest on the host was an unnecessary exposure. `auto-deploy.sh` also
+`rm -f .env.production` on every run to purge any stale file left by the old flow.
 
 **Who rotates:** the operator (holder of the dev-box age key). There is **no automated
 rotation and no rotation schedule today** — that absence is part of must-fix M7 ("no
@@ -182,11 +188,12 @@ secrets-rotation policy").
 **Rotation mechanics (the SOPS flow):**
 
 1. `make secrets-edit` — opens `secrets.production.env` in `$EDITOR` decrypted, re-encrypts
-   on save. (Or edit plaintext `.env.production` then `make secrets-encrypt`.)
+   on save. (Or edit plaintext `.env.production` then `make secrets-encrypt` then
+   `rm .env.production` — never leave the plaintext lying around.)
 2. Commit the updated **encrypted** `secrets.production.env` and push to `master`
    (docs/config PRs base `dev`; a real secret rotation is a prod change → `master`).
-3. Auto-deploy (the `clinic-deploy.timer`, every 2 min) pulls, runs `make secrets-decrypt`,
-   then `make prod-deploy` — the new secret is live.
+3. Auto-deploy (the `clinic-deploy.timer`, every 2 min) pulls and runs `make prod-deploy`,
+   which injects the new secret in-memory via `sops exec-env` — the new secret is live.
 4. For stateful services (Postgres roles, NocoDB/MinIO admin), the env value alone is not
    enough — the underlying service's stored credential must be changed to match (see table).
 
@@ -263,7 +270,8 @@ These are **in place today**, verifiable in the repo:
 - backend-api runs as least-privilege `clinic_api`; writes are rate-limited and body-size
   capped; profile auth verifies Zalo tokens with `appsecret_proof`.
 - Secrets are encrypted at rest in git (SOPS + age); plaintext `.env.production` is never
-  committed; the prod host is pull-only (cannot push back).
+  committed **and never written to disk on the host** — `make prod-deploy` injects them
+  in-memory via `sops exec-env`; the prod host is pull-only (cannot push back).
 - Zalo refresh-token single-writer invariant (`ZALO_CAN_REFRESH_TOKENS=true` only on the
   scheduler) prevents token burn — a reliability/secret-safety control.
 

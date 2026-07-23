@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Pulls master, decrypts the SOPS env file, redeploys the prod compose stack
-# if anything changed. Designed to be run by cron every couple of minutes.
+# Pulls master and redeploys the prod compose stack if anything changed.
+# Secrets are injected in-memory by `make prod-deploy` (sops exec-env) — the
+# plaintext .env.production is NEVER written to disk. Designed to be run by cron
+# every couple of minutes.
 # Idempotent: exits early when local == remote.
 #
 # Install on a new host (one-time):
@@ -76,10 +78,12 @@ fi
 
 git pull --ff-only origin "$BRANCH"
 
-echo "decrypting .env.production from secrets.production.env"
-make secrets-decrypt
+# Security: secrets are injected in-memory by `make prod-deploy` (sops exec-env).
+# Remove any stale plaintext .env.production left by the old decrypt-to-file flow
+# so it can never be picked up (config.ts loads it on host-side commands).
+rm -f "$REPO/.env.production"
 
-echo "rebuilding + restarting backend containers"
+echo "rebuilding + restarting backend containers (secrets via sops exec-env)"
 make prod-deploy
 
 echo "deploy ok @ $(git rev-parse --short HEAD)"

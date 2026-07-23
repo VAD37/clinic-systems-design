@@ -74,14 +74,20 @@ recipients declared in `.sops.yaml`). Nothing sensitive is ever committed in pla
 nothing sensitive lives only on the server. Workflow:
 
 - `make secrets-edit` — in-place decrypt → `$EDITOR` → re-encrypt.
-- `make secrets-decrypt` — `secrets.production.env` → `.env.production` (run on the host before
-  deploy).
 - `make secrets-encrypt` — `.env.production` → `secrets.production.env` (commit the encrypted
-  file).
+  file, then `rm .env.production`).
+
+**The plaintext secrets file never lands on the server's disk.** There is no
+`make secrets-decrypt`. Every command that needs secrets is wrapped in
+`sops exec-env secrets.production.env '<cmd>'` (`make prod-deploy`, `prod-setup`, `prod-up`,
+and `make prod-run CMD='…'` for ad-hoc use), which decrypts in-memory and injects the values
+into the child process environment for that command only.
 
 The trailing `.env` on the filename lets SOPS auto-detect dotenv format, so VS Code SOPS
-extensions edit it directly. At runtime `shared/config.ts` loads `.env.production` when
-`NODE_ENV=production` (there is no plain `.env`); Compose feeds it via `env_file`. Adding a
+extensions edit it directly. At runtime `shared/config.ts` no longer finds a
+`.env.production` file inside the containers — Compose injects every backend var through the
+`x-backend-env` pass-through anchor (null-valued `environment:` keys forwarded from the
+SOPS-injected process env), which replaced the old `env_file: .env.production`. Adding a
 recipient (e.g. a new operator's age key) is a `.sops.yaml` edit + re-encrypt — a normal
 commit, not a server-side action.
 
@@ -119,8 +125,9 @@ weekly 84d) — the script never deletes from R2.
 `./minio-data` is deliberately **not** backed up: patient images are re-scrapable from
 vietmis. Zalo token files (`./.secrets`) are the one small stateful bit outside Postgres worth
 capturing manually before a host rebuild. **Recovery** is: provision a VM, install Docker,
-clone the repo, `make secrets-decrypt`, restore the latest `*.sql.gz` into Postgres, `docker
-compose up`, then let the crawler backfill MinIO. Because the whole stack is a Compose file in
+clone the repo, restore the latest `*.sql.gz` into Postgres and bring the stack up — all under
+one `sops exec-env secrets.production.env bash` subshell (no plaintext file) — then let the
+crawler backfill MinIO. Because the whole stack is a Compose file in
 Git plus one nightly dump, DR is a clone + a restore, not an archaeology project.
 
 ## Reliability additions this design introduces (readiness gates, autoheal, log shipping)

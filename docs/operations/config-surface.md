@@ -13,7 +13,7 @@ Three kinds of knob, three change procedures:
 
 | Kind | How to change | Takes effect |
 |---|---|---|
-| Env var | edit `.env.production` → `make secrets-encrypt` → commit + push → auto-deploy recreates backend containers | next container start |
+| Env var | edit `.env.production` → `make secrets-encrypt` → `rm .env.production` → commit + push → auto-deploy recreates backend containers | next container start |
 | NocoDB row | edit in NocoDB UI (`settings` / `clinic_config` tables) | live (≤ 5 min for cached clinic config) |
 | Code constant | code change → commit → push → auto-deploy | next deploy |
 
@@ -22,8 +22,10 @@ Three kinds of knob, three change procedures:
 ## 1. Env vars (from `shared/config.ts`)
 
 Only `config.ts` reads `process.env`. "Consumer" = which prod container actually uses
-the value (all backend containers receive the whole `.env.production` via `env_file`;
-compose overrides some per-container — noted).
+the value. All backend containers receive the app vars via the `x-backend-env` pass-through
+anchor in `docker-compose.prod.yml` — the values are injected into the compose process by
+`sops exec-env` at deploy time (no plaintext `.env.production` on disk; there is no
+`env_file:` any more). Compose overrides some per-container — noted.
 
 | Var | Default | Consumed by | Notes |
 |---|---|---|---|

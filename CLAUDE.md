@@ -25,7 +25,8 @@ Never commit real patient, operator, or infrastructure-identifying data. Canonic
 ## Server access & deploy model
 
 - **Production runs on the remote production server**, accessed via your local SSH config alias `clinic-0` (e.g. `ssh clinic-0`). `docs/operations/deploy.md` is the authoritative stack reference.
-- **Deploy is GitHub-pull, automatic:** a systemd timer unit on the server polls `origin/master` every 2 min → `git pull --ff-only` → `make secrets-decrypt` → `make prod-deploy`. Log: `~/clinic-backend/logs/auto-deploy.log`. The server has **read-only / pull permission only** — it cannot push back. Caveat: `make prod-deploy` rebuilds only `backend-{api,scheduler,zalo}` + `autoheal`; changes to the `backup` container or infra services (db/redis/nocodb/minio/traefik/cloudflared) need a manual `docker compose build` + `up -d --force-recreate` on the host.
+- **Deploy is GitHub-pull, automatic:** a systemd timer unit on the server polls `origin/master` every 2 min → `git pull --ff-only` → `make prod-deploy`. Log: `~/clinic-backend/logs/auto-deploy.log`. The server has **read-only / pull permission only** — it cannot push back. Caveat: `make prod-deploy` rebuilds only `backend-{api,scheduler,zalo}` + `autoheal`; changes to the `backup` container or infra services (db/redis/nocodb/minio/traefik/cloudflared) need a manual rebuild via `make prod-run CMD='docker compose ... build && ... up -d --force-recreate'` on the host.
+- **Secrets never hit disk.** There is no `make secrets-decrypt` and no plaintext `.env.production` on the host. `make prod-deploy` / `prod-setup` / `prod-up` wrap Docker Compose in `sops exec-env secrets.production.env '<cmd>'`, which decrypts in-memory and injects the values into the compose process env. Compose reads them via `${VAR}` interpolation and the null-valued `environment:` pass-through keys (the `x-backend-env` anchor in `docker-compose.prod.yml` — the file-free replacement for the old `env_file:`). For any ad-hoc host command needing secrets, use `make prod-run CMD='…'`.
 - **All edits go through this repo.** Config changes, env/secret changes (via SOPS), Dockerfile changes, schema changes — commit them here and push. Never edit files directly on the server; the next pull would clobber them and the change wouldn't be reproducible.
 - **Schedule changes (cron expressions, intervals) require a code change + commit + redeploy** — they are no longer DB-overridable. Notification on/off and work hours stay live-editable in NocoDB / `settings` + `clinic_config`.
 - **Prod-state SSH reads** (querying live DB, inspecting containers) require explicit user approval each time — the harness gates them.
@@ -45,10 +46,11 @@ The Makefile is **infra-only** (Docker compose orchestration). All app commands 
 ### Make targets that exist
 
 ```
-make secrets-encrypt       # .env.production -> secrets.production.env (commit the encrypted file)
-make secrets-decrypt       # secrets.production.env -> .env.production (runs on the prod host before deploy)
-make secrets-edit          # in-place edit of secrets.production.env via $EDITOR
-make prod-setup            # one-shot prod bring-up on a fresh host
+make secrets-encrypt       # .env.production -> secrets.production.env (commit the encrypted file, then rm .env.production)
+make secrets-edit          # in-place edit of secrets.production.env via $EDITOR (no plaintext file)
+make prod-run CMD='…'      # run any command with secrets injected in-memory via sops exec-env
+make prod-setup            # one-shot prod bring-up on a fresh host (sops exec-env wrapped)
+make prod-up / prod-down   # start / stop the full stack (sops exec-env wrapped)
 make prod-deploy           # rebuild + restart backend-zalo, backend-scheduler, backend-api, autoheal
 make prod-deploy-api       # rebuild + restart backend-api only
 make prod-cache-bust       # DEL clinic:config:v1 in Redis (⚠ code caches v2 — see docs/dev/must-fix.md M15)

@@ -21,7 +21,7 @@ description: Standing backup + restore reference — what is backed up where, R2
 | Zalo tokens (`./.secrets/`) | **No** | — | Loss = manual OA re-auth (`npm run zalo:auth`, Zalo API Explorer) — single-person SPOF, must-fix M8/M10 |
 | vietmis session cache (`cache_data` volume) | No | — | Regenerates on next login |
 | NocoDB metadata | Yes (inside the `noco` dump) | with Postgres | The `nocodb_data` volume is not needed for restore |
-| `.env.production` | Yes (as SOPS `secrets.production.env` in git) | GitHub | `make secrets-decrypt` regenerates it; needs an age key registered in `.sops.yaml` |
+| `.env.production` | Yes (as SOPS `secrets.production.env` in git) | GitHub | Never written to disk — injected in-memory via `sops exec-env` at deploy; needs an age key registered in `.sops.yaml` |
 | `logs/app.log` | No | — | Ephemeral inside containers; gone on rebuild (see [data-retention.md](data-retention.md)) |
 
 ## Mechanism
@@ -48,7 +48,7 @@ docker exec clinic_backup rclone lsl r2:clinic-backups/db/daily/ | tail
 ```
 
 > `make prod-deploy` does **not** rebuild the backup container — changes to
-> `infra/backup/` need a manual `docker compose … build backup && … up -d --force-recreate backup`.
+> `infra/backup/` need a manual `make prod-run CMD='docker compose -f docker-compose.prod.yml build backup && docker compose -f docker-compose.prod.yml up -d --force-recreate backup'`.
 
 ## R2 off-site status (honest accounting)
 
@@ -89,9 +89,13 @@ from the dev box if new).
 ```bash
 cd ~/clinic-backend
 git pull --ff-only
-make secrets-decrypt                 # writes .env.production
-source .env.production
-COMPOSE="docker compose -f docker-compose.prod.yml --env-file .env.production"
+
+# Open ONE subshell with production secrets injected in-memory (no plaintext file).
+# $DB_USER / $DB_API_PASSWORD / … are set inside it, and Compose interpolation works
+# without --env-file. `exit` at the end drops the secrets.
+sops exec-env secrets.production.env bash
+# --- everything below runs inside that subshell ---
+COMPOSE="docker compose -f docker-compose.prod.yml"
 
 # 1. Postgres only — a fresh volume creates empty clinic + noco (+ legacy authentik)
 #    via infra/db/init-prod-dbs.sql.
@@ -118,8 +122,9 @@ gunzip -c $LATEST/noco.sql.gz   | docker exec -i clinic_db_prod psql -U "$DB_USE
 # 6. Zalo tokens: restore ./.secrets/ if you have it, else re-auth (npm run zalo:auth)
 #    BEFORE the scheduler's first refresh attempt.
 
-# 7. Bring everything up.
+# 7. Bring everything up, then leave the secret-bearing shell.
 $COMPOSE up -d
+exit
 ```
 
 Then run the full [verification.md](verification.md) checklist — pay special attention

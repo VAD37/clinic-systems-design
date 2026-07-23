@@ -189,7 +189,7 @@ Everything here reuses the existing healthcheck module. No new containers.
 
 **Files:** Modify `docker-compose.prod.yml:312`, `backend/src/shared/config.ts`.
 
-- [ ] `HEALTHCHECK_ENABLED` default `true`; verify SMTP env (`NC_SMTP_*`) present in `secrets.production.env` via `make secrets-decrypt` locally.
+- [ ] `HEALTHCHECK_ENABLED` default `true`; verify SMTP env (`NC_SMTP_*`) present in `secrets.production.env` via `sops exec-env secrets.production.env 'printenv | grep NC_SMTP_'` locally (no plaintext file).
 - [ ] Add container HEALTHCHECK to `backend-api` in compose (`curl -f localhost:PORT/health`) — scheduler already has one; api has none.
 - [ ] Commit: `ops: enable healthcheck alerting by default; add api container healthcheck`
 

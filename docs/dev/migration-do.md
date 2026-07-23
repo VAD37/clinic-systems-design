@@ -46,7 +46,7 @@ Only the host and its IP change.
 | **Zalo tokens** + vietmis login | `./.secrets/` | **only after GCP scheduler stopped** (window) | extract into `./.secrets/` before starting DO scheduler | Refresh token is single-use — a live GCP refresh would stale any early copy. |
 | vietmis session cache | `cache_data` vol → `/data/cache/.vietmis-session.json` | optional | optional | Re-login regenerates it; skip is fine. |
 | `nocodb_data` vol | docker vol | optional / skip | — | Real NocoDB metadata is in the `noco` DB dump. |
-| `.env.production` | SOPS `secrets.production.env` (committed) | already in git | `make secrets-decrypt` with DO's age key | No manual copy — it rides the repo. |
+| `.env.production` | SOPS `secrets.production.env` (committed) | already in git | injected in-memory via `sops exec-env` (needs the new host's age key) — never written to disk | No manual copy — it rides the repo. |
 | Cloudflare tunnel | `CF_TUNNEL_TOKEN` in secrets | reuse as-is | rides the secrets | Same token → DO connector reconnects, no CF change. |
 
 ---
@@ -111,13 +111,16 @@ Do all of this in the 1–2 days before the window. GCP keeps serving throughout
 7. **Dry run** (proves the box builds + restores before the window):
    ```bash
    ssh new-host
-   cd ~/clinic-backend && make secrets-decrypt
-   # restore YESTERDAY's dump from R2 into a throwaway boot — see Restore Postgres
+   cd ~/clinic-backend
+   # restore YESTERDAY's dump from R2 into a throwaway boot — see Restore Postgres.
+   # Secrets are injected in-memory (no plaintext file); one subshell for the lot:
+   sops exec-env secrets.production.env bash
+   COMPOSE="docker compose -f docker-compose.prod.yml"
    # bring the stack up WITHOUT cloudflared so it can't steal live traffic:
-   docker compose -f docker-compose.prod.yml --env-file .env.production up -d \
-     db redis minio nocodb traefik backend-api backend-scheduler backup autoheal
+   $COMPOSE up -d db redis minio nocodb traefik backend-api backend-scheduler backup autoheal
    # smoke test locally over the tailnet, then tear down:
-   docker compose -f docker-compose.prod.yml --env-file .env.production down
+   $COMPOSE down
+   exit
    ```
    A clean dry run means the window is just "restore fresh data + start".
 
@@ -138,11 +141,11 @@ it now, before decommissioning GCP.
 3. Confirm the **Account ID** matches the endpoint in use
    (`https://<account-id>.r2.cloudflarestorage.com`).
 4. Update `.env.production`: `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `CF_ACCOUNT_ID`
-   if it changed → `make secrets-encrypt` → commit → push.
+   if it changed → `make secrets-encrypt` → `rm .env.production` → commit → push.
 5. **Recreate the backup container** (env is baked at create time, and `make prod-deploy`
    does *not* touch `backup`):
    ```bash
-   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --force-recreate backup
+   make prod-run CMD='docker compose -f docker-compose.prod.yml up -d --force-recreate backup'
    ```
 6. Test: `make prod-backup-now` → expect `✓ r2: daily/<date>/…` and **no** `AccessDenied`.
    Confirm: `docker exec clinic_backup rclone lsl r2:clinic-backups/db/daily/ | tail`.
@@ -155,26 +158,26 @@ Pick a low-traffic hour. Announce downtime if anyone depends on the mini app / N
 
 1. **Stop the old host** (halts scheduler → tunnel → all writers):
    ```bash
-   ssh old-host "cd clinic-backend && docker compose -f docker-compose.prod.yml --env-file .env.production down"
+   ssh old-host "cd clinic-backend && make prod-run CMD='docker compose -f docker-compose.prod.yml down'"
    ```
-2. **Final capture on the old host** (DB is now quiescent; token is now safe to copy):
+2. **Final capture on the old host** (DB is now quiescent; token is now safe to copy).
+   SSH in and open one `sops exec-env` subshell so `$DB_USER` and Compose interpolation
+   resolve with no plaintext file on disk:
    ```bash
-   ssh old-host '
-     cd clinic-backend
-     D=$(date +%Y%m%d-%H%M)
-     mkdir -p /tmp/final/$D
-     docker compose -f docker-compose.prod.yml --env-file .env.production up -d db
-     sleep 8
-     docker exec clinic_db_prod pg_dump -U "$DB_USER" clinic | gzip > /tmp/final/$D/clinic.sql.gz
-     docker exec clinic_db_prod pg_dump -U "$DB_USER" noco   | gzip > /tmp/final/$D/noco.sql.gz
-     tar czf /tmp/final/$D/secrets.tgz    .secrets/
-     tar czf /tmp/final/$D/minio-data.tgz minio-data/
-     docker compose -f docker-compose.prod.yml --env-file .env.production down
-     echo "final set at /tmp/final/$D"
-   '
+   ssh old-host
+   cd clinic-backend
+   sops exec-env secrets.production.env bash     # secrets now in this shell's env
+   # --- inside the subshell ---
+   D=$(date +%Y%m%d-%H%M); mkdir -p /tmp/final/$D
+   docker compose -f docker-compose.prod.yml up -d db && sleep 8
+   docker exec clinic_db_prod pg_dump -U "$DB_USER" clinic | gzip > /tmp/final/$D/clinic.sql.gz
+   docker exec clinic_db_prod pg_dump -U "$DB_USER" noco   | gzip > /tmp/final/$D/noco.sql.gz
+   tar czf /tmp/final/$D/secrets.tgz    .secrets/
+   tar czf /tmp/final/$D/minio-data.tgz minio-data/
+   docker compose -f docker-compose.prod.yml down
+   echo "final set at /tmp/final/$D"
+   exit                                          # drop the secrets
    ```
-   > `$DB_USER` above is read from the container env; if the inline shell doesn't
-   > expand it, substitute the literal value from `.env.production` (`clinic_user`).
 3. **Transfer** old host → new host (direct is fastest; or hop through this PC):
    ```bash
    ssh old-host 'ls /tmp/final'          # note the timestamp dir
@@ -186,12 +189,12 @@ Pick a low-traffic hour. Announce downtime if anyone depends on the mini app / N
    cd ~/clinic-backend
    tar xzf /tmp/final/*/minio-data.tgz          # → ./minio-data/
    tar xzf /tmp/final/*/secrets.tgz             # → ./.secrets/
-   make secrets-decrypt                          # writes .env.production
    ```
-   Then restore Postgres — see [Restore Postgres](#restore-postgres).
+   Then restore Postgres — see [Restore Postgres](#restore-postgres). No `secrets-decrypt`
+   step: the restore and bring-up commands are wrapped in `sops exec-env` (below).
 5. **Bring the full stack up** (cloudflared included — this is the handover):
    ```bash
-   docker compose -f docker-compose.prod.yml --env-file .env.production up -d
+   make prod-run CMD='docker compose -f docker-compose.prod.yml up -d'
    ```
    Same tunnel token → the DO connector registers with Cloudflare and public traffic
    flows to DO. **No Cloudflare dashboard change needed.**
@@ -210,7 +213,7 @@ Run through [the checklist](#validation-checklist). Only when it's green do you 
 
 ## Phase D — decommission (after ~1 week of DO running clean)
 
-1. Remove the `gcp` recipient from `.sops.yaml`; `make secrets-encrypt`; commit + push.
+1. Remove the `gcp` recipient from `.sops.yaml`; `make secrets-encrypt`; `rm .env.production`; commit + push.
 2. On GCP: `docker compose ... down -v` is **not** needed — just **stop the VM** (keep the
    disk) for the first week as warm rollback, then delete.
 3. Delete `/tmp/final/*` on both hosts (contains PII + the Zalo secret).
@@ -225,9 +228,9 @@ The old host is untouched until Phase D, so rollback is trivial **any time befor
 
 ```bash
 # stop the new host so the two connectors don't both serve
-ssh new-host "cd clinic-backend && docker compose -f docker-compose.prod.yml --env-file .env.production down"
+ssh new-host "cd clinic-backend && make prod-run CMD='docker compose -f docker-compose.prod.yml down'"
 # bring the old host back
-ssh old-host "cd clinic-backend && docker compose -f docker-compose.prod.yml --env-file .env.production up -d"
+ssh old-host "cd clinic-backend && make prod-run CMD='docker compose -f docker-compose.prod.yml up -d'"
 ```
 
 Cost of rollback = any bookings/data written to the new host during the window are lost
@@ -241,8 +244,12 @@ The `clinic_api` role is **cluster-global** and is **not** contained in a single
 `pg_dump`. The `clinic` dump contains `GRANT ... TO clinic_api` lines, so the role must
 exist **before** the restore or those grants error out.
 
+Run under one `sops exec-env` subshell — `$DB_USER` / `$DB_API_PASSWORD` and Compose
+interpolation resolve with no plaintext `.env.production` on disk.
+
 ```bash
-COMPOSE="docker compose -f docker-compose.prod.yml --env-file .env.production"
+sops exec-env secrets.production.env bash
+COMPOSE="docker compose -f docker-compose.prod.yml"
 
 # 1. Bring up Postgres only. On a fresh volume this creates empty
 #    clinic (POSTGRES_DB) + noco + authentik (infra/db/init-prod-dbs.sql).
@@ -250,8 +257,7 @@ $COMPOSE up -d db
 sleep 8
 
 # 2. Create the clinic_api role FIRST (dump grants reference it).
-#    Password must equal DB_API_PASSWORD from .env.production.
-source .env.production
+#    Password equals DB_API_PASSWORD, already in this shell's env.
 docker exec -i clinic_db_prod psql -U "$DB_USER" -d clinic \
   -c "CREATE USER clinic_api WITH PASSWORD '$DB_API_PASSWORD';"
 
@@ -262,6 +268,8 @@ gunzip -c /tmp/final/*/noco.sql.gz   | docker exec -i clinic_db_prod psql -U "$D
 # 4. Sanity: row counts should match GCP.
 docker exec clinic_db_prod psql -U "$DB_USER" -d clinic -c \
   "SELECT count(*) AS patients FROM patients; SELECT count(*) AS appts FROM miniapp_appointments;"
+
+exit    # leave the secret-bearing subshell
 ```
 
 Alternative: skip step 2 and run `cd backend && NODE_ENV=production DB_HOST=localhost npm run db:init`

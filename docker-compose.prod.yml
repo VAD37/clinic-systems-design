@@ -27,6 +27,86 @@
 # Traefik dashboard: NOT publicly routed. SSH tunnel only:
 #   ssh -L 8080:localhost:8080 pi@<rpi-ip>
 
+# ── Shared backend environment (SOPS-injected, no plaintext file) ────────────
+# Secrets reach the host process env via `sops exec-env secrets.production.env
+# '<cmd>'` (see Makefile). Each key below is a NULL-valued pass-through: at
+# `up` time Compose forwards the value from its own process environment into the
+# container (a key with no value is emitted verbatim — Docker takes it from the
+# host env). This is the file-free replacement for the old
+# `env_file: .env.production`, and it forwards exactly the app vars that
+# backend/src/shared/config.ts reads. Merged into each backend service with
+# `<<: *backend-env`; per-service explicit `environment:` keys override it.
+# NOTE: env is baked into the container at `up`, so `restart: unless-stopped`
+# and daemon restarts never need the secrets again — no file at rest.
+x-backend-env: &backend-env
+  # Database
+  DB_NAME:
+  DB_USER:
+  DB_PASSWORD:
+  DB_API_PASSWORD:
+  DB_PORT:
+  # NocoDB (bootstrap/sync scripts)
+  NOCODB_URL:
+  ADMIN_USER:
+  ADMIN_PASSWORD:
+  # Crawler (vietmis)
+  VIETMIS_BASE_URL:
+  VIETMIS_USER:
+  VIETMIS_PASS:
+  CRAWLER_HEADLESS:
+  # MinIO (backend S3 client)
+  MINIO_ROOT_USER:
+  MINIO_ROOT_PASSWORD:
+  MINIO_BUCKET:
+  MINIO_PUBLIC_BASE:
+  CACHE_DIR:
+  # Zalo OA
+  ZALO_OA_ID:
+  ZALO_APP_ID:
+  ZALO_SECRET_KEY:
+  ZALO_API_BASE:
+  ZALO_ZBS_API_BASE:
+  ZALO_ZBS_TEMPLATE_ID:
+  ZALO_SEND_MAX_ATTEMPTS:
+  ZALO_SEND_TIMEOUT_MS:
+  # Transactional outbox (services/delivery)
+  OUTBOX_WORKER_INTERVAL_MS:
+  OUTBOX_BATCH_SIZE:
+  OUTBOX_CLAIM_TTL_MINUTES:
+  OUTBOX_REAPER_INTERVAL_MS:
+  OUTBOX_MAX_ATTEMPTS:
+  OUTBOX_BACKOFF_BASE_MS:
+  OUTBOX_BACKOFF_CAP_MS:
+  # Delivery reconciler
+  RECONCILER_BATCH_LIMIT:
+  RECONCILER_SAFETY_LAP_MS:
+  RECONCILER_FAILED_LOOKBACK_DAYS:
+  # SMTP (NocoDB invites + health-report alerts)
+  NC_SMTP_HOST:
+  NC_SMTP_PORT:
+  NC_SMTP_USERNAME:
+  NC_SMTP_PASSWORD:
+  NC_SMTP_FROM:
+  # Daily health report + critical alerting (backend-api)
+  HEALTHCHECK_ENABLED:
+  HEALTHCHECK_ALERT_EMAIL:
+  HEALTHCHECK_CRON:
+  HEALTHCHECK_ALERT_REPEAT_HOURS:
+  HEALTHCHECK_PING_URL:
+  HEALTHCHECK_NOTIFY_SILENCE_DAYS:
+  HEALTHCHECK_PRESCRIPTION_SILENCE_HOURS:
+  HEALTHCHECK_OUTBOX_DEADLETTER_DOWN:
+  HEALTHCHECK_SCHEDULER_URL:
+  HEALTHCHECK_MINIO_URL:
+  HEALTHCHECK_NOCODB_URL:
+  HEALTHCHECK_DISK_PATH:
+  # Logger rotation
+  LOG_MAX_BYTES:
+  LOG_KEEP_FILES:
+  # Daily business digest (Phase E monitor)
+  MONITOR_DIGEST_ENABLED:
+  MONITOR_DIGEST_CRON:
+
 services:
   # ── Database ─────────────────────────────────────────────────────────────────
   db:
@@ -226,11 +306,12 @@ services:
       target: production-zalo
     restart: unless-stopped
     profiles: [disabled]
-    env_file: .env.production
     depends_on:
       db:
         condition: service_healthy
     environment:
+      # Secrets forwarded from the SOPS-injected process env (no plaintext file).
+      <<: *backend-env
       NODE_ENV: production
       PORT: ${PORT_ZALO:-3000}
       DB_HOST: db
@@ -296,13 +377,14 @@ services:
       dockerfile: Dockerfile
       target: production-api
     restart: unless-stopped
-    env_file: .env.production
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
     environment:
+      # Secrets forwarded from the SOPS-injected process env (no plaintext file).
+      <<: *backend-env
       NODE_ENV: production
       PORT: ${PORT_API:-3002}
       DB_HOST: db
@@ -346,13 +428,14 @@ services:
       target: production-scheduler
     restart: unless-stopped
     mem_limit: 1280m
-    env_file: .env.production
     depends_on:
       db:
         condition: service_healthy
       minio:
         condition: service_healthy
     environment:
+      # Secrets forwarded from the SOPS-injected process env (no plaintext file).
+      <<: *backend-env
       NODE_ENV: production
       PORT: ${PORT_SCHEDULER:-3001}
       # V8 heap cap — leaves ~900m for Chromium during a crawl inside the 1280m mem_limit.

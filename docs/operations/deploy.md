@@ -28,10 +28,19 @@ capped at 1.28 GB (Playwright/Chromium crawl) and NocoDB at 512 MB; 2 GB OOM-kil
 > `clinic-0` (e.g. `ssh clinic-0`). The operator keeps a private `~/.ssh/config` entry mapping
 > `clinic-0` to the actual host — this repo never names it.
 > The host **auto-deploys from master** via the `clinic-deploy.timer` (every 2 min → pull →
-> `make secrets-decrypt` → `make prod-deploy`; log at `~/clinic-backend/logs/auto-deploy.log`).
+> `make prod-deploy`; log at `~/clinic-backend/logs/auto-deploy.log`).
 > Caveat: `make prod-deploy` rebuilds only `backend-{api,scheduler,zalo}` + `autoheal`. Changes to
 > the `backup` container or infra (db/redis/nocodb/minio/traefik/cloudflared) are **not** auto-picked-up —
-> rebuild those by hand, e.g. `docker compose -f docker-compose.prod.yml --env-file .env.production build backup && … up -d --force-recreate backup`.
+> rebuild those by hand, e.g. `make prod-run CMD='docker compose -f docker-compose.prod.yml build backup && docker compose -f docker-compose.prod.yml up -d --force-recreate backup'`.
+
+> **Secrets never touch disk.** Every command that needs production secrets is wrapped in
+> `sops exec-env secrets.production.env '<cmd>'`, which decrypts in-memory and injects the
+> values into the child process environment; Compose reads them for `${VAR}` interpolation
+> and for the null-valued `environment:` pass-through keys (the `x-backend-env` anchor in
+> `docker-compose.prod.yml`). There is **no `make secrets-decrypt`** and **no plaintext
+> `.env.production` on the host** — that lingering-secrets-file practice was removed. The
+> Makefile wraps this for you (`make prod-deploy`, `prod-setup`, `prod-up/down`); for ad-hoc
+> commands use `make prod-run CMD='…'`.
 
 ---
 
@@ -117,11 +126,15 @@ age key registered in `.sops.yaml` — see [host prerequisites](#host-prerequisi
 ```bash
 cd ~/clinic-backend
 git pull --ff-only
-make secrets-decrypt                 # writes .env.production
-source .env.production
-COMPOSE="docker compose -f docker-compose.prod.yml --env-file .env.production"
 
-# 1. Postgres only — fresh volume creates empty clinic + noco + authentik.
+# Open ONE subshell with production secrets injected in-memory (no plaintext file).
+# Inside it, $DB_USER / $DB_API_PASSWORD / … are set and Compose interpolation works
+# without --env-file. `exit` drops the secrets when you're done.
+sops exec-env secrets.production.env bash
+# --- everything below runs inside that subshell ---
+COMPOSE="docker compose -f docker-compose.prod.yml"
+
+# 1. Postgres only — fresh volume creates empty clinic + noco.
 $COMPOSE up -d db && sleep 8
 
 # 2. Create the clinic_api role BEFORE restore (the clinic dump grants to it,
@@ -135,8 +148,9 @@ LATEST=$(docker exec clinic_backup sh -c 'ls -d /backups/postgres/daily/* 2>/dev
 gunzip -c backups/postgres/daily/$LATEST/clinic.sql.gz | docker exec -i clinic_db_prod psql -U "$DB_USER" -d clinic
 gunzip -c backups/postgres/daily/$LATEST/noco.sql.gz   | docker exec -i clinic_db_prod psql -U "$DB_USER" -d noco
 
-# 4. Bring the full stack up.
+# 4. Bring the full stack up, then leave the secret-bearing shell.
 $COMPOSE up -d
+exit
 ```
 
 - **MinIO images:** if `./minio-data/` was lost, either restore a `minio-data.tgz` copy or
@@ -179,11 +193,15 @@ host's **age public key**. Then (operator, in order):
 
 ```bash
 cd ~/clinic-backend
-cp .env.example.prod .env.production   # (or: make secrets-decrypt if the SOPS file is set up)
+# First host ever: author secrets locally, then `make secrets-encrypt` and commit.
+# If the encrypted secrets.production.env is already in the repo (normal case), you
+# only need this host's age key registered (see host prerequisites) — no plaintext file.
+cp .env.example.prod .env.production    # only when authoring secrets for the first time
 # fill in every value; pre-generate:
 #   NC_AUTH_JWT_SECRET     → openssl rand -hex 32
 #   TRAEFIK_DASHBOARD_AUTH → htpasswd -nb admin <pw>   (replace each $ with $$)
-make prod-setup
+# then: make secrets-encrypt && rm .env.production   # never leave plaintext on disk
+make prod-setup                          # wraps every step in sops exec-env
 ```
 `make prod-setup` runs: `npm install` → build images → `up -d` → wait for Postgres →
 `db:init` (creates the `clinic` schema + `clinic_api` role) → NocoDB bootstrap.
@@ -210,7 +228,9 @@ prod DB (SSH tunnel), or invoke the compiled `node dist/...` equivalent.
 and redeploys on change. The server cannot push back.
 
 - `infra/systemd/clinic-deploy.timer` → `clinic-deploy.service` → `infra/scripts/auto-deploy.sh`
-- `auto-deploy.sh`: `git pull --ff-only` → `make secrets-decrypt` → `make prod-deploy`.
+- `auto-deploy.sh`: `git pull --ff-only` → `rm -f .env.production` (purge any stale plaintext) →
+  `make prod-deploy` (secrets injected in-memory via `sops exec-env`; needs the host's age key
+  at `$SOPS_AGE_KEY_FILE`, exported by the script).
 - Logs: `<repo>/logs/auto-deploy.log`.
 
 Install the timer:
@@ -234,14 +254,16 @@ make prod-deploy-api       # rebuild + restart backend-api only
 make prod-cache-bust       # DEL clinic:config:v1 in Redis (force config re-read)
 make prod-backup-now       # run the Postgres backup immediately
 make prod-healthcheck-now  # run the daily health report now (append --force-email to smoke-test SMTP)
+make prod-up               # sops exec-env → docker compose up -d (full stack)
+make prod-down             # sops exec-env → docker compose down
 make secrets-edit          # edit secrets.production.env in place (sops)
+make prod-run CMD='…'      # run any command with secrets injected in-memory
 ```
-There is **no** `make prod-up/down/logs`. Use raw compose:
+For read-only compose commands (no secrets needed for interpolation of a plain `ps`/`logs`,
+but harmless to inject) use `make prod-run`:
 ```bash
-COMPOSE="docker compose -f docker-compose.prod.yml --env-file .env.production"
-$COMPOSE ps
-$COMPOSE logs -f backend-scheduler
-$COMPOSE up -d      /  $COMPOSE down
+make prod-run CMD='docker compose -f docker-compose.prod.yml ps'
+make prod-run CMD='docker compose -f docker-compose.prod.yml logs -f backend-scheduler'
 ```
 
 ---
@@ -270,9 +292,12 @@ $COMPOSE up -d      /  $COMPOSE down
 
 1. Add to `backend/src/shared/config.ts` (the only place `process.env` is read).
 2. Add to `.env.example.prod` with a description.
-3. Add to the relevant service's `environment:` block in `docker-compose.prod.yml`
-   (or rely on `env_file: .env.production` if the name matches exactly).
-4. Set the value in `.env.production` → `make secrets-encrypt` → commit the encrypted file.
+3. Add the key (null value = pass-through) to the `x-backend-env` anchor in
+   `docker-compose.prod.yml` so all three backend containers receive it, **or** set it on a
+   specific service's `environment:` block if it should not be global. There is no
+   `env_file:` any more — every backend var is forwarded from the SOPS-injected process env.
+4. Set the value in `.env.production` → `make secrets-encrypt` → commit the encrypted file →
+   `rm .env.production`.
 
 ---
 
@@ -343,8 +368,8 @@ git revert <bad-sha>          # or a range: git revert <old-sha>..<new-sha>
 git push                      # onto master
 ```
 
-Within ~2 min the timer runs `git pull --ff-only` → `make secrets-decrypt` →
-`make prod-deploy`, and the revert is live. Confirm it landed with step 3. If the revert
+Within ~2 min the timer runs `git pull --ff-only` → `make prod-deploy` (secrets injected
+in-memory via `sops exec-env`), and the revert is live. Confirm it landed with step 3. If the revert
 itself is urgent and you cannot wait for the cycle, also run the manual rebuild (step 4).
 
 ### 2. Stop the bleeding — pause the auto-pull timer  [clinic-0]
@@ -390,7 +415,7 @@ docker inspect --format '{{.Created}}' clinic_backend_api clinic_backend_schedul
 Timer paused or broken, or you cannot wait for the 2-min cycle:
 
 ```bash
-cd ~/clinic-backend && git pull --ff-only && make secrets-decrypt && make prod-deploy
+cd ~/clinic-backend && git pull --ff-only && make prod-deploy
 ```
 
 ### 5. Rolling back infra containers is a manual host op  [clinic-0]
@@ -401,8 +426,7 @@ backup** — are never touched by a deploy, so reverting a change to any of them
 operation on the host even after the code revert lands:
 
 ```bash
-COMPOSE="docker compose -f docker-compose.prod.yml --env-file .env.production"
-$COMPOSE build <service> && $COMPOSE up -d --force-recreate <service>
+make prod-run CMD='docker compose -f docker-compose.prod.yml build <service> && docker compose -f docker-compose.prod.yml up -d --force-recreate <service>'
 ```
 
 ### 6. When a code revert is NOT enough — restore from backup

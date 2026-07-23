@@ -39,7 +39,9 @@ auto-deploy.log. See [deploy.md → Rollback](deploy.md#rollback).
 
 ```bash
 cd ~/clinic-backend
-docker compose -f docker-compose.prod.yml --env-file .env.production ps
+# Compose interpolates the file (some vars are `${VAR:?required}`), so inject secrets:
+make prod-run CMD='docker compose -f docker-compose.prod.yml ps'
+# (or, no secrets needed: docker ps --filter label=com.docker.compose.project=clinic-backend)
 ```
 
 Expected — **10 containers**, all `Up`; `clinic_backend_scheduler` additionally `(healthy)`:
@@ -187,13 +189,16 @@ known broken; see `docs/dev/must-fix.md` M15.)
 ## 9. Postgres sanity counts
 
 ```bash
-cd ~/clinic-backend && source .env.production
+cd ~/clinic-backend
+# $DB_USER comes from the encrypted secrets, injected in-memory (no .env.production file):
+sops exec-env secrets.production.env bash -c '
 docker exec clinic_db_prod psql -U "$DB_USER" -d clinic -c \
   "SELECT (SELECT count(*) FROM vietmis_patients)        AS patients,
           (SELECT count(*) FROM vietmis_prescriptions)   AS prescriptions,
           (SELECT count(*) FROM miniapp_appointments)    AS appointments;"
 docker exec clinic_db_prod psql -U "$DB_USER" -d clinic -c \
   "SELECT job_name, ok, started_at FROM scheduler_run_log ORDER BY started_at DESC LIMIT 5;"
+'
 ```
 
 Expected: non-zero counts consistent with yesterday (after a restore: matching the
