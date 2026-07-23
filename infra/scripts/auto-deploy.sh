@@ -23,14 +23,18 @@
 # when a build runs longer than the cron interval.
 set -euo pipefail
 
-REPO=/home/deploy/clinic-backend
+# Resolve the repo root from this script's real path (follows the ~/.local/bin
+# symlink) so the deploy works under any user's home — no hardcoded /home/<user>,
+# which the history rewrite would otherwise mangle.
+SCRIPT=$(readlink -f "${BASH_SOURCE[0]}")
+REPO=$(cd -- "$(dirname -- "$SCRIPT")/../.." && pwd)
 BRANCH=master
 LOG=$REPO/logs/auto-deploy.log
 LOCK=/tmp/clinic-auto-deploy.lock
 
 # cron has a minimal PATH; pull in user-local binaries (sops, age) and standard tooling.
-export PATH=/home/deploy/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-export SOPS_AGE_KEY_FILE=/home/deploy/.config/sops/age/keys.txt
+export PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt"
 
 mkdir -p "$REPO/logs"
 exec >> "$LOG" 2>&1
