@@ -3,15 +3,20 @@
  *
  * A stale prescription (created >24h ago) NEVER sends a late exam-confirm, but the
  * revisit reminder must still fire if the (absolute) revisit date is still upcoming.
- * This proves all 5 rows of the matrix in handle-prescription-delivery.ts:
+ * This proves the stale × revisit matrix in handle-prescription-delivery.ts:
  *
  *   notifications | age    | revisit          | exam-confirm | return_reminder | status
  *   off           | —      | —                | no           | no              | skipped
  *   on            | fresh  | upcoming         | yes          | yes             | done
+ *   on            | fresh  | passed           | yes          | yes             | done
+ *   on            | fresh  | null             | yes (fallbk) | no              | done
+ *   on            | stale  | today (VN)       | NO           | YES             | skipped
  *   on            | stale  | upcoming         | NO           | YES             | skipped
  *   on            | stale  | passed           | no           | no              | skipped
  *   on            | stale  | null             | no           | no              | skipped
  *
+ * Boundary: "today (VN)" counts as upcoming (>= today midnight VN), so its reminder
+ * lands a day in the past and fires on the next outbox pass.
  * Plus: a stale+upcoming row whose reminder scheduling throws is marked 'failed'
  * (idempotent create makes the F4 re-drive safe; no message was sent).
  *
@@ -165,5 +170,51 @@ describe("prescription-delivery stale × revisit matrix", () => {
     expect(mockMarkFailed).toHaveBeenCalledTimes(1);
     expect(mockMarkSkipped).not.toHaveBeenCalled();
     expect(eventStatus["evt-001"]?.status).toBe("failed");
+  });
+
+  // ── Boundary + fresh-path coverage (review follow-ups) ─────────────────────
+
+  test("STALE + revisit today (VN) → counts as upcoming, reminder still scheduled", async () => {
+    // Same-day revisit: reminderDate = revisit − 1 day lands in the past, so the
+    // return_reminder is created with a past scheduled_at and fires on the next
+    // outbox pass (intended "fires immediately"). isRevisitUpcoming uses >= today
+    // VN midnight, so today must NOT be treated as already-passed.
+    dbState.prescRow = { effective_created_at: STALE, doctor_name: "BS Test" };
+    await handlePrescriptionDelivery(makeEvent({
+      payload: { next_exam_date_iso: new Date(Date.now()).toISOString() },
+    }));
+    expect(mockEnqueue).not.toHaveBeenCalled();                 // late exam-confirm denied
+    expect(mockCreateEvt).toHaveBeenCalledTimes(1);             // reminder still queued
+    expect(mockCreateEvt.mock.calls[0]![0]).toMatchObject({ eventType: "return_reminder" });
+    expect(mockMarkSkipped).toHaveBeenCalledWith("evt-001");
+    expect(mockMarkFailed).not.toHaveBeenCalled();
+    expect(eventStatus["evt-001"]?.status).toBe("skipped");
+  });
+
+  test("FRESH + revisit null → exam-confirm with fallback date, NO reminder, done", async () => {
+    // Not stale, so the exam-confirm goes out with the +N-day placeholder; the fake
+    // fallback date means no downstream return_reminder is scheduled.
+    dbState.prescRow = { effective_created_at: FRESH, doctor_name: "BS Test" };
+    await handlePrescriptionDelivery(makeEvent({ payload: { next_exam_date_iso: null } }));
+    expect(mockEnqueue).toHaveBeenCalledTimes(1);               // exam-confirm still sent
+    expect(mockMarkDone).toHaveBeenCalled();
+    expect(mockCreateEvt).not.toHaveBeenCalled();               // no reminder (fallback is fake)
+    expect(mockMarkSkipped).not.toHaveBeenCalled();
+    expect(eventStatus["evt-001"]?.status).toBe("done");
+  });
+
+  test("FRESH + revisit already passed → exam-confirm + reminder still scheduled, done", async () => {
+    // A real (non-fallback) revisit date exists, so even though it's in the past the
+    // handler enqueues the exam-confirm AND schedules the reminder (past scheduled_at
+    // → fires on the next outbox pass). Distinct from the STALE+passed full-skip row.
+    dbState.prescRow = { effective_created_at: FRESH, doctor_name: "BS Test" };
+    await handlePrescriptionDelivery(makeEvent({
+      payload: { next_exam_date_iso: new Date(Date.now() - 2 * DAY).toISOString() },
+    }));
+    expect(mockEnqueue).toHaveBeenCalledTimes(1);
+    expect(mockMarkDone).toHaveBeenCalled();
+    expect(mockCreateEvt).toHaveBeenCalledTimes(1);
+    expect(mockCreateEvt.mock.calls[0]![0]).toMatchObject({ eventType: "return_reminder" });
+    expect(eventStatus["evt-001"]?.status).toBe("done");
   });
 });
