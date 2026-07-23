@@ -6,7 +6,7 @@ or real patients. This is the "debug build": the **same release image** run with
 `BUILD_MODE=debug`.
 
 Files: [`docker-compose.dev.yml`](../../docker-compose.dev.yml),
-[`.env.example.dev`](../../.env.example.dev).
+[`.env.example`](../../.env.example) (the DEV OVERRIDES section).
 
 ## What it runs
 
@@ -41,7 +41,7 @@ command override (`npx tsx watch src/index-api.ts` / `src/index-scheduler.ts`).
 ## Run it
 
 ```bash
-cp .env.example.dev .env.dev            # then fill in the creds
+cp .env.example .env.dev                # then uncomment the DEV OVERRIDES block + fill creds
 docker compose --env-file .env.dev -f docker-compose.dev.yml up -d
 ```
 
