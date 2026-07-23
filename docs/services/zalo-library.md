@@ -47,10 +47,10 @@ refreshTokens(): Promise<void>
 
 invalidateCache(): void
 // → clears in-memory token cache (call on -201 auth error)
-
-readTemplates(): Promise<{ prescription, reminder, postCheckup }>
-// → reads ZBS template IDs from .secrets/zalo-templates.json
 ```
+
+ZBS template IDs are **not** read from a file — they are hardcoded as `TEMPLATE_ID` in
+`templates.ts` (post-registration constants); there is no `readTemplates()` function.
 
 ### `send.ts`
 
@@ -105,7 +105,8 @@ Dynamic tokens from `.secrets/zalo-tokens.json` (managed by `auth.ts`):
 - Access token (25h validity, auto-refreshed)
 - Refresh token (3 months, single-use, rotates on each refresh)
 
-Template IDs from `.secrets/zalo-templates.json` (managed by `zalo-zbs-template.ts` script).
+Template IDs are hardcoded as `TEMPLATE_ID` constants in `shared/zalo/templates.ts`
+(post-registration) — not read from any file.
 
 ---
 
@@ -141,7 +142,8 @@ For full Zalo ZBS (Zalo Business Solutions) API documentation — template types
 
 - **Never import** from `services/` — this is a library, not a service.
 - Every outbound message **must** be logged to `zalo_messages` before returning.
-- On delivery failure, throw `ZaloDeliveryError` — callers decide whether to retry.
+- On delivery failure, throw `ZaloApiError` (there is no `ZaloDeliveryError`) — callers
+  decide whether to retry (`isRetryable` / the `delivery` category getter).
 
 ---
 

@@ -179,9 +179,11 @@ Actions without an npm shortcut (e.g. `integrity-check`) run directly:
   `syncOnePatient` / `syncOnePrescription` from `single.ts`.
 - `cron-daily-maintenance` (02:00 VN) and `cron-medicines-sync` (04:00 VN) consume
   `integrity-check.ts` / `medicines.ts`.
-- **Planned replacement path:** the browser-free `services/vietmis-http/` client
-  ([vietmis-http.md](vietmis-http.md)) is built and parity-verified but not yet wired —
-  the scheduler still drives Playwright for all jobs (see `docs/dev/must-fix.md` G8).
+- **HTTP ingestion path (wired):** the browser-free `services/vietmis-http/` client
+  ([vietmis-http.md](vietmis-http.md)) is now the path of record for
+  `cron-incremental-prescription-refresh` (data over HTTP; Chromium launches lazily only
+  for image/file downloads), and drives the from-scratch `http-bootstrap` crawl. Playwright
+  remains for the heavy sweeps (`cron-daily-maintenance`, `cron-medicines-sync`).
 
 ---
 

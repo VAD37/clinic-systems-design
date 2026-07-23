@@ -1,6 +1,6 @@
 ---
 name: scheduler-service
-description: Service contract for the scheduler container — the 6 real cron jobs, run-log audit chain, startup recovery, liveness/autoheal, and the crawler lock machinery behind the 33-day outage.
+description: Service contract for the scheduler container — the 10 real cron jobs, run-log audit chain, startup recovery, liveness/autoheal, and the crawler lock machinery behind the 33-day outage.
 ---
 
 # scheduler — Status: CURRENT (verified 2026-07-21)
@@ -39,7 +39,7 @@ access token expires within ~25 h.
 1. **Boot** (`index-scheduler.ts:81-128`): `ensureBucket()` (MinIO, non-fatal) →
    `refreshTokens()` — failure is `error`-level and recorded as a failed
    `cron-zalo-token-refresh` run — → `startCronScheduler()`.
-2. **Job registration** (`scheduler.ts:218-385`): six jobs (table below). Each tick:
+2. **Job registration** (`scheduler.ts:218-385`): ten jobs (table below). Each tick:
    `tryAcquireCrawler`/`tryAcquire` (skip + info log if held) → `runService(name, body)`
    (`shared/runner.ts` — catches everything, returns `{ok, durationMs, error}`) →
    `insertSchedulerRun(...)` → `.finally(releaseJob)`.
@@ -61,16 +61,20 @@ access token expires within ~25 h.
 6. **Other endpoints:** `GET /health` returns `uptimeSeconds` (feeds the api-side
    `daily-reset` check); `GET /health/zalo-token` returns 503 when < 2 h to expiry.
 
-### The 6 jobs (schedules in UTC; VN derivation in [../operations/conventions.md](../operations/conventions.md))
+### The 10 jobs (schedules in UTC; VN derivation in [../operations/conventions.md](../operations/conventions.md))
 
 | Job | Cadence | Delegates to | Observed duration |
 |---|---|---|---|
 | `cron-daily-maintenance` | `0 19 * * *` (02:00 VN) | `daily-maintenance.ts` — 6-phase sweep incl. `runIntegrityCheck` | ~17 min |
 | `cron-medicines-sync` | `0 21 * * *` (04:00 VN) | `crawler/medicines.ts` | ~1.3 min |
-| `cron-incremental-prescription-refresh` | `setInterval` 5 min | `incremental-prescription-refresh.ts` (drain → activity check → scan ≤ 10 pages/≤ 50 patients → create + fire `prescription_delivery`) | ~35 s |
-| `cron-reminder-check` | `*/5 * * * *` | `workflows/run-workflow.ts:runPendingReturnReminders` | seconds |
-| `cron-post-exam-check` | `*/5 * * * *` | `workflows/run-workflow.ts:runPendingPostCheckups` | seconds |
+| `cron-incremental-prescription-refresh` | `setInterval` 5 min | `incremental-prescription-refresh.ts` (drain → activity check → scan ≤ 10 pages/≤ 50 patients → create `prescription_delivery`, handler enqueues to outbox) | ~35 s |
+| `cron-reminder-check` | `*/5 * * * *` | `workflows/run-workflow.ts:runPendingReturnReminders` (enqueues to outbox) | seconds |
+| `cron-post-exam-check` | `*/5 * * * *` | `workflows/run-workflow.ts:runPendingPostCheckups` (enqueues to outbox) | seconds |
 | `cron-zalo-token-refresh` | `0 */4 * * *` + boot | `shared/zalo/auth.ts:refreshTokens` | seconds |
+| `cron-reconciler` | `setInterval` 30 min | re-derives missing `prescription_delivery` events from DB state (`reconcile_watermark` seeded to deploy time) | seconds |
+| `cron-tags-rebuild` | `0 20 * * *` (03:00 VN) | rebuilds `clients.tags` from `patient_workflow_events` | seconds |
+| `cron-outbox-worker` | `setInterval` ~15 s | `services/delivery/worker.ts` — drains `outbox_messages` via `FOR UPDATE SKIP LOCKED`, sends with retry/backoff, dead-letters after `OUTBOX_MAX_ATTEMPTS`; `notifications_enabled` gate at drain time | seconds |
+| `cron-outbox-reaper` | `setInterval` ~1 min | reclaims outbox rows stuck `in-flight` back to `pending` | seconds |
 
 ## DATA IN / OUT
 
@@ -80,6 +84,8 @@ access token expires within ~25 h.
 | run audit (read) | `SchedulerRunLog`, `JobName` | `shared/schema.ts:480,495` |
 | job summaries | `IncrementalPrescriptionRefreshSummary` (and per-job result objects) into `scheduler_run_log.summary` JSONB | `incremental-prescription-refresh.ts:43` |
 | workflow events (via incremental refresh) | `PatientWorkflowEventInsert` → `patient_workflow_events` | `shared/schema.ts:476` |
+| outbox (enqueue via handlers; drain via `cron-outbox-worker`/`cron-outbox-reaper`) | `OutboxMessageInsert` → `outbox_messages` | `shared/schema.ts` |
+| reconcile watermark (read/write by `cron-reconciler`) | `reconcile_watermark` | `db/schema.sql` |
 | Zalo tokens | `.secrets/zalo-tokens.json` (file, sole writer) | `shared/zalo/auth.ts` |
 | crawled data | `Crawler*` structs → `services/crawler` → `db-sync` → `vietmis_*` tables | `shared/schema.ts` |
 

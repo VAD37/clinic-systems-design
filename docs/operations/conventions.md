@@ -21,12 +21,15 @@ so every VN↔UTC conversion is a fixed `−7h`:
 
 | Where | Expression (UTC) | VN meaning | Source |
 |---|---|---|---|
-| `cron-daily-maintenance` | `0 19 * * *` | 02:00 VN | `scheduler.ts:80` |
-| `cron-medicines-sync` | `0 21 * * *` | 04:00 VN | `scheduler.ts:81` |
-| `cron-reminder-check` / `cron-post-exam-check` | `*/5 * * * *` | every 5 min (TZ-free) | `scheduler.ts:82-83` |
-| `cron-zalo-token-refresh` | `0 */4 * * *` | every 4 h (TZ-free) | `scheduler.ts:84` |
-| incremental prescription refresh | `setInterval` 5 min (not cron) | every 5 min | `scheduler.ts:85` |
-| daily health report (in `backend-api`) | `0 0 * * *` | 07:00 VN | `index-api.ts:668` |
+| `cron-daily-maintenance` | `0 19 * * *` | 02:00 VN | `scheduler.ts:85` |
+| `cron-medicines-sync` | `0 21 * * *` | 04:00 VN | `scheduler.ts:86` |
+| `cron-reminder-check` / `cron-post-exam-check` | `*/5 * * * *` | every 5 min (TZ-free) | `scheduler.ts:87-88` |
+| `cron-zalo-token-refresh` | `0 */4 * * *` | every 4 h (TZ-free) | `scheduler.ts:89` |
+| incremental prescription refresh | `setInterval` 5 min (not cron) | every 5 min | `scheduler.ts:90` |
+| `cron-tags-rebuild` | `0 20 * * *` | 03:00 VN | `scheduler.ts:91` |
+| `cron-reconciler` | every 30 min (TZ-free) | every 30 min | `scheduler.ts:92` |
+| health report / alert cron (in `backend-api`) | `*/15 * * * *` | every 15 min (TZ-free) | `index-api.ts:685` |
+| business digest (in `backend-api`) | `0 0 * * *` | 07:00 VN | `index-api.ts:701` |
 | scheduler hygiene-restart window | `vnHour === 0` computed as `UTC now + 7h` | 00:00–00:59 VN | `index-scheduler.ts:65` |
 
 **The one exception:** the `clinic_backup` container sets `TZ=Asia/Ho_Chi_Minh` in its
@@ -81,7 +84,7 @@ honest, because `grep -c ERROR app.log` is the only filter an operator has.
 | **Test seeds** | `BN99…` / `DT99…` | Integration tests (`clinic_test` DB) use the 99-prefix so they can never collide with real vietmis codes |
 | Internal row ids | UUIDv7, app-generated | `clients.id`, `patient_workflows.id`, `patient_workflow_events.id`, `miniapp_appointments.id` — generated with `uuid` v7 in app code, never by the DB |
 | Zalo user id | opaque string | OA-scoped `getUserInfo().id`; **soft-auth synthetics** in `miniapp_appointments.zalo_user_id`: `unverified:<sha256(token)/32>` (stable per session) and `anon:<uuidv7>` (per request) are expected values, not corruption ([troubleshooting.md](troubleshooting.md)) |
-| Job names | `cron-*` literals | The `JobName` union in `shared/schema.ts:495-506` — note it still carries retired names (`cron-sync-patients`, `cron-admin-digest`, `crawler-*`); only the six in [architecture/overview.md](../architecture/overview.md) are registered today |
+| Job names | `cron-*` literals | The `JobName` union in `shared/schema.ts:550-561` — note it still carries retired names (`cron-sync-patients`, `cron-admin-digest`); the 10 jobs in [architecture/overview.md](../architecture/overview.md) (including `cron-reconciler`, `cron-tags-rebuild`, and the `cron-outbox-worker` / `cron-outbox-reaper` interval workers) are registered today |
 | Event types | plain TEXT | `prescription_delivery` / `return_reminder` / `post_checkup`. Legacy `appointment_reminder` rows exist and are still drained (`run-workflow.ts:99-103`); schema comments naming `appointment_reminder` are the stale spelling (audit DATA-10) |
 
 All IDs are plain `string` at the type level — nothing stops a `BN` code being passed

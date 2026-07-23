@@ -63,7 +63,7 @@ Reachable (loopback by default):
 
 - The `dev` target does **not** bundle Playwright/Chromium, so the browser
   crawler jobs will not run in this stack. Use the HTTP-only bootstrap
-  (`npm run crawler -- --action=http-bootstrap`, stub S4) for ingestion —
+  (`npm run crawler:http-bootstrap`, stub S4) for ingestion —
   it also downloads patient images + attached files to MinIO over HTTP
   (`syncPatientFilesHttp`), so the MinIO round-trip is fully exercised without a
   browser.

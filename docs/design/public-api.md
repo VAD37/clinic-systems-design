@@ -101,9 +101,9 @@ Request-body validation here is already the codebase's exemplar and is **kept**:
   `ON CONFLICT (zalo_user_id, date) DO UPDATE` (`:567`) makes a re-submit for the same day
   idempotent (fields updated, confirmation number preserved). Response is `201` with the
   confirmation id.
-- **Durable side-effects (target).** The booking-confirmation send (`:620`) and admin notify
-  (`:634`) stop being fire-and-forget. They become **`OutboundMessage` envelopes written as
-  `outbox_messages` rows inside the same transaction as the appointment insert**
+- **Durable side-effects (shipped 2026-07-23).** The booking-confirmation send and admin notify
+  are no longer fire-and-forget: they are **`OutboundMessage` envelopes written as
+  `outbox_messages` rows inside the same transaction as the appointment insert** (`index-api.ts:639`)
   ([`readme.md` §5.4](readme.md#54-transactional-outbox-system-4)); System 4
   ([`delivery-and-outbox.md`](delivery-and-outbox.md)) claims and delivers them at-least-once
   with backoff and dead-lettering. The confirm send stays on the **phone path** (`zaloId: null`)
@@ -165,7 +165,7 @@ boundary schemas (System 2) and structured logging (System 7).
 
 | Today | Target |
 |---|---|
-| Confirm + admin notify `void…catch(log)` after `201` (REQ-1) | `outbox_messages` row in the booking transaction; System 4 delivers |
+| **Shipped 2026-07-23** — confirm + admin notify enqueued as `outbox_messages` in the booking txn (`index-api.ts:639`, REQ-1 resolved) | `outbox_messages` row in the booking transaction; System 4 delivers |
 | Contact/phone writes fire-and-forget (REQ-2) | Outbox intent or await-and-record |
 | Graph profile `as ZaloGraphProfile`, only `.error` checked (DATA-3) | `parseZaloProfile(unknown)` before it becomes a `ZaloUserId` |
 | Redis blob `as ClinicPublicData` + silent `catch{return null}` (DATA-4) | Validate on read; poison → miss + log |

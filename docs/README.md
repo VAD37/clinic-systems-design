@@ -10,6 +10,12 @@ of record, not yet built) · **HISTORICAL** (point-in-time record, kept for refe
 "Last verified" = date the content was checked against source/prod; *unverified* = listed
 but not re-checked during the 2026-07-21 cleanup.
 
+> **2026-07-23 staleness pass:** corrected docs that predated the transactional-outbox /
+> delivery-worker / reconciler / tags-rebuild system and the `vietmis-http` crawler wiring
+> (send model, 6→10 scheduler jobs, health-cron cadence, template IDs), plus dead command /
+> host / `make`-target references. Registers (`dev/must-fix.md`, `dev/audit.md`) carry
+> `[RESOLVED 2026-07-23]` stamps rather than deletions.
+
 ## operations/ — operator-facing current truth
 
 | Path | Purpose | Status | Last verified |
@@ -41,9 +47,9 @@ but not re-checked during the 2026-07-21 cleanup.
 | `services/crawler.md` | Migration/refresh orchestrator — the only vietmis-crawler ↔ db-sync bridge | CURRENT | 2026-07-21 |
 | `services/db-sync.md` | Pure DB write layer (typed structs → Postgres/MinIO/NocoDB) | CURRENT | 2026-07-21 (file map only) |
 | `services/healthcheck.md` | Daily health report + alerting (runs inside backend-api) | CURRENT | 2026-07-21 |
-| `services/scheduler.md` | The 6 real cron jobs, run-log chain, stale recovery, liveness/autoheal, crawler lock — full rewrite from source | CURRENT | 2026-07-21 |
+| `services/scheduler.md` | The 8 real cron jobs + 2 outbox interval workers, run-log chain, stale recovery, liveness/autoheal, crawler lock — full rewrite from source | CURRENT | 2026-07-21 |
 | `services/vietmis-crawler.md` | Pure Playwright scraper contract for clinic.vietmis.vn | CURRENT | 2026-07-21 (file map only) |
-| `services/vietmis-http.md` | Browser-free HTTP client for vietmis — built, parity-verified, **not yet wired** | CURRENT | 2026-07-21 |
+| `services/vietmis-http.md` | Browser-free HTTP client for vietmis — built, parity-verified, wired as the path of record for `cron-incremental-prescription-refresh` (Chromium lazy-only for downloads) | CURRENT | 2026-07-21 |
 | `services/workflows.md` | Patient 3-stage message cycle over `patient_workflow_events`, gate semantics — full rewrite from source | CURRENT | 2026-07-21 |
 | `services/zalo-library.md` | Shared Zalo OA/ZBS API client library (auth, send, errors, templates) | CURRENT | 2026-07-21 |
 | `services/zalo-webhook.md` | Inbound OA webhook — **service DISABLED in prod** (`profiles: [disabled]`) | CURRENT | 2026-07-21 |
@@ -55,6 +61,7 @@ but not re-checked during the 2026-07-21 cleanup.
 | `design/readme.md` | Target architecture index: 8 systems, goals, shared contracts | TARGET-DESIGN | — |
 | `design/data-and-contracts.md` | System 2: schema of record, branded IDs, error taxonomy, outbox/event DDL | TARGET-DESIGN | — |
 | `design/delivery-and-outbox.md` | System 4: transactional outbox + durable delivery worker | TARGET-DESIGN | — |
+| `design/drift.md` | Design↔code drift matrix — per-mechanism status (implemented / partial / absent / code-ahead) with file:line evidence; the meta-doc reconciling target design against current code | CURRENT | — |
 | `design/inbound-webhook.md` | System 6: OA webhook target design (service currently disabled) | TARGET-DESIGN | — |
 | `design/ingestion-crawler.md` | System 1: crawler ingestion design (stale vs vietmis-http — must-fix G8/R9) | TARGET-DESIGN | — |
 | `design/observability.md` | System 7: logs/metrics/health/alerting design | TARGET-DESIGN | — |

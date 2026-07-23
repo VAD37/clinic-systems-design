@@ -27,9 +27,13 @@ vietmis-crawler/ → typed structs  →  crawler/  →  db-sync/
 |---|---|
 | [index.ts](index.ts) | CLI entry point — parses `--action=`, dispatches to modules |
 | [single.ts](single.ts) | Per-patient + per-prescription sync pipeline with change detection |
+| [http-bootstrap.ts](http-bootstrap.ts) | HTTP-only "crawl from the beginning" — discovers patients + prescriptions by draining the vietmis list over HTTP, no browser |
 | [migration.ts](migration.ts) | One-time full migration (`runMigratePatients`, `runMigratePrescriptions`) |
 | [refresh.ts](refresh.ts) | Incremental refresh (`runRefreshPatients`, `runRefreshPrescriptions`, `runFullRefresh`) |
-| [integrity-check.ts](integrity-check.ts) | Weekly gap checker (`runIntegrityCheck`) |
+| [medicines.ts](medicines.ts) | Medicines catalog scrape → DB upsert orchestrator |
+| [patient-freshness.ts](patient-freshness.ts) | Detect create/exam-date mismatches between vietmis list rows and the DB snapshot |
+| [patient-image-sync.ts](patient-image-sync.ts) | Patient profile image download + MinIO sync helper |
+| [integrity-check.ts](integrity-check.ts) | Gap checker (`runIntegrityCheck`) — runs inside `cron-daily-maintenance` |
 
 ---
 
@@ -84,7 +88,7 @@ Daily cron runs two passes (idempotent — safe to re-run):
 
 ## Integrity check (`integrity-check.ts`)
 
-Weekly. Loads ALL codes from vietmis (full pagination) — may take several minutes.
+Loads ALL codes from vietmis (full pagination) — may take several minutes.
 
 ```
 runIntegrityCheck(page, ctx):
@@ -98,20 +102,29 @@ runIntegrityCheck(page, ctx):
   8. syncOnePrescription for each missing
 ```
 
-Schedule: weekly Sunday 03:00 VN (hardcoded in scheduler.ts — TODO: move to clinic_config).
+Schedule: no separate weekly/Sunday cron exists. `runIntegrityCheck` runs **inside** `cron-daily-maintenance` (daily 02:00 VN), invoked from [../scheduler/daily-maintenance.ts](../scheduler/daily-maintenance.ts). Cadence is code-only — edit `scheduler.ts` + redeploy to change.
 
 ---
 
 ## CLI actions (`index.ts`)
 
 ```bash
-npm run migrate -- --action=migrate-patients [--limit=N] [--codes=BN...]
-npm run migrate -- --action=migrate-prescriptions [--limit=N]
-npm run migrate -- --action=refresh-patients [--days=N]
-npm run migrate -- --action=refresh-prescriptions
-npm run migrate -- --action=full-refresh [--days=N]
-npm run migrate -- --action=integrity-check
+# Named shortcuts (backend/package.json) — all wrap crawler/index.ts:
+npm run migrate:patients          # --action=migrate-patients
+npm run migrate:prescriptions     # --action=migrate-prescriptions
+npm run refresh:patients          # --action=refresh-patients
+npm run refresh:prescriptions     # --action=refresh-prescriptions
+npm run refresh:full              # --action=full-refresh
+npm run crawler:http-bootstrap    # --action=http-bootstrap (HTTP-only, no browser)
+
+# Pass flags by appending after `--`:
+npm run migrate:patients -- --limit=N --codes=BN...
+
+# Actions with no shortcut (e.g. integrity-check) — invoke crawler/index.ts directly:
+npx tsx src/services/crawler/index.ts --action=integrity-check
 ```
+
+There is no `npm run migrate` script. `npm run crawler` runs **vietmis-crawler/index.ts** (debug/discovery actions only) — it does **not** dispatch migrate/refresh/integrity actions.
 
 ---
 

@@ -33,7 +33,7 @@ timers or send messages; it defines the *shapes* and *guarantees* those systems 
 | `clients` | Ingestion, API | Patient identity + derived `tags` fast-scan cache |
 | `vietmis_patients` / `_prescriptions` / `_medicines` / `_files` | Ingestion | Scraped clinical records (idempotent upserts) |
 | `patient_workflow_events` | Workflow | Per-patient state machine rows (+ `claimed_at`, `claimed_by`, `last_error` — claim fields only, no retry columns) |
-| `outbox_messages` *(new)* | Workflow, API, Webhook (producers) / Delivery (consumer) | Durable outbound intent — and the **only** retry/backoff/dead-letter machinery (fixes DEL-2/5, REQ-1) |
+| `outbox_messages` *(shipped 2026-07-23)* | Workflow, API, Webhook (producers) / Delivery (consumer) | Durable outbound intent — and the **only** retry/backoff/dead-letter machinery (fixes DEL-2/5, REQ-1) |
 | `workflow_state` *(new)* | Workflow | Key-value singletons — `reconcile_watermark` bounds the reconciler backfill |
 | `admin_commands` *(new)* | Webhook (producer) / Scheduler (executor) | Durable admin command queue (sketch in [inbound-webhook.md](inbound-webhook.md)) |
 | `health_state` *(new)* | Observability | Persisted per-dimension health state for transition-only alerting |
@@ -156,7 +156,7 @@ TypeScript (`strict`), `pg`, **`zod`** (new — boundary schemas + derived types
 | pg codes discarded (`db/client.ts:47`) | `AppError{kind:"db",code}` |
 | `null`/`throw` mixed for failure | `Result<T>` + `AppError` |
 | Event status UPDATE-in-place | `+claimed_at/claimed_by/last_error`; per-attempt history in `zalo_messages` |
-| No outbox; fire-and-forget sends | `outbox_messages` (§5.4) |
+| `outbox_messages` shipped (2026-07-23) — producers write intent in-txn | `outbox_messages` (§5.4) |
 | No validation library | `zod` for external boundaries |
 
 **Cross-refs:** every other design doc points here for its contracts. Defects removed:

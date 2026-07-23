@@ -74,7 +74,6 @@ The sequential suffix is **currently 3 digits** (001–999 per day), giving **9 
 | `page-helpers.ts` | ASP.NET `ucDMDataManager2` controls: pagination, page-size dropdown, date filter |
 | `intercept.ts` | XHR/fetch response capture — waits for a URL pattern during a trigger action |
 | `xlsx-writer.ts` | Writes `exports/{name}.xlsx` with a Data sheet + Metadata sheet |
-| `minio-client.ts` | MinIO S3-compatible upload singleton — upload files, buffers, check existence |
 
 ### Data scrapers
 
@@ -236,8 +235,9 @@ Orchestration is in crawler/ (separate service):
 
 Targets: `parse-utils.ts` and any `toDbInsert()` transform function.
 
-Setup: `npm install -D vitest` + add `"test": "vitest run"` to `backend/package.json`.
-Test files: `__tests__/{module}.test.ts` next to the source file.
+Vitest is already configured — named projects in `backend/vitest.config.ts`, tests under
+`backend/tests/` (not `__tests__/` next to source). No `npm install -D vitest` step and no
+per-file test script to add; run the appropriate project (see below).
 
 Rule: write the test **before** writing or changing the function.
 
@@ -262,16 +262,17 @@ Files: `integration/run-*.ts` + `integration/*.expected.ts`
 - `.expected.ts` files use `Partial<T>` typed against `shared/schema.ts` — compile error if a field is renamed
 - Test runner prints `PASS ✓` / `FAIL ✗` per field; exits 1 on any failure
 
+Tests run through the named vitest projects (`backend/vitest.config.ts`) — there are no
+per-scenario `test:crawler:*` / `test:db:*` / `migrate:test:*` scripts:
+
 ```bash
 cd backend
-npm run test:infra                      # DB + MinIO reachable
-npm run test:crawler:fields             # log createdDateRaw + lastExamDateRaw for BN260225002 (no DB)
-npm run test:crawler:sort               # patient list sort by Ngày tạo
-npm run test:crawler:pagination         # pagination counts
-npm run test:db:refresh                 # DB upsert COALESCE behavior for BN260225002
-npm run migrate:test:40                 # 40 patients end-to-end
-npm run test:crawler:prescription       # scrape + DB write for DT260225004 (cleans up)
-npm run test:crawler:prescriptions:40   # 40 prescriptions → DB (keeps rows)
+npm test                  # unit only (no infra)
+npm run test:integration  # DB paths against clinic_test (needs Postgres)
+npm run test:workflows    # workflow runners against clinic_test
+npm run test:crawler      # browser-backed crawler integration (long timeout)
+npm run test:zalo         # Zalo library
+npm run test:all          # unit + integration + workflows + crawler
 ```
 
 ### Test coverage matrix
@@ -304,12 +305,14 @@ npm run crawler -- --action=debug-presc-details --codes=DT260225004
 npm run crawler -- --action=debug-inspect [--path=/_a1_...]
 npm run crawler -- --action=snapshot-activities
 
-# Migration / refresh (crawler service):
-npm run migrate -- --action=migrate-patients [--limit=N] [--codes=BN...]
-npm run migrate -- --action=migrate-prescriptions [--limit=N]
-npm run migrate -- --action=refresh-patients [--days=N]
-npm run migrate -- --action=full-refresh [--days=N]
-npm run migrate -- --action=integrity-check
+# Migration / refresh (crawler service) — there is no `npm run migrate` script;
+# use the shortcuts or the generic `crawler -- --action=<...>` form:
+npm run migrate:patients          # = crawler -- --action=migrate-patients
+npm run migrate:prescriptions     # = crawler -- --action=migrate-prescriptions
+npm run migrate:medicines         # = crawler -- --action=migrate-medicines
+npm run crawler -- --action=refresh-patients [--days=N]
+npm run crawler -- --action=full-refresh [--days=N]
+npm run crawler -- --action=integrity-check
 ```
 
 ---
@@ -322,17 +325,23 @@ These rules apply to any code that prepares or sends Zalo messages based on pati
 Nurses may update prescription notes, diagnosis, or medicines for up to 30 minutes after an examination.
 Never send Zalo messages based on data written less than 30 minutes ago. Use `last_synced_at` or `created_at_unix` to check age before scheduling a message.
 
-**Primary source — always Playwright:**
-Before preparing any outbound Zalo message (single or batch), re-scrape the patient programmatically via `scrapePatientProfile()` + `scrapePrescDetailTyped()`. This guarantees the freshest diagnosis, medicines, and doctor notes.
+**Primary source — the DB (`vietmis_prescriptions`):**
+The production send path reads prescription/patient data from `vietmis_prescriptions` /
+`vietmis_patients` in Postgres — it does **not** re-scrape via Playwright before every send.
+Ingestion keeps those rows fresh over HTTP (`services/vietmis-http`, wired into
+`cron-incremental-prescription-refresh`); Chromium is no longer on the pre-send path. The
+old "always re-scrape with `scrapePatientProfile()` before each send" rule is obsolete.
 
-**DB is fallback only:**
-`vietmis_patients` / `vietmis_prescriptions` are cached copies. Use them only when the crawler is unavailable, building a preview/dry-run, or doing quick lookups where stale data is acceptable. Never use DB data as the sole source for a real outbound Zalo message.
+**Freshness is enforced on the ingested rows, not by re-scraping:**
+Rely on `last_synced_at` / `created_at_unix` on the DB row to apply the 30-minute safety
+window above; a stale row is a data-freshness problem for ingestion to fix, not a reason to
+launch a browser at send time.
 
 **Batch send pattern:**
 1. Collect patient codes for the batch
-2. For each: re-run Playwright scrape
+2. For each: read the current `vietmis_prescriptions` / `vietmis_patients` row from the DB
 3. Check `created_at_unix` of each prescription — skip if < 30 min old
-4. Send only after freshness check passes
+4. Send only after the freshness check passes
 
 ---
 
@@ -345,12 +354,8 @@ npm run report:db -- --patient=BN260225002        # DB read single patient
 npm run report:db -- --limit=10                   # DB read first 10 patients
 ```
 
-Make shortcuts:
-```bash
-make report-patient BN=BN260225002    # live Playwright
-make report-db                         # all patients from DB
-make report-db BN=BN260225002         # single patient from DB
-```
+(The Makefile is infra-only — there are no `make report-patient` / `make report-db`
+targets. Use the `npm run report:patient` / `npm run report:db` commands above.)
 
 ---
 

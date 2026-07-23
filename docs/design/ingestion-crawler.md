@@ -44,17 +44,17 @@ decision about what to do with a new record (System 3), or anything Zalo.
 
 | Job | Cadence | What it scrapes | Delegates to |
 |---|---|---|---|
-| `cron-incremental-prescription-refresh` | every 5 min | activity-gated new/changed prescriptions (list → detail) | **Target:** `vietmis-http` `VietmisClient` (activity feed, list pagination, detail — all over `fetch`) → `db-sync/upsert-prescriptions.ts`. Today: `crawler/single.ts` (Playwright). |
+| `cron-incremental-prescription-refresh` | every 5 min | activity-gated new/changed prescriptions (list → detail) | `vietmis-http` `VietmisClient` (activity feed, list pagination, detail — all over `fetch`) → `db-sync/upsert-prescriptions.ts`. **Landed 2026-07-23** — the incremental cron uses the HTTP client; Chromium is lazy-only and no longer boots on the 5-min path. |
 | `cron-daily-maintenance` | daily 02:00 VN | patient sweep + DB repair + gap detection (missing BN/DT codes) | `crawler/refresh.ts`, `crawler/integrity-check.ts` (Playwright — until HTTP equivalents exist) |
 | `cron-medicines-sync` | daily 04:00 VN | medicines catalog (list → detail) | `crawler/medicines.ts` → `db-sync` (Playwright — until an HTTP list parser exists) |
 | CLI migrations — `migrate:patients` / `migrate:prescriptions` / `migrate:medicines`, `refresh:*` | on demand | full backfill / bounded re-scrape | `services/crawler/index.ts` |
 
-**The migration step that matters:** wire `cron-incremental-prescription-refresh` to
-`createVietmisClient()` — activity check, list pagination, and prescription detail are already
-supported over HTTP — so the every-5-min heartbeat stops booting Chromium (~288 launches/day
-today, the dominant scheduler-RAM spike). **Chromium comes off the 5-min path**; it remains
-only on the two nightly jobs and the image/attachment download path, and can leave the
-scheduler image entirely once those grow HTTP equivalents.
+**The migration step that mattered — now done (2026-07-23):** `cron-incremental-prescription-refresh`
+is wired to `createVietmisClient()` — activity check, list pagination, and prescription detail
+run over HTTP — so the every-5-min heartbeat no longer boots Chromium (previously ~288
+launches/day, the dominant scheduler-RAM spike). **Chromium is off the 5-min path** and now
+boots lazily only; it remains only on the two nightly jobs and the image/attachment download
+path, and can leave the scheduler image entirely once those grow HTTP equivalents.
 
 ## Inputs (what it receives, from whom, contract)
 
@@ -180,7 +180,7 @@ shared with System 2.
 | Today | Target |
 |---|---|
 | Three-layer boundary (`vietmis-crawler` pure Playwright · `crawler` sole bridge · `db-sync` pure SQL) — a real strength | Keep the layering; acquisition moves to `vietmis-http` (fetch), reusing the `vietmis-crawler` pure parsers as the parse layer |
-| Every crawl job boots Chromium; `vietmis-http` built + parity-verified but **unwired** | `VietmisClient` is the path of record; incremental refresh HTTP-only, Chromium off the 5-min path |
+| **Landed 2026-07-23** — `vietmis-http` is wired as the path of record on the incremental refresh; Chromium is off the 5-min path and boots lazily only (nightly jobs still Playwright) | `VietmisClient` is the path of record; incremental refresh HTTP-only, Chromium off the 5-min path |
 | Login failure indistinguishable from a wedged crawl | Distinct login-failure health dimension; 2 consecutive fails ⇒ `down` |
 | An empty scrape result counts as a green run | Volume floor: no new DTs in 48 h of clinic working days ⇒ `down` |
 | DOM `as`-asserted onto `Crawler*` structs; `activities.ts` returns `any[]` (DATA-2) | `parse*(unknown): Result<T>` per struct, zod-backed |

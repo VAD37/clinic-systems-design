@@ -1,3 +1,12 @@
+<!--
+NOTE: This README is the upstream **ZaUI-Doctor template boilerplate**, kept as-is for
+reference. It does NOT describe this app's live configuration. The actual app config
+(title "Phòng Khám BS Xuân", oaID, etc.) lives in `miniapp/app-config.json`, and the
+theme lives in `miniapp/src/css/app.scss` (blue `--primary: #2563eb`, not the template's
+teal `#00abbb`). The "Customization" section below shows upstream template values, not
+this app's live values.
+-->
+
 # ZaUI Doctor
 
 <p style="display: flex; flex-wrap: wrap; gap: 4px">

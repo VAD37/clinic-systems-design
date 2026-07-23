@@ -54,19 +54,25 @@ Raw text columns (`*_raw`) in vietmis tables are **unchanged** -- they're audit 
 
 ## How to Run
 
-### For existing databases
+> **HISTORICAL — no longer runnable.** The timestamptz migration has already been
+> applied to all databases, and the one-shot migration script (`src/db/migrate-timestamptz.ts`)
+> has been **deleted** from the repo. The commands below are kept only as a record of how the
+> migration was performed; they will not run today. New databases get TIMESTAMPTZ directly from
+> `schema.sql` (see "For new databases" below).
+
+### For existing databases (historical)
 
 ```bash
 cd backend
 
 # Dry run (shows what will change)
-tsx --env-file=../.env src/db/migrate-timestamptz.ts
+tsx --env-file=../.env.dev src/db/migrate-timestamptz.ts
 
 # Execute migration
-tsx --env-file=../.env src/db/migrate-timestamptz.ts --confirm
+tsx --env-file=../.env.dev src/db/migrate-timestamptz.ts --confirm
 
 # Recreate the view (safe to re-run)
-tsx --env-file=../.env src/db/init.ts
+tsx --env-file=../.env.dev src/db/init.ts
 ```
 
 ### For new databases
@@ -85,5 +91,5 @@ Just run `npm run db:init` -- the schema.sql already uses TIMESTAMPTZ.
 No automated rollback script provided. Take a database backup before running the migration:
 
 ```bash
-pg_dump -h localhost -U clinic clinic_prod > backup_pre_timestamptz.sql
+pg_dump -h localhost -U clinic clinic > backup_pre_timestamptz.sql
 ```

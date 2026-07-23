@@ -277,7 +277,8 @@ should be an `as`.
 ### 4.5 The docs lie too (same disease, different surface)
 
 Single-source-of-truth erodes without enforcement. Live drift already exists:
-`architecture.md:82-88` lists cron jobs (`cron-sync-patients`, `cron-poll-new-patients`)
+`architecture.md:82-88` (note: `architecture.md` was later deleted/superseded by
+`docs/architecture/overview.md`) lists cron jobs (`cron-sync-patients`, `cron-poll-new-patients`)
 and DB toggles that **no longer exist** — the live scheduler runs different job names with
 no DB override (`services/scheduler/AGENTS.md`, `CLAUDE.md`). `healthcheck/probes.ts:23`
 notes the schema comment still says `appointment_reminder` while the code emits

@@ -22,9 +22,9 @@ and [`../operations/troubleshooting.md`](../operations/troubleshooting.md) are t
 
 ## Topology (the container/service map)
 
-**Host:** a single small host — since 2026-07-21 the **clinic-0** home server (`clinic-0` /
-`clinic-0`, aarch64, Vietnam egress); the former GCP VM (`clinic-0`) was stopped at
-cutover (see [`../dev/migration-do.md`](../dev/migration-do.md) — host identity per
+**Host:** a single small host — since 2026-07-21 the home server (a Raspberry Pi 5, aarch64,
+Vietnam egress), reached via the SSH alias `clinic-0`; the former GCP VM was stopped/retired
+at cutover (see [`../dev/migration-do.md`](../dev/migration-do.md) — host identity per
 [`../operations/deploy.md`](../operations/deploy.md), which wins on infra facts). The
 design is host-agnostic: one Debian node, one Compose file: `docker-compose.prod.yml`.
 

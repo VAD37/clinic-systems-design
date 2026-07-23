@@ -6,7 +6,7 @@ Reads HTML pages and returns typed structs. **Zero DB or MinIO imports.**
 For migration and refresh operations, see [crawler/AGENTS.md](../crawler/AGENTS.md).
 
 **Up:** [AGENTS.md](../../../../AGENTS.md) · [README.md](../../../../README.md)
-**Siblings:** [zalo/AGENTS.md](../zalo/AGENTS.md) · [cron/AGENTS.md](../cron/AGENTS.md)
+**Siblings:** [zalo/AGENTS.md](../zalo/AGENTS.md) · [scheduler/AGENTS.md](../scheduler/AGENTS.md)
 **Shared contracts:** [shared/schema.ts](../../../shared/schema.ts) · [shared/config.ts](../../../shared/config.ts) · [shared/logger.ts](../../../shared/logger.ts) · [shared/runner.ts](../../../shared/runner.ts)
 
 ---
@@ -241,7 +241,7 @@ Orchestration is in crawler/ (separate service):
 
 Targets: [parse-utils.ts](parse-utils.ts) and any `toDbInsert()` transform function.
 
-Setup: `npm install -D vitest` + add `"test": "vitest run"` to [package.json](../../../../backend/package.json).
+Setup: obsolete — vitest is already configured via named projects in [backend/vitest.config.ts](../../../../backend/vitest.config.ts). No per-service install or `test` script to add.
 Test files: `__tests__/{module}.test.ts` next to the source file.
 
 Rule: write the test **before** writing or changing the function.
@@ -269,15 +269,15 @@ Files: `integration/run-*.ts` + `integration/*.expected.ts`
 
 ```bash
 cd backend
-npm run test:infra                      # DB + MinIO reachable
-npm run test:crawler:fields             # log createdDateRaw + lastExamDateRaw for BN260225002 (no DB)
-npm run test:crawler:sort               # patient list sort by Ngày tạo
-npm run test:crawler:pagination         # pagination counts
-npm run test:db:refresh                 # DB upsert COALESCE behavior for BN260225002
-npm run migrate:test:40                 # 40 patients end-to-end
-npm run test:crawler:prescription       # scrape + DB write for DT260225004 (cleans up)
-npm run test:crawler:prescriptions:40   # 40 prescriptions → DB (keeps rows)
+npm test                  # unit only (default)
+npm run test:integration  # integration project (needs Postgres + MinIO reachable)
+npm run test:workflows    # workflow state-machine project
+npm run test:crawler      # crawler project (long timeout; needs browser)
+npm run test:zalo         # zalo project
+npm run test:all          # unit + integration + workflows + crawler
 ```
+
+Projects are defined in [backend/vitest.config.ts](../../../../backend/vitest.config.ts). There are no per-scenario scripts (`test:infra`, `test:crawler:fields`, `migrate:test:40`, …) — those never existed.
 
 ### Test coverage matrix
 
@@ -309,13 +309,17 @@ npm run crawler -- --action=debug-presc-details --codes=DT260225004
 npm run crawler -- --action=debug-inspect [--path=/_a1_...]
 npm run crawler -- --action=snapshot-activities
 
-# Migration / refresh (crawler service):
-npm run migrate -- --action=migrate-patients [--limit=N] [--codes=BN...]
-npm run migrate -- --action=migrate-prescriptions [--limit=N]
-npm run migrate -- --action=refresh-patients [--days=N]
-npm run migrate -- --action=full-refresh [--days=N]
-npm run migrate -- --action=integrity-check
+# Migration / refresh (crawler service — named shortcuts; append flags after `--`):
+npm run migrate:patients -- --limit=N --codes=BN...   # --action=migrate-patients
+npm run migrate:prescriptions                          # --action=migrate-prescriptions
+npm run refresh:patients                               # --action=refresh-patients
+npm run refresh:full                                   # --action=full-refresh
+npm run crawler:http-bootstrap                         # --action=http-bootstrap (HTTP-only)
+# Actions with no shortcut (e.g. integrity-check) — run crawler/index.ts directly:
+npx tsx src/services/crawler/index.ts --action=integrity-check
 ```
+
+There is no `npm run migrate` script. `npm run crawler` runs this service's `index.ts` (debug/discovery only) — it does **not** dispatch migrate/refresh actions; those live in [crawler/index.ts](../crawler/index.ts).
 
 ---
 
@@ -330,7 +334,7 @@ Never send Zalo messages based on data written less than 30 minutes ago. Use `la
 **Primary source — always Playwright:**
 Before preparing any outbound Zalo message (single or batch), re-scrape the patient via:
 ```bash
-make report-patient BN=BN...        # live Playwright scrape — profile + all prescriptions
+npm run report:patient -- --patient=BN...   # live Playwright scrape — profile + all prescriptions
 ```
 or call `scrapePatientProfile()` + `scrapePrescDetailTyped()` programmatically.
 This guarantees the freshest diagnosis, medicines, and doctor notes.
@@ -354,18 +358,11 @@ Never use DB data as the sole source for a real outbound Zalo message.
 ## Report commands
 
 ```bash
-# From backend/ — or use make shortcuts
+# From backend/ (the Makefile is infra-only — no report make targets)
 npm run report:patient -- --patient=BN260225002   # Playwright live scrape
 npm run report:db                                  # DB read all (default limit 50)
 npm run report:db -- --patient=BN260225002        # DB read single patient
 npm run report:db -- --limit=10                   # DB read first 10 patients
-```
-
-Make shortcuts:
-```bash
-make report-patient BN=BN260225002    # live Playwright
-make report-db                         # all patients from DB
-make report-db BN=BN260225002         # single patient from DB
 ```
 
 ---
@@ -378,4 +375,4 @@ make report-db BN=BN260225002         # single patient from DB
 4. Add [integration/run-{name}-test.ts](integration/) + [integration/{name}.expected.ts](integration/)
 5. Register debug action in [vietmis-crawler/index.ts](index.ts)
 6. If sync to DB is needed, add upsert function in `db-sync/`, wire in `crawler/single.ts`
-7. Add `npm run` script to [package.json](../../../../backend/package.json) and `make` target to [Makefile](../../../../Makefile)
+7. Add an `npm run` script to [package.json](../../../../backend/package.json) (the Makefile is infra-only — do not add app-level `make` targets)

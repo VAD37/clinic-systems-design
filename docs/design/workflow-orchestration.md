@@ -83,7 +83,7 @@ completion, schedules the next; the last completes the cycle.
 
 | Stage (event_type) | Trigger / `scheduled_at` | Message (ZBS template) | Next stage |
 |---|---|---|---|
-| `prescription_delivery` | new prescription detected → fires on detection | `examConfirm` (563442) | `return_reminder` |
+| `prescription_delivery` | new prescription detected → fires on detection | `examConfirm` (611469) | `return_reminder` |
 | `return_reminder` | `next_exam_date − 1 day` | reminder | `post_checkup` |
 | `post_checkup` | `next_exam_date + 3 days` | follow-up | *(cycle done)* |
 

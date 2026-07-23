@@ -306,11 +306,12 @@ Everything else already present.
 
 The target is reached by the audit's P0→P2 roadmap. Nothing here is big-bang:
 
-- **P0** hardens what exists (process handlers, pg codes, reaper, stop-failing-green).
+- **P0** hardens what exists (process handlers, pg codes, reaper, stop-failing-green). *pg codes and the reaper landed 2026-07-23; process handlers still absent.*
 - **P1** introduces the *contracts* (branded IDs, `AppError`, parse-at-boundary, structured
   logs) — additive, one boundary at a time.
-- **P2** introduces the *outbox* (System 4) and shifts Systems 3/5 onto it, then log shipping
-  + metrics. The outbox is a Postgres table and a `setInterval` worker — no broker.
+- **P2 — the *outbox* (System 4) has landed** (2026-07-23): `outbox_messages` table +
+  `setInterval` delivery worker with retry/backoff + dead-letter, plus a reconciler and
+  reaper; Systems 3/5 enqueue through it. No broker. Still P2: log shipping + metrics.
 
 Each reference doc ends with a **"Current vs Target"** section mapping today's files to the
 target so the change is a diff, not a demolition.

@@ -11,7 +11,11 @@ Backend system for Phong Kham Co Xuong Khop (Vietnamese musculoskeletal clinic).
 Patients contact via Zalo. Nurses manage workflows. The system handles crawler-based data collection, cron jobs, Zalo webhook events, automated patient reminders, and a public API for the Zalo mini app.
 
 Current phase: **Phase 2** — Zalo integration + mini app API + live production validation.
-All Zalo work uses `clinic_test` DB until validated end-to-end.
+
+> **Obsolete gating removed.** Production now runs live against the `clinic` DB; the old
+> "all Zalo work uses `clinic_test` until validated end-to-end" rule is no longer in effect.
+> `clinic_test` is now purely the integration-test DB. See CLAUDE.md "Current state — overrides
+> for stale items".
 
 ## Production services
 

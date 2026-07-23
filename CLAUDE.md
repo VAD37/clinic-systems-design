@@ -56,11 +56,22 @@ make prod-deploy-api       # rebuild + restart backend-api only
 make prod-cache-bust       # DEL clinic:config:v1 in Redis (⚠ code caches v2 — see docs/dev/must-fix.md M15)
 make prod-backup-now       # run the Postgres backup immediately
 make prod-healthcheck-now  # run the daily health report now (--force-email to smoke-test SMTP)
+
+# LAN-only dev/debug stack (docker-compose.dev.yml) — see docs/operations/dev-stack.md
+make dev-up                # bring up the local dev/debug stack
+make dev-down              # stop the dev stack
+make dev-nuke              # tear down dev stack + volumes
+make dev-logs              # tail dev stack logs
+make dev-rebuild           # rebuild dev images
+make dev-db-init           # init schema on the clinic_dev DB
+make dev-crawl-bootstrap   # bootstrap crawl into the dev stack
+make dev-noco-bootstrap    # bootstrap NocoDB in the dev stack
+make dev-healthcheck-now   # run the health report against the dev stack
 ```
 
-There is no dev compose stack any more. Local dev runs `cd backend && npm run dev` (tsx watch on `src/index.ts`) against an externally-provided Postgres/NocoDB/MinIO/Redis.
+A LAN-only dev/debug compose stack (`docker-compose.dev.yml`, driven by the `dev-*` make targets above) exists for integration and debugging — see `docs/operations/dev-stack.md`. The lightweight local loop is still `cd backend && npm run dev` (tsx watch on `src/index.ts`) against an externally-provided Postgres/NocoDB/MinIO/Redis. Both are valid: reach for the dev stack when you need the full containerized environment, and `npm run dev` for a fast edit loop.
 
-The README still lists many targets that are **not** in the current Makefile (`make setup`, `make dev`, `make logs`, `make down`, `make db-init`, `make noco-bootstrap`, `make scout`, `make crawl-*`, `make clean`, `make dev-api`, `make prod-blueprint/migrate/up/down/logs/db-init/db-create/restart-auth/noco-bootstrap`). Don't trust those — run the underlying `docker compose` or `cd backend && npm run …` instead.
+Older docs and muscle memory reference make targets that are **not** in the current Makefile (`make setup`, `make dev`, `make logs`, `make down`, `make db-init`, `make noco-bootstrap`, `make scout`, `make crawl-*`, `make clean`, `make dev-api`, `make prod-blueprint/migrate/up/down/logs/db-init/db-create/restart-auth/noco-bootstrap`). They don't exist — run the underlying `docker compose` or `cd backend && npm run …` instead. (The `dev-*` targets above are the real ones.)
 
 ### Backend npm scripts (`cd backend && …`)
 
@@ -132,6 +143,10 @@ Three production containers share one codebase, different entrypoints:
 | `cron-reminder-check` | every 5 min |
 | `cron-post-exam-check` | every 5 min |
 | `cron-zalo-token-refresh` | every 4 hours |
+| `cron-reconciler` | every 30 min |
+| `cron-tags-rebuild` | daily 03:00 VN |
+
+Two high-frequency interval workers also run (not cron-scheduled): `cron-outbox-worker` (~15s, drains `outbox_messages`) and `cron-outbox-reaper` (~1 min, resets stale claims).
 
 There are no per-job DB toggles. The crawler jobs always run. Outbound Zalo messages are gated by a **single** settings row, `notifications_enabled` — checked inside each workflow handler (`handle-prescription-delivery`, `handle-return-reminder`, `handle-post-checkup`). Off → events marked `skipped`, no message sent.
 
@@ -164,7 +179,7 @@ There are no per-job DB toggles. The crawler jobs always run. Outbound Zalo mess
 - `docs/services/` — service contracts (role, API, file map, testing).
 - `docs/operations/` — operator-facing current truth: `deploy.md` (prod stack, backups, deploy model, schema changes, rollback), `verification.md` ("is prod OK?" checklist), `runbook.md` (alert→action + dependency-down), `backup-restore.md`, `conventions.md`, `config-surface.md`, `data-retention.md`, `troubleshooting.md`.
 - `docs/architecture/` — current-state architecture (`overview.md`: containers, cron jobs, watchdogs, data flow, invariants).
-- `docs/design/` — target-state system design (9 files). Never read as current state.
+- `docs/design/` — target-state system design (10 files). Never read as current state.
 - `docs/dev/` — standards, audit register, must-fix register, historical runbooks.
 - `docs/clinic/`, `docs/research/` — operational and crawler reference content.
 - `infra/` — db init SQL, backup container (cron + rclone → Cloudflare R2), docker-proxy.

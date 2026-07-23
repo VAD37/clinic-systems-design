@@ -5,7 +5,7 @@ description: Browser-free, type-safe HTTP client for clinic.vietmis.vn — HTTP 
 
 # Vietmis-HTTP Service
 
-> Status: CURRENT — verified 2026-07-21. Note: built and parity-verified, but **not yet wired into any cron** — the scheduler still uses Playwright for all jobs (see `docs/dev/must-fix.md` G8).
+> Status: CURRENT — verified 2026-07-21. Now **wired as the path of record for `cron-incremental-prescription-refresh`** (`createVietmisClient` over HTTP); Chromium launches lazily only for image/file downloads. From-scratch crawls use `npm run crawler:http-bootstrap`.
 
 Type-safe client that extracts vietmis data — and logs in — **without a browser**.
 Login replays the WebForms login form over `fetch` to obtain the `__s__` identity cookie;
@@ -39,10 +39,12 @@ re-scan) confirmed:
   authenticated `__s__` cookie. Verified live. (An *unauthenticated* `__s__` is issued on
   first visit, so auth is confirmed by content, not cookie presence.)
 
-So nothing requires the browser DOM — not even login. On the 2 GB production VPS this
-removes the Chromium boot that the every-5-min `incremental-prescription-refresh` heartbeat
-performed just to make one activity POST (~288 launches/day), the dominant scheduler-RAM
-spike, and makes it possible to drop Chromium from the scheduler image entirely.
+So nothing requires the browser DOM — not even login. On the production host (a Raspberry
+Pi 5, `clinic-0`) this **has removed** the Chromium boot that the every-5-min
+`incremental-prescription-refresh` heartbeat used to perform just to make one activity POST
+(~288 launches/day), the dominant scheduler-RAM spike; Chromium now launches only on the
+uncommon path (image/file downloads), and it is possible to drop Chromium from the
+scheduler image entirely.
 
 **Live parity:** the client's patient / prescription / activity structs are byte-identical
 to the browser path for the scratch codes (`npm run http:parity` → all checks pass).
@@ -84,13 +86,15 @@ network/timeout/5xx. Use the `*Safe` methods for `Result`-style handling.
   login-form parser, and error layer are config-free and unit-testable with an injected
   `fetchImpl`.
 
-## Not in this service (yet)
+## Done / not in this service yet
 
-- Wiring into `scheduler/incremental-prescription-refresh` (drop the per-run Chromium boot).
-- Removing Playwright/Chromium from the scheduler image (`bookworm-slim` → `alpine`, ~400 MB
-  + `mem_limit` 1280m → ~512m). The HTTP login makes this possible; do it once the HTTP
-  login has proven stable in prod.
-- List parsing beyond the prescription list; medicine catalog.
+- **Done:** wired into `scheduler/incremental-prescription-refresh` as the path of record —
+  the per-run Chromium boot on the common path is gone (Chromium now launches lazily only
+  for image/file downloads).
+- Not yet: removing Playwright/Chromium from the scheduler image (`bookworm-slim` → `alpine`,
+  ~400 MB + `mem_limit` 1280m → ~512m). The HTTP path makes this possible; do it once the
+  HTTP login has proven fully stable in prod and the download path is also browser-free.
+- Not yet: list parsing beyond the prescription list; medicine catalog.
 
 ---
 
