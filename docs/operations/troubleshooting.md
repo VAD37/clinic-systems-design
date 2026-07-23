@@ -13,17 +13,17 @@ Known issues, deliberate trust trade-offs, and platform quirks that have caught 
 
 ## Zalo Graph API returns `error=-501` from production
 
-> **Host-identity update (2026-07-21):** this entry was written for the former GCP host
-> (non-Vietnam egress, stopped 2026-07-21). The current prod host is **clinic-0** with
-> VNPT/Vietnam egress, so the `-501` geo-block should no longer trigger — but this has not
-> been re-verified live, and `/appointments` deliberately stays in soft-auth mode either way
-> (see next entry). Keep this entry: it explains the historical signature and what to check
-> if the host ever moves to non-Vietnam egress again.
+> **Host-identity update (2026-07-21):** this entry was written for a former production host
+> whose egress was outside Vietnam (retired 2026-07-21). The current production host
+> (reached via `ssh clinic-0`) has Vietnam-based egress, so the `-501` geo-block should no
+> longer trigger — but this has not been re-verified live, and `/appointments` deliberately
+> stays in soft-auth mode either way (see next entry). Keep this entry: it explains the
+> historical signature and what to check if the host ever moves to non-Vietnam egress again.
 
 **Symptom**
 
 ```
-[zalo] Zalo Graph API response body {"body":"{\"error\":-501,\"message\":\"Personal information is limited due to IP address not inside Vietnam: 203.0.113.10\"}"}
+[zalo] Zalo Graph API response body {"body":"{\"error\":-501,\"message\":\"Personal information is limited due to IP address not inside Vietnam: <server's egress IP>\"}"}
 [api]  Zalo token verification failed {...}
 ```
 
@@ -31,7 +31,7 @@ Known issues, deliberate trust trade-offs, and platform quirks that have caught 
 
 **Cause — geographic, not auth**
 
-The former GCP VM's egress IP was outside Vietnam. Zalo restricts personal-info Graph endpoints (`graph.zalo.me/v2.0/me`, `graph.zalo.me/v2.0/me/info`) to Vietnam-egress traffic. The token, app secret, and `appsecret_proof` are all correct — the request is just being geo-blocked.
+The former production host's egress IP was outside Vietnam. Zalo restricts personal-info Graph endpoints (`graph.zalo.me/v2.0/me`, `graph.zalo.me/v2.0/me/info`) to Vietnam-egress traffic. The token, app secret, and `appsecret_proof` are all correct — the request is just being geo-blocked.
 
 **Which APIs are affected**
 
@@ -43,7 +43,7 @@ The former GCP VM's egress IP was outside Vietnam. Zalo restricts personal-info 
 | `business.openapi.zalo.me/message/template` (ZNS) | NO |
 | `oauth.zaloapp.com/v4/oa/access_token` (token refresh) | NO |
 
-Confirmed empirically 2026-05-08: `clinic_backend_scheduler` on the GCP host successfully sent ZNS template `565519` while the same container's Graph API calls returned -501.
+Confirmed empirically 2026-05-08: `clinic_backend_scheduler` on that host successfully sent ZNS template `565519` while the same container's Graph API calls returned -501.
 
 **Fix / workaround**
 
@@ -82,7 +82,7 @@ Trust model on this endpoint:
 
 **Why**
 
-The GCP-era host was geo-blocked from `graph.zalo.me` (see above). Operator decision on 2026-05-08: bookings must land regardless. Verbatim: *"allow anyone to call appointments API endpoints, much less security checks that I accept."* The decision stands on the current clinic-0 host — do not restore strict auth without an explicit operator call, even though the geo-block itself should be gone.
+The former production host was geo-blocked from `graph.zalo.me` (see above). Operator decision on 2026-05-08: bookings must land regardless. Verbatim: *"allow anyone to call appointments API endpoints, much less security checks that I accept."* The decision stands on the current production host — do not restore strict auth without an explicit operator call, even though the geo-block itself should be gone.
 
 **How to apply**
 
@@ -176,7 +176,8 @@ The backup container writes daily dumps to a host **bind-mount**, not the `clini
 
 `<repo-checkout>/backups/postgres/daily/YYYYMMDD/{clinic,noco}.sql.gz`
 
-(On the legacy RPI4 install this was `/home/deploy/clinic-backend/backups/...` — same relative layout.)
+(On earlier host installs this lived under a different deploy user's home directory, e.g.
+`/home/deploy/clinic-backend/backups/...` — same relative layout.)
 
 **Cadence:** nightly 23:00 VN time.
 **Sizes (typical):** clinic.sql.gz ~2.5 MB, noco.sql.gz ~80 KB.

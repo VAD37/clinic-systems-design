@@ -5,9 +5,9 @@ description: One-time runbook to migrate the clinic-backend production stack fro
 
 # Migration runbook — GCP → DigitalOcean
 
-> Status: HISTORICAL — one-time runbook. The actual 2026-07-21 migration went to **clinic-0**, not DigitalOcean (see the outcome note below); retained as the generic host-move procedure.
+> Status: HISTORICAL — one-time runbook. The actual 2026-07-21 migration went to a **different host** (not DigitalOcean; see the outcome note below); retained as the generic host-move procedure.
 
-One-time move of the whole production stack from the GCP VM (`203.0.113.10`) to a
+One-time move of the whole production stack from the previous cloud VM to a
 DigitalOcean droplet. It is a **lift-and-shift**: same `docker-compose.prod.yml`,
 same images, same Cloudflare Tunnel token and hostnames, same SOPS/git-pull deploy.
 Only the host and its IP change.
@@ -15,14 +15,14 @@ Only the host and its IP change.
 > Read `../operations/deploy.md` first for the steady-state stack + boot procedures.
 > This file is the migration overlay on top of that.
 
-> **Actual outcome (2026-07-21):** the live migration went to the **home clinic-0** server
-> (VNPT/Vietnam egress), not DigitalOcean — this DO runbook is retained as the generic
-> host-move procedure. clinic-0 is now serving prod (all containers healthy, DB+MinIO restored,
-> crawler working headless). Cutover items:
+> **Actual outcome (2026-07-21):** the live migration went to a small home-hosted server
+> (residential egress, non-cloud), not DigitalOcean — this DO runbook is retained as the
+> generic host-move procedure. The new host is now serving prod (all containers healthy,
+> DB+MinIO restored, crawler working headless). Cutover items:
 > 1. ✅ **Zalo re-auth done** — fresh token pair from API Explorer accepted; access token valid, refresh_token rotating on boot.
-> 2. ✅ **GCP VM stopped** (2026-07-21) — old host killed; no more split-brain risk on the Cloudflare tunnel. clinic-0 is the sole prod host.
+> 2. ✅ **Old cloud VM stopped** (2026-07-21) — old host killed; no more split-brain risk on the Cloudflare tunnel. The new host is the sole prod host.
 > 3. ✅ **R2 off-site backup fixed** (2026-07-21) — root cause was two-fold: object-scoped R&W token can't do rclone's bucket pre-check (→ `RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true`), and `backup.sh` aborted at the monthly-rotation `find` on a fresh host before the upload ran (→ `mkdir -p …/monthly` up front). Verified: daily + weekly objects land in `r2:clinic-backups/db/`.
-> 4. ✅ **clinic-0 auto-deploy installed** (2026-07-21) — `clinic-deploy.timer` enabled, fires every 2 min. Note: `make prod-deploy` only rebuilds `backend-*` + `autoheal`; `backup`/infra changes need a manual `docker compose build`.
+> 4. ✅ **New host auto-deploy installed** (2026-07-21) — `clinic-deploy.timer` enabled, fires every 2 min. Note: `make prod-deploy` only rebuilds `backend-*` + `autoheal`; `backup`/infra changes need a manual `docker compose build`.
 
 ---
 
@@ -56,7 +56,7 @@ Only the host and its IP change.
 Replicates today's model ("allow SSH based on current machine" = your PC holds the key).
 
 - **SSH:** key-based, `IdentitiesOnly yes`. Add your existing public key (the one matching
-  `~/.ssh/id_rsa_github`) to the droplet at creation. New alias `do-clinic` in `~/.ssh/config`.
+  your deploy key) to the droplet at creation. New alias `new-host` in `~/.ssh/config`.
 - **DO Cloud Firewall — do not skip.** Compose binds Postgres `5432`, NocoDB `8010`,
   MinIO `9000/9001` to `0.0.0.0`. On GCP those were shielded by the GCP firewall; on DO
   they are **public** unless a Cloud Firewall blocks them.
@@ -67,10 +67,10 @@ Replicates today's model ("allow SSH based on current machine" = your PC holds t
 
 ```
 # ~/.ssh/config  (add after cutover, once the droplet IP is known)
-Host do-clinic
+Host new-host
   HostName <droplet-ip>
-  User vad
-  IdentityFile ~/.ssh/id_rsa_github
+  User deploy
+  IdentityFile ~/.ssh/id_ed25519_deploy
   IdentitiesOnly yes
 ```
 
@@ -84,8 +84,8 @@ Do all of this in the 1–2 days before the window. GCP keeps serving throughout
    Cloud Firewall (inbound `22` from your IP only).
 2. **Bootstrap the host:**
    ```bash
-   scp infra/scripts/gcp-bootstrap.sh do-clinic:/tmp/
-   ssh do-clinic 'bash /tmp/gcp-bootstrap.sh'
+   scp infra/scripts/gcp-bootstrap.sh new-host:/tmp/
+   ssh new-host 'bash /tmp/gcp-bootstrap.sh'
    ```
    Installs docker + compose, sops, age, postgresql-client, a 2 GB swapfile, and
    **prints the droplet's age public key**. (The script is Debian-12-generic — the
@@ -110,7 +110,7 @@ Do all of this in the 1–2 days before the window. GCP keeps serving throughout
    ```
 7. **Dry run** (proves the box builds + restores before the window):
    ```bash
-   ssh do-clinic
+   ssh new-host
    cd ~/clinic-backend && make secrets-decrypt
    # restore YESTERDAY's dump from R2 into a throwaway boot — see Restore Postgres
    # bring the stack up WITHOUT cloudflared so it can't steal live traffic:
@@ -136,7 +136,7 @@ it now, before decommissioning GCP.
 2. **R2 → Manage R2 API Tokens → Create token**: permission **Object Read & Write**, scoped
    to `clinic-backups` (or all buckets). Copy the **Access Key ID** + **Secret**.
 3. Confirm the **Account ID** matches the endpoint in use
-   (`https://<account-id>.r2.cloudflarestorage.com`; currently `REDACTED…`).
+   (`https://<account-id>.r2.cloudflarestorage.com`).
 4. Update `.env.production`: `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, and `CF_ACCOUNT_ID`
    if it changed → `make secrets-encrypt` → commit → push.
 5. **Recreate the backup container** (env is baked at create time, and `make prod-deploy`
@@ -153,13 +153,13 @@ it now, before decommissioning GCP.
 
 Pick a low-traffic hour. Announce downtime if anyone depends on the mini app / NocoDB.
 
-1. **Stop GCP** (halts scheduler → tunnel → all writers):
+1. **Stop the old host** (halts scheduler → tunnel → all writers):
    ```bash
-   ssh clinic-0 "cd clinic-backend && docker compose -f docker-compose.prod.yml --env-file .env.production down"
+   ssh old-host "cd clinic-backend && docker compose -f docker-compose.prod.yml --env-file .env.production down"
    ```
-2. **Final capture on GCP** (DB is now quiescent; token is now safe to copy):
+2. **Final capture on the old host** (DB is now quiescent; token is now safe to copy):
    ```bash
-   ssh clinic-0 '
+   ssh old-host '
      cd clinic-backend
      D=$(date +%Y%m%d-%H%M)
      mkdir -p /tmp/final/$D
@@ -175,14 +175,14 @@ Pick a low-traffic hour. Announce downtime if anyone depends on the mini app / N
    ```
    > `$DB_USER` above is read from the container env; if the inline shell doesn't
    > expand it, substitute the literal value from `.env.production` (`clinic_user`).
-3. **Transfer** GCP → DO (direct is fastest; or hop through this PC):
+3. **Transfer** old host → new host (direct is fastest; or hop through this PC):
    ```bash
-   ssh clinic-0 'ls /tmp/final'          # note the timestamp dir
-   scp -3 clinic-0:/tmp/final/<ts>/*.{gz,tgz} do-clinic:/tmp/final/
+   ssh old-host 'ls /tmp/final'          # note the timestamp dir
+   scp -3 old-host:/tmp/final/<ts>/*.{gz,tgz} new-host:/tmp/final/
    ```
-4. **Restore on DO:**
+4. **Restore on the new host:**
    ```bash
-   ssh do-clinic
+   ssh new-host
    cd ~/clinic-backend
    tar xzf /tmp/final/*/minio-data.tgz          # → ./minio-data/
    tar xzf /tmp/final/*/secrets.tgz             # → ./.secrets/
@@ -214,24 +214,24 @@ Run through [the checklist](#validation-checklist). Only when it's green do you 
 2. On GCP: `docker compose ... down -v` is **not** needed — just **stop the VM** (keep the
    disk) for the first week as warm rollback, then delete.
 3. Delete `/tmp/final/*` on both hosts (contains PII + the Zalo secret).
-4. Update `~/.ssh/config`: remove `clinic-0`, keep `do-clinic`.
+4. Update `~/.ssh/config`: remove `old-host`, keep `new-host`.
 5. Update `CLAUDE.md` server-access section: SSH alias, hostname, "moved GCP → DO".
 
 ---
 
 ## Rollback
 
-GCP is untouched until Phase D, so rollback is trivial **any time before decommission**:
+The old host is untouched until Phase D, so rollback is trivial **any time before decommission**:
 
 ```bash
-# stop DO so the two connectors don't both serve
-ssh do-clinic "cd clinic-backend && docker compose -f docker-compose.prod.yml --env-file .env.production down"
-# bring GCP back
-ssh clinic-0 "cd clinic-backend && docker compose -f docker-compose.prod.yml --env-file .env.production up -d"
+# stop the new host so the two connectors don't both serve
+ssh new-host "cd clinic-backend && docker compose -f docker-compose.prod.yml --env-file .env.production down"
+# bring the old host back
+ssh old-host "cd clinic-backend && docker compose -f docker-compose.prod.yml --env-file .env.production up -d"
 ```
 
-Cost of rollback = any bookings/data written to DO during the window are lost (re-migrate
-the fresh DO dump back if needed). The tunnel follows whichever host is up.
+Cost of rollback = any bookings/data written to the new host during the window are lost
+(re-migrate the fresh dump back if needed). The tunnel follows whichever host is up.
 
 ---
 

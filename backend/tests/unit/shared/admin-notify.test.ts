@@ -95,9 +95,9 @@ describe("formatScheduleMessages", () => {
   });
 
   test("strips whitespace from phone so Zalo auto-links it as tappable", () => {
-    const msgs = formatScheduleMessages({ ...base, phone: "0363 913 097" });
+    const msgs = formatScheduleMessages({ ...base, phone: "0900 000 000" });
     expect(msgs[0]).toContain("- 0900000000.");
-    expect(msgs[0]).not.toContain("0363 913 097");
+    expect(msgs[0]).not.toContain("0900 000 000");
   });
 
   test("phone of only whitespace omits the phone segment", () => {

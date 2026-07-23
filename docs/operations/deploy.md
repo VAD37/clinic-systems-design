@@ -7,28 +7,27 @@ description: Production stack reference for clinic-backend — where backups liv
 
 > Status: CURRENT — verified 2026-07-21. On infra facts, this doc wins.
 
-Steady-state reference for the clinic-backend production stack. For the one-time
-GCP → DigitalOcean move see `docs/dev/migration-do.md`.
+Steady-state reference for the clinic-backend production stack. For historical
+infrastructure migration notes see `docs/dev/migration-do.md`.
 
-The stack is **host-agnostic**: any Debian 12 host (GCP VM, DigitalOcean droplet, bare
-metal, Raspberry Pi) runs it identically. Sizing floor is **4 GB RAM** — the scheduler is
+The stack is **host-agnostic**: any Debian 12 host (cloud VM, dedicated server, or bare
+metal) runs it identically. Sizing floor is **4 GB RAM** — the scheduler is
 capped at 1.28 GB (Playwright/Chromium crawl) and NocoDB at 512 MB; 2 GB OOM-kills under crawl.
 
-> **Raspberry Pi hosts — enable the memory cgroup or the caps above do nothing.** The Pi
-> firmware boots the kernel with `cgroup_disable=memory` (prepended ahead of `cmdline.txt`,
-> not editable — it's baked into firmware), so Docker silently discards every `mem_limit`
-> (`Your kernel does not support memory limit capabilities … Limitation discarded`). Re-enable
-> it by appending to `/boot/firmware/cmdline.txt` (single line — the params must stay on line 1;
-> they land *after* the firmware's `cgroup_disable` and override it):
-> `cgroup_enable=memory cgroup_memory=1`, then reboot. Verify: `/sys/fs/cgroup/cgroup.controllers`
-> must list `memory`, and `docker exec <ctr> cat /sys/fs/cgroup/memory.max` must show the cap in
-> bytes (not `max`). This is persistent (vfat boot partition, no overlayroot). clinic-0 was fixed
-> 2026-07-21. Note: containers already running when you flip this keep the old (discarded) config
+> **On some minimal / embedded Linux kernels, enable the memory cgroup or the caps above do
+> nothing.** Certain kernels boot with the memory cgroup controller disabled, so Docker
+> silently discards every `mem_limit`
+> (`Your kernel does not support memory limit capabilities … Limitation discarded`). Check
+> `/sys/fs/cgroup/cgroup.controllers` — it must list `memory` — and consult your distro's docs
+> for enabling the cgroup at the kernel/bootloader level, then reboot. Verify with
+> `docker exec <ctr> cat /sys/fs/cgroup/memory.max`, which must show the cap in
+> bytes (not `max`). Note: containers already running when you flip this keep the old (discarded) config
 > until `compose up --force-recreate`.
 
-> **Current production host (2026-07-21): clinic-0** (home server, `clinic-0` / `clinic-0`,
-> aarch64, 4 GB + 6 GB swap, Vietnam egress). Migrated off the GCP VM — see `docs/dev/migration-do.md`.
-> clinic-0 **auto-deploys from master** via the `clinic-deploy.timer` (every 2 min → pull →
+> **Production host:** the remote production server, reached via the local SSH config alias
+> `clinic-0` (e.g. `ssh clinic-0`). The operator keeps a private `~/.ssh/config` entry mapping
+> `clinic-0` to the actual host — this repo never names it.
+> The host **auto-deploys from master** via the `clinic-deploy.timer` (every 2 min → pull →
 > `make secrets-decrypt` → `make prod-deploy`; log at `~/clinic-backend/logs/auto-deploy.log`).
 > Caveat: `make prod-deploy` rebuilds only `backend-{api,scheduler,zalo}` + `autoheal`. Changes to
 > the `backup` container or infra (db/redis/nocodb/minio/traefik/cloudflared) are **not** auto-picked-up —
@@ -73,7 +72,7 @@ touches DNS.
 | `pk.DOMAIN` | NocoDB | NocoDB login (`ADMIN_USER` / `ADMIN_PASSWORD`) |
 | `pk.DOMAIN/miniapp/*` | Backend API | Public (Zalo mini app) — Traefik strips `/miniapp` |
 | `pks3.DOMAIN` | MinIO S3 API | MinIO credentials |
-| Traefik dashboard | SSH tunnel only (`ssh -L 8080:localhost:8080 <host>`) | Basic auth (`TRAEFIK_DASHBOARD_AUTH`) |
+| Traefik dashboard | SSH tunnel only (`ssh -L 8080:localhost:8080 clinic-0`) | Basic auth (`TRAEFIK_DASHBOARD_AUTH`) |
 
 ---
 
@@ -156,14 +155,14 @@ fresh. Slower (full Playwright migration) but self-contained.
 ### Host prerequisites
 
 ```bash
-scp infra/scripts/gcp-bootstrap.sh <host>:/tmp/
-ssh <host> 'bash /tmp/gcp-bootstrap.sh'
+scp infra/scripts/gcp-bootstrap.sh clinic-0:/tmp/
+ssh clinic-0 'bash /tmp/gcp-bootstrap.sh'
 ```
 Installs docker + compose, sops, age, postgresql-client, a 2 GB swapfile, and prints the
 host's **age public key**. Then (operator, in order):
 1. Add the printed age key to `.sops.yaml` on the dev box → `make secrets-encrypt` → push.
-2. Install a GitHub read-only deploy key; `git clone github-clinic:VAD37/clinic-backend.git ~/clinic-backend`.
-3. Install Tailscale, join the tailnet.
+2. Install a GitHub read-only deploy key; `git clone <deploy-key-remote>:<org>/clinic-backend.git ~/clinic-backend`.
+3. Join the private mesh network used for internal (non-public) access to DB/NocoDB/MinIO.
 
 ### Cloudflare Tunnel (one-time, per tunnel)
 
@@ -174,7 +173,7 @@ host's **age public key**. Then (operator, in order):
    - `pks3.DOMAIN` — MinIO S3 API
 
 > Reusing an existing tunnel token on a new host just moves the connector — no dashboard
-> change needed (this is how the GCP → DO cutover hands over).
+> change needed (this is how a host-to-host cutover hands over).
 
 ### Configure + start
 
@@ -250,18 +249,19 @@ $COMPOSE up -d      /  $COMPOSE down
 ## SSH access & firewall
 
 - **SSH is key-based**, `IdentitiesOnly yes`. Access is gated by which machine holds the
-  private key. Alias in `~/.ssh/config` (`clinic-0` for the current clinic-0 host; the old
-  `clinic-0` alias points at the stopped GCP VM and is dead).
+  private key. The operator keeps a private `~/.ssh/config` entry named `clinic-0` for the
+  current production host; the repo never names the real host. Aliases pointing at retired
+  hosts from past infrastructure are dead.
 - **Host firewall — critical.** Compose binds Postgres `5432`, NocoDB `8010`, MinIO
-  `9000/9001` to `0.0.0.0` for Tailscale reach. The host firewall MUST block these from the
-  public internet:
+  `9000/9001` to `0.0.0.0` for reach over the private mesh network. The host firewall MUST
+  block these from the public internet:
   - Inbound: **`22` from your admin IP only**. Nothing else public.
   - Cloudflare tunnel is outbound — needs no inbound rule.
-- **Direct DB / NocoDB / MinIO** access is over **Tailscale** (`100.x` addresses), never
-  public ports.
+- **Direct DB / NocoDB / MinIO** access is over the **private mesh network** (not public
+  ports).
 - **Traefik dashboard** is not routed — SSH port-forward only:
   ```bash
-  ssh -L 8080:localhost:8080 <host>   # then http://localhost:8080/dashboard/
+  ssh -L 8080:localhost:8080 clinic-0   # then http://localhost:8080/dashboard/
   ```
 
 ---
@@ -328,8 +328,8 @@ explicitly instead ([backup-restore.md](backup-restore.md)).
 > [Deploy model](#deploy-model-steady-state)). There is no staging and no manual
 > approval gate (must-fix M2/M6) — the reverse gear is code, not a console button.
 
-Host-side commands are marked **[clinic-0]** — run on the prod host over SSH and require
-operator approval each time. Everything else runs from a dev box.
+Host-side commands are marked **[clinic-0]** — run on the prod host over SSH (`ssh clinic-0`)
+and require operator approval each time. Everything else runs from a dev box.
 
 ### 1. Bad commit on master → revert forward
 

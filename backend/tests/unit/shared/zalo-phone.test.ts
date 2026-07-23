@@ -19,19 +19,19 @@ describe("normalizePhoneForZalo", () => {
   });
 
   test("strips spaces", () => {
-    expect(normalizePhoneForZalo("036 391 3097")).toBe("84900000000");
+    expect(normalizePhoneForZalo("090 000 0000")).toBe("84900000000");
   });
 
   test("strips dashes", () => {
-    expect(normalizePhoneForZalo("036-391-3097")).toBe("84900000000");
+    expect(normalizePhoneForZalo("090-000-0000")).toBe("84900000000");
   });
 
   test("strips dots", () => {
-    expect(normalizePhoneForZalo("036.391.3097")).toBe("84900000000");
+    expect(normalizePhoneForZalo("090.000.0000")).toBe("84900000000");
   });
 
   test("handles +84 with spaces", () => {
-    expect(normalizePhoneForZalo("+84 363 913 097")).toBe("84900000000");
+    expect(normalizePhoneForZalo("+84 900 000 000")).toBe("84900000000");
   });
 
   test("throws on empty string", () => {

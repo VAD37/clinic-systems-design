@@ -24,13 +24,14 @@ backend/dist/
 # Crawler outputs and saved sessions
 backend/exports/
 backend/.vietmis-session.json
+.vietmis-session.json
 
 # Logs
 backend/logs/
 logs/
 
-# Archives / binaries
-resources/*.zip
+# Resources (branding assets, archives, crawl dumps) — kept private
+resources/
 
 # Python (if applicable)
 __pycache__/
@@ -46,8 +47,9 @@ venv/
 .env.production
 *.env
 
-# Encrypted secrets (committed) — `secrets.<env>.env` so SOPS auto-detects dotenv.
-!secrets.*.env
+# Secrets — NEVER commit, even SOPS-encrypted (repo is public). Deliver to the
+# server via a private channel instead.
+secrets.*.env
 
 # IDE
 .idea/

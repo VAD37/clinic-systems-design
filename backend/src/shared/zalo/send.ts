@@ -38,7 +38,7 @@ export { callOaApi as callZaloApi, callZbsApi } from "./client";
  *   "+84900000000"  → "84900000000"
  *   "840900000000"  → "84900000000"
  *   "84900000000"   → "84900000000"
- *   "036 391 3097"  → "84900000000"
+ *   "090 000 0000"  → "84900000000"
  */
 export function normalizePhoneForZalo(phone: string): string {
   // Strip whitespace, dashes, dots

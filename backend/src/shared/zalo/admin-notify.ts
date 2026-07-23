@@ -49,7 +49,7 @@ export const ZALO_ADMINS: readonly ZaloAdmin[] = [
   // BS Xuan — production OA admin for "ph co xuong khop" clinic
   {
     name:                  "Clinic Admin",
-    uid:                   "0000000000000000000",
+    uid:                   "0000000000000000001",
     oaId:                  "1341741548753187671",
     receivesNotifications: true,
   },
@@ -146,7 +146,7 @@ function packMessages(lines: readonly string[]): string[] {
  */
 export function formatScheduleMessages(notice: AdminScheduleNotice): string[] {
   // Strip whitespace so Zalo renders the phone as a tappable tel: link.
-  // Any internal spaces ("0363 913 097") break the auto-link detection.
+  // Any internal spaces ("0900 000 000") break the auto-link detection.
   const stripped = notice.phone?.replace(/\s+/g, "") ?? "";
   const dateStr  = formatVnDateTime(notice.scheduled_at);
   const header   = stripped !== ""

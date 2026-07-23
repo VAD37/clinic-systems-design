@@ -95,8 +95,8 @@ not accidental. Two mitigating nuances, neither of which makes it private:
 > **RECOMMENDATION (operator TODO — partly repo, partly console).**
 > Decide whether patient images may be anonymously readable at all. Options, cheapest first:
 > - **Keep public but review**: confirm in the MinIO console exactly which buckets carry a
->   public-read policy and that no bucket beyond the intended `clinic` bucket is exposed;
->   confirm `pks3.${DOMAIN}` serves only that bucket. Document the accepted risk.
+>   public-read policy and that no bucket beyond the intended patient-images bucket is
+>   exposed; confirm `pks3.${DOMAIN}` serves only that bucket. Document the accepted risk.
 > - **Lock down**: drop the public-read policy and serve images through a
 >   signed-URL / authenticated path instead. This is a **code + infra change** (it touches
 >   `minio.ts` and how NocoDB/mini-app fetch attachments) and is out of scope for this
@@ -151,10 +151,10 @@ to the repo **encrypted** as `secrets.production.env` using **SOPS + age**. Reci
 
 | Recipient | Holder |
 |---|---|
-| `age1dj6…sth3esh` | vad — dev box |
-| `age1q3z…9ghlz` | clinic-0 — **current prod host** |
-| `age1c08…x75jf` | clinic-0 — legacy prod host |
-| `age1062…v9xjm` | gcp — legacy prod host (VM stopped) |
+| `age1dj6…sth3esh` | dev box |
+| `age1q3z…9ghlz` | prod host (current) |
+| `age1c08…x75jf` | legacy prod host (retired) |
+| `age1062…v9xjm` | legacy prod host (retired, VM stopped) |
 
 Only a machine holding one of those age **private** keys can decrypt. On the prod host the
 deploy pipeline runs `make secrets-decrypt` → `.env.production` before each
@@ -194,7 +194,7 @@ secrets-rotation policy").
 compromised): remove the retired recipient line from `.sops.yaml`, then
 `sops updatekeys secrets.production.env` to re-encrypt to the new recipient set, and
 commit. Removing a key means that machine can no longer decrypt — do this when a host is
-retired. (The `gcp` and `clinic-0` recipients are legacy hosts still listed; pruning them is a
+retired. (The two legacy prod-host recipients above are still listed; pruning them is a
 reasonable low-risk cleanup.)
 
 > **RECOMMENDATION.** Split `ADMIN_USER`/`ADMIN_PASSWORD` so NocoDB and MinIO no longer
@@ -209,9 +209,9 @@ reasonable low-risk cleanup.)
 | Surface | Data | Exposure |
 |---|---|---|
 | Postgres `clinic` DB | Everything — demographics, phone, prescriptions, symptoms | Not public directly; reachable via NocoDB (§1) and the backup copies. |
-| MinIO `clinic` bucket | Patient images/scans | **Anonymously readable** on predictable keys (§2). |
+| MinIO patient-images bucket | Patient images/scans | **Anonymously readable** on predictable keys (§2). |
 | NocoDB grid (`pk.DOMAIN`) | Live editor over the whole DB | One password on the public internet (§1). |
-| Postgres backups | Full DB dumps | Local `<repo>/backups/` + Cloudflare **R2** (`clinic-backups`). R2 token is object-scoped. |
+| Postgres backups | Full DB dumps | Local `<repo>/backups/` + Cloudflare **R2** (dedicated backup bucket). R2 token is object-scoped. |
 | **Google Sheet booking dual-write** | Every booking: name, phone, symptoms, address, extra notes | **Present in current code** — see below. |
 
 ### Google Sheet dual-write — CONFIRMED PRESENT
@@ -277,12 +277,12 @@ done. Listed most-impactful first:
 1. **Cloudflare Access (or WAF IP-allowlist) in front of NocoDB** (`pk.${DOMAIN}`, minus
    `/miniapp/*`). Cloudflare Zero Trust dashboard. Closes M7's headline exposure. *(§1)*
 2. **MinIO bucket-policy review** in the MinIO console: confirm which buckets are
-   public-read, confirm `pks3.${DOMAIN}` serves only the intended bucket, and record an
+   public-read, confirm `pks3.${DOMAIN}` serves only the intended patient-images bucket, and record an
    accept-or-lock-down decision. *(§2)*
 3. **Google Sheet retention/PII decision**: restrict sharing on the booking sheet, set a
    retention rule, and decide whether to keep the dual-write. *(§5, M4)*
 4. **Secrets hygiene**: split the shared NocoDB/MinIO `ADMIN_*` credential, prune retired
-   age recipients (`gcp`, `clinic-0`) from `.sops.yaml`, and set a rotation cadence. *(§4)*
+   age recipients for retired legacy hosts from `.sops.yaml`, and set a rotation cadence. *(§4)*
 5. **R2 backup token** — the upload leg was **fixed 2026-07-21** (object-scoped token; see
    [`../operations/deploy.md`](../operations/deploy.md) § "Where the backups live"), so this
    is **not broken**. The remaining action is periodic **review/rotation** of that token in

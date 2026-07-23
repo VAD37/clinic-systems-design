@@ -2,7 +2,7 @@
  * db/seed/data.ts — Typed seed data for clinic_test database.
  *
  * All codes use BN9901 / DT9901 prefix — never collides with real vietmis data.
- * Patient names and diagnoses taken from real clinic records (Bs. Nguyễn Văn B).
+ * Patient names/diagnoses are synthetic (see docs/dev/data-anonymization.md).
  * Dates use relative offsets from "today" so scenarios stay valid over time.
  *
  * Scenarios:
