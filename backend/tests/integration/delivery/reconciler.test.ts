@@ -213,6 +213,49 @@ describe("delivery reconciler (F4)", () => {
     expect(await outboxCount(code)).toBe(1);                        // … but NO second outbox row
   });
 
+  it("(e) BUG #1 — a backlog larger than batchLimit is FULLY backfilled across passes (no permanent skip)", async () => {
+    // Simulate an outage backlog: several eventless prescriptions, ALL created after the
+    // watermark but comfortably OLDER than the 30-min safety lap (so the old code's
+    // passStart − safetyLap advance would jump the watermark PAST the unprocessed ones and
+    // strand them below the watermark FOREVER). They stay YOUNGER than the handler's 24h
+    // stale threshold so each still enqueues an outbox row. The fix resumes the watermark AT
+    // the last processed candidate when the batch was truncated, so none is skipped.
+    const t0 = new Date(Date.now() - 20 * 3_600_000); // watermark 20h ago
+    await writeWatermark(t0);
+    const patientCode = `${PATIENT_PREFIX}BACKLOG`;
+    await seedClientAndPatient(patientCode);
+
+    // 5 prescriptions at t0 + 30min·(i+1) → ~17.5–19.5h ago: each older than the 30-min
+    // safety lap, younger than the 24h stale threshold. Distinct created_at for stable order.
+    const codes: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const code = `${PRESC_PREFIX}BL${i}`;
+      codes.push(code);
+      await seedPrescription({
+        code,
+        patientCode,
+        createdAt: new Date(t0.getTime() + (i + 1) * 30 * 60_000),
+      });
+    }
+
+    const passNow = new Date(); // passStart = now; every candidate is far older than the lap
+
+    // batchLimit = 2 → the 5-row backlog needs 3 passes. Each pass MUST make forward
+    // progress and NONE of the 5 may be permanently skipped.
+    let totalBackfilled = 0;
+    for (let pass = 0; pass < 4; pass++) {
+      const r = await runReconcilePass(passNow, { batchLimit: 2 });
+      totalBackfilled += r.backfilled;
+    }
+
+    // All 5 got a delivery event + exactly one outbox row — nothing stranded below the watermark.
+    for (const code of codes) {
+      expect(await deliveryEventCount(code)).toBe(1);
+      expect(await outboxCount(code)).toBe(1);
+    }
+    expect(totalBackfilled).toBe(5);
+  });
+
   it("(d) re-drives a recently-failed event; leaves an ancient one dead", async () => {
     const patientCode = `${PATIENT_PREFIX}FAIL`;
     const clientId    = await seedClientAndPatient(patientCode);

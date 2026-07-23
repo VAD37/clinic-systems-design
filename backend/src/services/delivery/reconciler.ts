@@ -48,12 +48,47 @@ export function nextWatermark(passStartMs: number, safetyLapMs: number): Date {
   return new Date(passStartMs - safetyLapMs);
 }
 
+/**
+ * Pure watermark decision for a completed pass (unit-tested; no DB, no clock).
+ *
+ * ── The truncated-batch skip bug (fixed here) ──────────────────────────────────────
+ * The candidate scan is `LIMIT batchLimit`. If a multi-day outage leaves MORE than
+ * batchLimit eventless prescriptions, one pass backfills only the oldest `batchLimit`.
+ * Advancing the watermark to `passStart − safetyLap` in that case would jump it PAST the
+ * unprocessed candidates (201+): they'd fall below the watermark forever
+ * (`WHERE COALESCE(created_at, first_synced_at) >= watermark`) and their delivery event
+ * would never be derived — a silent lost patient message.
+ *
+ * So: when the scan was TRUNCATED (rows returned === batchLimit, i.e. more may remain),
+ * resume AT the detection-time bound of the LAST processed candidate — never higher.
+ * The next pass then re-scans from that boundary and picks up the rest. Re-processing the
+ * boundary rows is safe: they now have a delivery event (excluded by NOT EXISTS) and the
+ * outbox dedup_key makes any re-derive a no-op (NOTE-7). Only when the scan was NOT
+ * truncated (everything ≥ watermark was processed) do we advance to `passStart − safetyLap`
+ * as before, keeping the in-flight-boundary safety-lap semantics.
+ */
+export function nextWatermarkAfterPass(opts: {
+  truncated:       boolean;
+  passStartMs:     number;
+  safetyLapMs:     number;
+  lastProcessedAt: Date | null;
+}): Date {
+  if (opts.truncated && opts.lastProcessedAt !== null) {
+    // Resume AT the last processed candidate — do not skip past candidates 201+.
+    return new Date(opts.lastProcessedAt.getTime());
+  }
+  return nextWatermark(opts.passStartMs, opts.safetyLapMs);
+}
+
 /** One row of the candidate scan — a prescription owed a delivery event. */
 type ReconcileCandidate = {
   prescription_code: string;
   patient_code:      string;
   client_id:         string;
   next_exam_date_at: Date | null;
+  // COALESCE(created_at, first_synced_at) — the same detection-time bound the watermark
+  // filters on. Used as the truncated-batch resume point so no candidate is ever skipped.
+  sort_at:           Date;
 };
 
 export interface ReconcilePassResult {
@@ -75,8 +110,12 @@ export interface ReconcilePassResult {
  * 4. Re-drive recently-`failed` events back to 'pending' (bounded by `failedLookbackDays`
  *    so ancient terminal failures are not resurrected).
  */
-export async function runReconcilePass(now: Date = new Date()): Promise<ReconcilePassResult> {
+export async function runReconcilePass(
+  now: Date = new Date(),
+  opts: { batchLimit?: number } = {},
+): Promise<ReconcilePassResult> {
   const passStart = now;
+  const batchLimit = opts.batchLimit ?? config.reconciler.batchLimit;
 
   // Seeding to now() on first read is what makes the first pass a no-op for history.
   const watermark = await readOrSeedWatermark(passStart.getTime());
@@ -85,11 +124,16 @@ export async function runReconcilePass(now: Date = new Date()): Promise<Reconcil
   // `client_id_via_patient` placeholder), resolved by the same join
   // run-workflow.ts:getPrescriptionInfo uses. COALESCE(created_at, first_synced_at) is the
   // detection-time bound; the watermark=now() seed excludes all history regardless.
+  //
+  // ORDER BY the SAME COALESCE(created_at, first_synced_at) the watermark filters on (not
+  // `created_at NULLS LAST`, which sorted eventless NULL-created rows out of order with the
+  // filter): oldest-first, so a truncated batch's last row is the well-defined resume point.
   const res = await query<ReconcileCandidate>(
     `SELECT vp.prescription_code,
             vp.patient_code,
             vpa.client_id,
-            vp.next_exam_date_at
+            vp.next_exam_date_at,
+            COALESCE(vp.created_at, vp.first_synced_at) AS sort_at
        FROM vietmis_prescriptions vp
        JOIN vietmis_patients vpa ON vpa.patient_code = vp.patient_code
       WHERE COALESCE(vp.created_at, vp.first_synced_at) >= $1
@@ -101,9 +145,9 @@ export async function runReconcilePass(now: Date = new Date()): Promise<Reconcil
              AND pwe.prescription_code = vp.prescription_code
              AND pwe.event_type        = 'prescription_delivery'
         )
-      ORDER BY vp.created_at NULLS LAST
+      ORDER BY COALESCE(vp.created_at, vp.first_synced_at)
       LIMIT $2`,
-    [watermark, config.reconciler.batchLimit],
+    [watermark, batchLimit],
   );
 
   let backfilled = 0;
@@ -140,7 +184,18 @@ export async function runReconcilePass(now: Date = new Date()): Promise<Reconcil
     }
   }
 
-  const advancedTo = nextWatermark(passStart.getTime(), config.reconciler.safetyLapMs);
+  // Advance the watermark — but NEVER past unprocessed candidates. If the scan filled the
+  // batch (truncated), more eventless prescriptions may remain beyond it; resume AT the last
+  // processed candidate's detection-time bound so the next pass picks up the rest instead of
+  // jumping the watermark forward and stranding candidates 201+ forever (the fixed bug).
+  const truncated = res.rows.length === batchLimit;
+  const lastProcessedAt = res.rows.length > 0 ? res.rows[res.rows.length - 1]!.sort_at : null;
+  const advancedTo = nextWatermarkAfterPass({
+    truncated,
+    passStartMs:     passStart.getTime(),
+    safetyLapMs:     config.reconciler.safetyLapMs,
+    lastProcessedAt,
+  });
   await writeWatermark(advancedTo);
 
   // Re-drive recently-`failed` events back to 'pending' so the next drain tick retries
