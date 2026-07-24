@@ -76,8 +76,29 @@ export function decideAlerts(
   return { toAlert, recovered, nextStates };
 }
 
-/** Idempotent — create the alert_state table if it doesn't exist. Safe on every boot. */
+/** True when a table/relation of that name already exists in schema public. */
+async function tableExists(name: string): Promise<boolean> {
+  const res = await query<{ reg: string | null }>(`SELECT to_regclass($1) AS reg`, [`public.${name}`]);
+  return res.rows[0]?.reg !== null && res.rows[0]?.reg !== undefined;
+}
+
+/**
+ * Idempotent, create-if-absent — create the alert_state table only when it is
+ * genuinely missing. Safe on every boot, callable from BOTH containers.
+ *
+ * Permission-safe (BUG #4 pattern, mirrors shared/db/ops-log.ts ensureOpsLogTable):
+ * `CREATE TABLE IF NOT EXISTS` still requires CREATE on schema public — Postgres runs
+ * the schema-level ACL check BEFORE the "does it already exist?" short-circuit, so
+ * backend-api's clinic_api role (USAGE-but-no-CREATE) gets "permission denied for
+ * schema public" EVEN when the table is already there, throwing inside reconcileAlerts
+ * and forcing the fail-open path (raw-down alerting with NO dedup → email every 15 min).
+ * Guarding on existence first makes this a clean no-op for clinic_api against the
+ * owner-created table: only the DB owner (clinic_user, on a fresh deploy where db:init
+ * hasn't run) ever reaches the CREATE. clinic_api then reconciles via its granted
+ * SELECT/INSERT/UPDATE/DELETE privilege (see db/init.ts and grantAlertStateSink below).
+ */
 export async function ensureAlertStateTable(): Promise<void> {
+  if (await tableExists("alert_state")) return; // already provisioned by the owner — no-op
   await query(`
     CREATE TABLE IF NOT EXISTS alert_state (
       check_name      TEXT        PRIMARY KEY,
@@ -88,6 +109,29 @@ export async function ensureAlertStateTable(): Promise<void> {
       updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
     )
   `);
+}
+
+/**
+ * Owner-side, boot-time heal of the alert_state read/write grants for backend-api
+ * (clinic_api). The TABLE self-heals every boot (ensureAlertStateTable), but the GRANT
+ * only landed during db:init — and `make prod-deploy` restarts WITHOUT db:init. So a DB
+ * whose clinic_api role predates the grant never gets it, and every reconcileAlerts run
+ * throws on the INSERT/DELETE, permanently degrading dedup to fail-open (spam). Mirror
+ * grantOpsLogSink: the scheduler (which connects as the DB OWNER, clinic_user) re-applies
+ * the idempotent grant on every boot so a redeploy alone heals it.
+ *
+ * MUST be called ONLY from the owner container (index-scheduler) — clinic_api can't GRANT.
+ * No-op when the clinic_api role is absent (dev without DB_API_PASSWORD). GRANTs are
+ * idempotent, so re-running is free. MAY throw — the caller wraps it in a boot try/catch.
+ */
+export async function grantAlertStateSink(): Promise<void> {
+  const role = await query<{ ok: number }>(
+    `SELECT 1 AS ok FROM pg_catalog.pg_roles WHERE rolname = 'clinic_api'`,
+  );
+  if ((role.rowCount ?? 0) === 0) return; // no clinic_api role (dev) — nothing to grant
+  // reconcileAlerts does SELECT + INSERT … ON CONFLICT DO UPDATE + DELETE, so it needs
+  // all four. alert_state has a TEXT primary key (no serial) → no sequence grant.
+  await query(`GRANT SELECT, INSERT, UPDATE, DELETE ON alert_state TO clinic_api`);
 }
 
 /**
