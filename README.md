@@ -50,7 +50,7 @@ Postgres/MinIO → scheduler detects a new prescription → creates a `patient_w
 → workflow handler (gated by `notifications_enabled`) → outbox → Zalo ZBS send.
 
 **Data flow — mini-app booking:** Zalo mini app → Cloudflare Tunnel → Traefik → `backend-api`
-→ Postgres `miniapp_appointments` + fire-and-forget Zalo confirmation.
+→ Postgres `miniapp_appointments` + a Zalo confirmation **enqueued to `outbox_messages` in the same transaction** (durable; the delivery worker sends it).
 
 Full diagrams, cron table, and load-bearing invariants:
 [`docs/architecture/overview.md`](docs/architecture/overview.md).

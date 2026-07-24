@@ -177,10 +177,11 @@ export const DEFAULT_THRESHOLDS: HealthThresholds = {
   // always ~21–25h out — expiry alone can't distinguish healthy from failing.
   // Key the "refresh is failing" signal off the cron instead: ~2 missed 4h cycles.
   tokenRefreshStaleDownMs: 9 * HOUR,
-  // 2 days of zero successful sends → alert. Aggressive on purpose (catches a
-  // starved pipeline fast); a quiet weekend can trip it, so it's env-tunable via
-  // HEALTHCHECK_NOTIFY_SILENCE_DAYS.
-  notifySilenceDownMs: 2 * DAY,
+  // 3 days of zero successful sends → alert. 3 (not 2) because the clinic is closed
+  // Sundays + on public holidays and only sends on days with patients, so a Fri/Sat →
+  // Mon gap can top 48h with nobody at fault; 3 days clears a normal weekend/holiday
+  // yet still catches a truly starved pipeline. Env-tunable via HEALTHCHECK_NOTIFY_SILENCE_DAYS.
+  notifySilenceDownMs: 3 * DAY,
   // Silent-empty-crawl floor. 72h (not the roadmap's suggested 48h) because THIS
   // clinic's real schedule (working_hours in clinic_config: Mon–Fri 16:30–19:00,
   // Sat 09:00–12:00, Sun closed) makes 48h false-page across a normal weekend: the
@@ -243,22 +244,36 @@ function classifyCrawler(lastSuccessStartedAtMs: number | null, nowMs: number, s
 
 function classifyNotificationSilence(
   lastSuccessfulSendAtMs: number | null,
+  lastPrescriptionInsertAtMs: number | null,
   nowMs: number,
   silenceMs: number,
 ): HealthCheck {
   // No send history at all = a fresh deploy / empty DB, not a proven outage — warn
-  // (visible on the board) but don't page. Once anything has sent, a gap longer
-  // than the window means the whole pipeline (crawler → workflow → Zalo) is starved.
+  // (visible on the board) but don't page.
   if (lastSuccessfulSendAtMs === null) {
     return { name: "notify-activity", severity: "warn", detail: "no successful patient notification on record yet" };
   }
   const age = nowMs - lastSuccessfulSendAtMs;
   if (age > silenceMs) {
     const ageDays = Math.floor(age / DAY);
+    // A send gap is only a BROKEN pipeline if there was anything to send. When no new
+    // prescription arrived within the same window, zero sends is EXPECTED — the clinic
+    // is closed (Sunday, public holiday, quiet spell), nobody's fault. Gate on inflow
+    // so a 2–3 day holiday self-suppresses with NO hardcoded calendar; a genuinely
+    // starved pipeline (prescriptions arriving but nothing going out) still pages.
+    // prescription-inflow separately watches the crawler-returns-empty case.
+    const inflowStale = lastPrescriptionInsertAtMs === null || nowMs - lastPrescriptionInsertAtMs > silenceMs;
+    if (inflowStale) {
+      return {
+        name: "notify-activity",
+        severity: "warn",
+        detail: `no patient notification in ${ageDays}d, but no new prescriptions either — clinic likely closed/quiet, not a pipeline fault`,
+      };
+    }
     return {
       name: "notify-activity",
       severity: "down",
-      detail: `no patient notification sent in ${ageDays}d — the send pipeline (crawler → workflow → Zalo) may be broken`,
+      detail: `no patient notification sent in ${ageDays}d despite new prescriptions arriving — the send pipeline (workflow → Zalo) may be broken`,
     };
   }
   // Clamp so clock skew / a future DB timestamp can't print "-2h ago".
@@ -536,7 +551,7 @@ export function buildHealthReport(
     classifyCrawler(input.crawler.lastSuccessStartedAtMs, input.nowMs, t.crawlerStaleMs),
     classifyZaloToken(input.zalo.tokenExpiresAtMs, input.zalo.refresh, input.nowMs, t),
     classifyZaloDelivery(input.zalo.delivered24h, input.zalo.failed24h, t),
-    classifyNotificationSilence(input.notify.lastSuccessfulSendAtMs, input.nowMs, t.notifySilenceDownMs),
+    classifyNotificationSilence(input.notify.lastSuccessfulSendAtMs, input.prescriptions.lastInsertAtMs, input.nowMs, t.notifySilenceDownMs),
     classifyZaloPayment(input.zalo.payment),
     classifyPrescriptionInflow(input.prescriptions.lastInsertAtMs, input.nowMs, t.prescriptionSilenceDownMs),
     // Pass the raw value (which may be the `null` collector-error sentinel) straight

@@ -58,7 +58,7 @@ Applied in order:
 
 `POST /api/v1/appointments` does **not** — it runs in **soft-auth mode** (`softZaloIdentify`):
 never calls `graph.zalo.me`, never returns 401. A Bearer token present yields
-`zalo_user_id = "unverified:<sha256(token)/24>"` (stable per session, used as the upsert
+`zalo_user_id = "unverified:<sha256(token)/32>"` (first 32 hex chars; stable per session, used as the upsert
 dedup key); token absent yields `"anon:<uuidv7>"` (per-request). This is a **deliberate
 operator decision** (2026-05-08, made under the GCP-era `-501` geo-block) — do not "fix"
 it back to strict auth. Guards that remain on the endpoint: the 5/15-min IP limiter, body

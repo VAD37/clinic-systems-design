@@ -100,12 +100,16 @@ const _isDebugBuild = _buildMode === "debug";
 // DISPLAY, else force headless. See shared/headless.ts for the incident context.
 const _headless = resolveHeadless(process.env["CRAWLER_HEADLESS"], process.env["DISPLAY"]);
 
-// Notification-silence window (days). Guarded: garbage / 0 / negative would
-// otherwise silently disable the alert (NaN comparisons are always false), so
+// Notification-silence window (days). Default 3 (not 2): this clinic is closed
+// Sundays + takes public holidays, and sends only fire on days with new/returning
+// patients — so a legit "last success Fri/Sat → next Mon" gap can exceed 48h with
+// nobody at fault. 3 days clears a normal weekend/holiday without muting a genuinely
+// starved pipeline (crawler → workflow → Zalo). Guarded: garbage / 0 / negative
+// would otherwise silently disable the alert (NaN comparisons are always false), so
 // fall back to the default rather than let a typo mute the monitor.
 const _notifySilenceDays = ((): number => {
-  const n = Number(optional("HEALTHCHECK_NOTIFY_SILENCE_DAYS", "2"));
-  return Number.isFinite(n) && n > 0 ? n : 2;
+  const n = Number(optional("HEALTHCHECK_NOTIFY_SILENCE_DAYS", "3"));
+  return Number.isFinite(n) && n > 0 ? n : 3;
 })();
 
 // Silent-empty-crawl window (hours): alert if no NEW prescription row has been

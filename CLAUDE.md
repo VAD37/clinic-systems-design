@@ -93,7 +93,7 @@ before adding fixtures, seed data, or ops docs.
 - **Production is live** on the remote server (Cloudflare Tunnel → Traefik → containers). Production paths run against `clinic`. `clinic_test` exists only for integration tests.
 - **Authentik / OIDC / forward-auth was removed** from `docker-compose.prod.yml`. Any residual OIDC vars in `.env.production` are residue — do not wire them up. (The OIDC/Authentik block has been dropped from `.env.example`.)
 - **Production stack** (`docker-compose.prod.yml`): Postgres, Redis, NocoDB, MinIO, Traefik, Cloudflare Tunnel (cloudflared), backup (cron + rclone → R2), autoheal (restarts `backend-scheduler` on unhealthy), `backend-api`, `backend-scheduler`. `backend-zalo` is built but gated behind `profiles: [disabled]`.
-- **Public routes**: `nocodb.${DOMAIN}` → NocoDB; `nocodb.${DOMAIN}/miniapp/*` → `backend-api` (Traefik strips `/miniapp`); `s3.${DOMAIN}` → MinIO S3 API. `backend-scheduler` has no public route — internal `/health` and `/health/zalo-token` only.
+- **Public routes**: `nocodb.${DOMAIN}` → NocoDB; `nocodb.${DOMAIN}/miniapp/*` → `backend-api` (Traefik strips `/miniapp`); `s3.${DOMAIN}` → MinIO S3 API. `backend-scheduler` has no public route — internal `/health`, `/health/liveness` (Docker healthcheck / autoheal target), and `/health/zalo-token` only.
 - **Env files**: `shared/config.ts` loads `.env.dev` by default and `.env.production` when `NODE_ENV=production`, both from the repo root. There is no plain `.env`. Production secrets are **not committed** (this repo is public) — the SOPS-encrypted `secrets.production.env` is gitignored and delivered to the server out of band; `.sops.yaml` keeps the age recipients for local re-encryption. The trailing `.env` lets SOPS auto-detect dotenv format so VS Code SOPS extensions can edit it directly.
 
 ## Core rules
@@ -128,7 +128,7 @@ Three production containers share one codebase, different entrypoints:
 
 The public API (`index-api.ts`) uses Express:
 - **Zalo token auth** — `requireZaloAuth` validates Bearer tokens against Zalo Graph API with `appsecret_proof` (HMAC-SHA256).
-- **Rate limiting** — `express-rate-limit` on write endpoints (15 req / 15 min per IP).
+- **Rate limiting** — `express-rate-limit` on write endpoints: appointments **5 req / 15 min per IP**, Zalo-profile lookup **60 req / 15 min per IP**, plus a per-UID **5 bookings/day** cap.
 - **Redis cache with fallback** — 5-min TTL on clinic config; degrades to Postgres if Redis unavailable.
 - **Separate DB pools** — read pool (5 conn) for GET, write pool (3 conn) for POST.
 - **Explicit input validation** — regex + length checks on request body, no external validation library.

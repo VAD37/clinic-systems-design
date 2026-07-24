@@ -243,6 +243,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO clinic_api;
 GRANT INSERT, UPDATE ON miniapp_appointments TO clinic_api;
 GRANT INSERT, UPDATE ON zalo_contacts TO clinic_api;
 GRANT INSERT ON zalo_messages TO clinic_api;
+GRANT INSERT ON ops_log TO clinic_api;
+GRANT INSERT ON outbox_messages TO clinic_api;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO clinic_api;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO clinic_api;
 SQL

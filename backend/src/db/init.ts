@@ -94,6 +94,23 @@ async function ensureReaderUser(pool: import("pg").Pool): Promise<void> {
   // this grant the sink's INSERT is denied and silently swallowed. See BUG #4 and
   // shared/db/ops-log.ts (ensureOpsLogTable now skips CREATE when the table exists).
   await pool.query(`GRANT INSERT ON ops_log TO clinic_api`);
+  // Health alert dedup: backend-api (running as clinic_api) reconciles alert_state every
+  // ~15 min — SELECT prior state, INSERT/UPDATE (ON CONFLICT) currently-down checks, DELETE
+  // recovered ones. Without these grants reconcileAlerts throws and dedup fails OPEN
+  // (raw-down alerting every run → email spam). alert_state has a TEXT PK (no serial), so
+  // no sequence grant. Also re-applied on scheduler boot (grantAlertStateSink) because
+  // make prod-deploy skips db:init. Same least-privilege pattern as ops_log above.
+  await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON alert_state TO clinic_api`);
+  // Booking producer path: backend-api (running as clinic_api) enqueues the mini-app
+  // booking's scheduleConfirm + admin_notify rows into outbox_messages IN THE SAME
+  // TRANSACTION as the miniapp_appointments upsert (Invariant 7 — shared/db/booking.ts
+  // insertAppointmentWithConfirms, driven by index-api.ts POST /api/v1/appointments).
+  // Without this grant the whole booking transaction aborts on the outbox INSERT and
+  // every mini-app booking returns 500. clinic_api only PRODUCES here (INSERT ... ON
+  // CONFLICT (dedup_key) DO NOTHING — no UPDATE privilege needed); the scheduler, which
+  // owns the table, claims/updates/reaps rows. outbox_messages is created by schema.sql
+  // section 8c during step 1 above, so this GRANT always resolves on a fresh db:init.
+  await pool.query(`GRANT INSERT ON outbox_messages TO clinic_api`);
   // Sequence access — required for INSERT on tables with serial/auto-increment columns
   await pool.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO clinic_api`);
   await pool.query(

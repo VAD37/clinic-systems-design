@@ -1,4 +1,5 @@
-# Production stack for RPI4
+# Production stack — single Debian host (currently a Raspberry Pi 5; any Debian 12 host works).
+# See docs/operations/deploy.md for the authoritative stack + boot reference.
 #
 # Traffic flow (public services via Cloudflare Tunnel):
 #   Internet → Cloudflare edge (HTTPS) → CF Tunnel (cloudflared)
@@ -21,11 +22,11 @@
 #   :9000              — MinIO S3 API
 #
 # Shared admin credentials: ADMIN_USER + ADMIN_PASSWORD (from .env.production)
-# are used by NocoDB, Authentik, and MinIO. Uptime Kuma must be set manually
+# are used by NocoDB and MinIO (Authentik/OIDC was removed — see CLAUDE.md). Uptime Kuma must be set manually
 # on first boot via the web UI.
 #
 # Traefik dashboard: NOT publicly routed. SSH tunnel only:
-#   ssh -L 8080:localhost:8080 pi@<rpi-ip>
+#   ssh -L 8080:localhost:8080 clinic-0
 
 # ── Shared backend environment (SOPS-injected, no plaintext file) ────────────
 # Secrets reach the host process env via `sops exec-env secrets.production.env
@@ -261,7 +262,7 @@ services:
       - "--providers.docker.network=clinic-backend_prodnet"
       - "--entrypoints.web.address=:80"
       # Trust X-Forwarded-Proto: https from cloudflared — Cloudflare terminates TLS,
-      # all internal traffic is plain HTTP. Without this Authentik sees http:// issuer.
+      # all internal traffic is plain HTTP. Without this, forwarded services would see an http:// issuer.
       - "--entrypoints.web.forwardedHeaders.insecure=true"
       - "--log.level=INFO"
       - "--accesslog=true"
