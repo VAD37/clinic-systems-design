@@ -129,11 +129,9 @@ export async function getPendingEvents(
     ? Math.floor(opts.limit!)
     : 100;
 
-  // F5: LEFT JOIN clients (was INNER JOIN). If the clients row is deleted while
-  // a pending event still exists, the row must remain visible to the drain
-  // tick — otherwise it sits 'pending' forever, draining nothing, accumulating.
-  // Recipient fields end up null, the handler-level "no phone" guard then marks
-  // it failed cleanly. failOrphanedPendingEvents() also sweeps these proactively.
+  // INNER JOIN clients: a pending event is only drainable while its client row is
+  // live. If the client was deleted, the event drops out of the drain set and sits
+  // 'pending' (accepted tradeoff — the F5 orphan-sweep was removed).
   const res = await query<WorkflowEventWithPatient>(
     `SELECT
        pwe.*,
@@ -144,7 +142,7 @@ export async function getPendingEvents(
        c.zalo_contact_id                                  AS client_zalo_contact_id
      FROM patient_workflow_events pwe
      JOIN patient_workflows pw ON pw.id = pwe.workflow_id
-     LEFT JOIN clients c ON c.id = pw.patient_id
+     JOIN clients c ON c.id = pw.patient_id
      LEFT JOIN vietmis_patients vp ON vp.patient_code = pw.patient_code
      WHERE pwe.event_type = $1
        AND pwe.status     = 'pending'
@@ -155,30 +153,6 @@ export async function getPendingEvents(
     params,
   );
   return res.rows;
-}
-
-/**
- * F5: sweep pending events whose patient_workflow has no live client row.
- * These can occur when a clients row is deleted by NocoDB / integrity-check
- * after the event was created. Without this sweep the LEFT JOIN above would
- * keep them visible forever; with it, they fail cleanly with a typed error so
- * downstream tools can distinguish 'no Zalo data' from 'orphaned by cleanup'.
- */
-export async function failOrphanedPendingEvents(): Promise<number> {
-  const res = await query(
-    `UPDATE patient_workflow_events pwe
-        SET status      = 'failed',
-            payload     = jsonb_set(COALESCE(pwe.payload, '{}'), '{error}', to_jsonb('orphaned: no live client row'::text)),
-            executed_at = NOW()
-       FROM patient_workflows pw
-      WHERE pwe.workflow_id = pw.id
-        AND pwe.status      = 'pending'
-        AND (
-          pw.patient_id IS NULL
-          OR NOT EXISTS (SELECT 1 FROM clients c WHERE c.id = pw.patient_id)
-        )`,
-  );
-  return res.rowCount ?? 0;
 }
 
 // ── Event status transitions ─────────────────────────────────────────────────
