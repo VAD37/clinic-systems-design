@@ -8,6 +8,7 @@ import { ensureBucket } from "./services/db-sync/minio";
 import { logger, setDbLogger } from "./shared/logger";
 import { ensureOpsLogTable, grantOpsLogSink, insertOpsLog } from "./shared/db/ops-log";
 import { ensureMetricViews } from "./services/healthcheck/metrics";
+import { ensureAlertStateTable, grantAlertStateSink } from "./services/healthcheck/alert-state";
 import { ensureOutboxTable } from "./shared/db/outbox";
 import { ensureReconcileWatermarkTable } from "./shared/db/workflow-state";
 import { ensureZaloMessagesDedupKey } from "./shared/zalo/send";
@@ -104,6 +105,20 @@ app.listen(port, () => {
     await grantOpsLogSink();
   } catch (err) {
     logger.warn("scheduler", "ops_log grant heal failed — api severity sink may stay denied", { err: String(err) });
+  }
+
+  // Owner-side provision + grant heal for the health alert_state dedup table. backend-api
+  // (clinic_api, USAGE-but-no-CREATE) reconciles this table every ~15 min but can neither
+  // CREATE it nor was reliably GRANTed write on it — a redeploy skips db:init, so without
+  // this the reconcile throws and alerting falls to fail-open (spam). The scheduler runs as
+  // the DB owner (clinic_user): create if absent, then re-apply the idempotent grant. No-op
+  // when clinic_api is absent (dev). Non-fatal — a failure only leaves dedup as-was.
+  try {
+    await ensureAlertStateTable();
+    await grantAlertStateSink();
+    logger.info("scheduler", "alert_state table + clinic_api grant ensured");
+  } catch (err) {
+    logger.warn("scheduler", "alert_state ensure/grant failed — health alert dedup may stay degraded", { err: String(err) });
   }
 
   // Startup init — create the Phase E monitor SQL views. The scheduler runs as the
