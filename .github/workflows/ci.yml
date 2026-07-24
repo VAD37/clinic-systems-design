@@ -1,0 +1,91 @@
+name: CI
+
+# Cloud CI gate (test) + self-hosted deploy (build on the Pi).
+#
+#   test    → runs in GitHub's cloud on every push/PR. Typecheck + the DB-backed
+#             test projects against a throwaway Postgres. NO prod secrets touch this.
+#   deploy  → runs ONLY on the self-hosted runner on the prod Pi, ONLY on a push to
+#             master, ONLY after `test` is green. Pulls + `make prod-deploy` (build +
+#             SOPS decrypt happen locally on the Pi — GitHub never sees a secret).
+#
+# The self-hosted runner replaces the 2-min systemd polling timer (clinic-deploy.timer).
+# See docs/operations/deploy.md.
+
+on:
+  push:
+    branches: [master, dev]
+  pull_request:
+    branches: [master, dev]
+
+# Never run two prod deploys at once (two fast merges → serialized, not parallel).
+concurrency:
+  group: prod-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Typecheck + tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    # Throwaway Postgres for the integration/workflows projects. setup-db.ts connects
+    # as the postgres superuser to the default `postgres` DB, CREATEs clinic_test, and
+    # applies schema.sql (which carries NO role/GRANT statements — so no seeding needed).
+    services:
+      postgres:
+        image: postgres:16-alpine   # match your prod Postgres major version
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      # config.ts throws if .env.dev is missing UNLESS this is set. CI injects the
+      # DB vars below instead of loading a dotenv file. NODE_ENV stays unset (=development).
+      ENV_FILE_OPTIONAL: "1"
+      DB_HOST: localhost
+      DB_PORT: "5432"
+      DB_NAME: clinic_test
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      # DB_API_PASSWORD deliberately unset → init's clinic_api reader-user path is skipped.
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Tests
+        run: npx vitest run --project=unit --project=zalo --project=integration --project=workflows
+
+  deploy:
+    name: Deploy to prod (Pi)
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: [self-hosted, clinic-0]
+    steps:
+      - name: Pull latest master + deploy
+        run: |
+          cd /home/vad/clinic-backend
+          git fetch --quiet origin master
+          git pull --ff-only origin master
+          make prod-deploy
