@@ -152,12 +152,30 @@ describe("notification silence (no successful patient sends in the weekday windo
     expect(shouldAlert(report)).toBe(false);
   });
 
-  test("no successful send across the silence window is a serious alert that emails", () => {
+  test("a send gap WHILE new prescriptions keep arriving is a real break → down + emails", () => {
+    // healthy.prescriptions.lastInsertAtMs is recent (NOW - 2h): prescriptions ARE
+    // flowing but nothing is going out → the send pipeline is genuinely starved.
     const report = buildHealthReport({ ...healthy, notify: { lastSuccessfulSendAtMs: NOW - 8 * DAY } });
     const chk = report.checks.find((c) => c.name === "notify-activity");
     expect(chk?.severity).toBe("down");
     expect(shouldAlert(report)).toBe(true);
     expect(report.alerts.join(" ").toLowerCase()).toContain("notification");
+  });
+
+  test("a send gap with NO new prescriptions in the send window is quiet-not-broken → warn, contributes no page", () => {
+    // notify window 1d; last prescription 2d ago — older than the send window (so nothing
+    // was there to send → notify warns, not down) yet still inside the 3d prescription-inflow
+    // window (crawler is fine). Isolates the notify gate from prescription-inflow, which has
+    // its own window and legitimately fires on a truly long empty stretch.
+    const t = { ...DEFAULT_THRESHOLDS, notifySilenceDownMs: 1 * DAY };
+    const report = buildHealthReport({
+      ...healthy,
+      notify:        { lastSuccessfulSendAtMs: NOW - 5 * DAY }, // no send in days...
+      prescriptions: { lastInsertAtMs: NOW - 2 * DAY },         // ...and none arrived in the send window either
+    }, t);
+    const chk = report.checks.find((c) => c.name === "notify-activity");
+    expect(chk?.severity).toBe("warn");      // expected silence (clinic closed/quiet), not an outage
+    expect(shouldAlert(report)).toBe(false); // notify-activity emits no email in the no-inflow case
   });
 
   test("no send history yet warns but does not page (fresh deploy / empty DB)", () => {
@@ -533,7 +551,7 @@ describe("DEFAULT_THRESHOLDS", () => {
     expect(DEFAULT_THRESHOLDS.crawlerStaleMs).toBe(45 * MIN);
     expect(DEFAULT_THRESHOLDS.tokenRefreshStaleDownMs).toBe(9 * HOUR);
     expect(DEFAULT_THRESHOLDS.tokenDownMs).toBe(3 * HOUR);
-    expect(DEFAULT_THRESHOLDS.notifySilenceDownMs).toBe(2 * 24 * HOUR);
+    expect(DEFAULT_THRESHOLDS.notifySilenceDownMs).toBe(3 * 24 * HOUR);
     expect(DEFAULT_THRESHOLDS.resetMaxUptimeSeconds).toBe(26 * 3600);
     expect(DEFAULT_THRESHOLDS.prescriptionSilenceDownMs).toBe(72 * HOUR);
     expect(DEFAULT_THRESHOLDS.crawlerCrashLoopDown).toBe(6);

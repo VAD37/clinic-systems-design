@@ -143,7 +143,7 @@ describe("handlePrescriptionDelivery — post-enqueue isolation (F4/F3)", () => 
     expect(eventStatus["evt-001"]?.status).toBe("failed");
   });
 
-  test("no phone AND no zaloId terminal-fails before any enqueue", async () => {
+  test("no phone AND no zaloId → no-fault skip (not fail) before any enqueue", async () => {
     await handlePrescriptionDelivery(makeEvent({
       client_phone_normalized: null,
       client_zalo_contact_id: null,
@@ -151,8 +151,8 @@ describe("handlePrescriptionDelivery — post-enqueue isolation (F4/F3)", () => 
 
     expect(mockEnqueue).not.toHaveBeenCalled();
     expect(mockMarkDone).not.toHaveBeenCalled();
-    expect(mockMarkFailed).toHaveBeenCalledTimes(1);
-    expect(eventStatus["evt-001"]?.status).toBe("failed");
+    expect(mockMarkFailed).not.toHaveBeenCalled();          // no-recipient is not a delivery failure
+    expect(eventStatus["evt-001"]?.status).toBe("skipped"); // counted as neither delivered nor failed
   });
 
   test("status stays 'done' even when post-enqueue return_reminder is null-date path", async () => {
