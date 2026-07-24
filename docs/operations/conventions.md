@@ -30,7 +30,7 @@ so every VN↔UTC conversion is a fixed `−7h`:
 | `cron-reconciler` | every 30 min (TZ-free) | every 30 min | `scheduler.ts:92` |
 | health report / alert cron (in `backend-api`) | `*/15 * * * *` | every 15 min (TZ-free) | `index-api.ts:685` |
 | business digest (in `backend-api`) | `0 0 * * *` | 07:00 VN | `index-api.ts:701` |
-| scheduler hygiene-restart window | `vnHour === 0` computed as `UTC now + 7h` | 00:00–00:59 VN | `index-scheduler.ts:65` |
+| scheduler hygiene-restart window | `vnHour === 0` computed as `UTC now + 7h` | 00:00–00:59 VN | `index-scheduler.ts:70` |
 
 **The one exception:** the `clinic_backup` container sets `TZ=Asia/Ho_Chi_Minh` in its
 Dockerfile, so its crontab entry `0 23 * * *` is **23:00 VN local**, not UTC. Don't

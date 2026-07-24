@@ -109,23 +109,16 @@ The sequential suffix is **currently 3 digits** (001–999 per day), giving **9 
 
 ### Integration tests
 
+The end-to-end crawler tests (login+scrape+assert, migration, pagination, DB-refresh, infra
+reachability) and their HTML / `.expected.ts` fixtures now live under **`backend/tests/crawler/`**
+(vitest project `crawler` — `npm run test:crawler`), **not** under this service's `integration/` dir.
+Only three ad-hoc runners remain here:
+
 | File | Purpose |
 |---|---|
-| `integration/patient-detail.expected.ts` | Typed expected values for patient scraper assertions |
-| `integration/prescription-detail.expected.ts` | Typed expected values for prescription scraper assertions |
-| `integration/pagination.expected.ts` | Expected pagination row counts |
-| `integration/run-patient-test.ts` | Login + scrape + assert patient fields |
-| `integration/run-prescription-test.ts` | Scrape + assert DT260225004 fields; write to DB + verify + cleanup |
-| `integration/run-prescription-40-test.ts` | Migrate 40 prescriptions list+detail → DB; assert counts (no cleanup) |
-| `integration/run-pagination-test.ts` | Paginate list + count rows |
-| `integration/run-paginate-40-test.ts` | Smoke test: 40 items across 2 pages without changing page size |
-| `integration/run-migration-test.ts` | Migrate 40 patients → MinIO + Postgres (end-to-end) |
-| `integration/run-infra-test.ts` | Assert DB + MinIO are reachable |
-| `integration/run-sort-test.ts` | Assert patient list sortable by create date, logs date columns |
-| `integration/run-fields-log-test.ts` | Log `createdDateRaw` + `lastExamDateRaw` for BN260225002, no DB |
-| `integration/run-db-refresh-test.ts` | DB upsert test: insert → update → COALESCE null-keep → cleanup BN260225002 |
-| `integration/BN260225002.html` | Saved HTML fixture — patient detail page |
-| `integration/DT260225004.html` | Saved HTML fixture — prescription detail page |
+| `integration/pagination.expected.ts` | Expected pagination row counts (fixture) |
+| `integration/run-patient-report.ts` | Ad-hoc patient-report runner (manual) |
+| `integration/run-db-report.ts` | Ad-hoc DB-report runner (manual) |
 
 ---
 
@@ -310,9 +303,12 @@ npm run crawler -- --action=snapshot-activities
 npm run migrate:patients          # = crawler -- --action=migrate-patients
 npm run migrate:prescriptions     # = crawler -- --action=migrate-prescriptions
 npm run migrate:medicines         # = crawler -- --action=migrate-medicines
-npm run crawler -- --action=refresh-patients [--days=N]
-npm run crawler -- --action=full-refresh [--days=N]
-npm run crawler -- --action=integrity-check
+npm run refresh:patients          # = crawler/index.ts --action=refresh-patients
+npm run refresh:prescriptions     # = crawler/index.ts --action=refresh-prescriptions
+npm run refresh:full              # = crawler/index.ts --action=full-refresh
+tsx src/services/crawler/index.ts --action=integrity-check   # no npm alias
+# NOTE: refresh/full/integrity-check live in crawler/index.ts, NOT this service's
+# entry (`npm run crawler` → vietmis-crawler/index.ts, which errors "Unknown action").
 ```
 
 ---

@@ -136,9 +136,11 @@ surface with real, code-enforced controls. Full contract:
   read-mostly clinic-info API with no cookie/session auth, but noted here so it is not
   mistaken for an access control.
 
-Known caveat (not a new finding): a booking's confirmation ZNS + admin-notify run
-fire-and-forget *after* the `201`, so their failure is a log line only (audit REQ-1) — a
-reliability gap, not a security one.
+Note (2026-07 update): a booking's confirmation ZNS + admin-notify are **enqueued to
+`outbox_messages` in the same transaction** as the appointment row (Invariant 7); the `201`
+returns only after COMMIT and the delivery worker sends them with retry/backoff/dead-letter
+(F2). The earlier fire-and-forget reliability gap (audit REQ-1) is closed — kept here so this
+section is not read as still-open.
 
 ---
 

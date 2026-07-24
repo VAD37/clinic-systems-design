@@ -57,8 +57,10 @@ because `make prod-deploy` restarts without running `db:init`.
 `collectHealthInput` runs the service probes in one `Promise.all` and the SQL
 collectors in a second; the low-level probes never throw (internal
 `try/catch → false`) and every collector is wrapped in `.catch(fallback)`. A
-single failing or slow dependency degrades to its own `down`/null slice — it can
-never abort or block the others. In `run.ts`, reconcile / email / ping are each
+single failing or slow dependency can never abort or block the others. On a collector
+throw the **six failure-signal collectors** map their `null` to `down` (fail-loud, "BUG #5"
+in `probes.ts:collectHealthInput`), while freshness / positive-signal collectors treat
+`null` as no-history (`ok`/`warn`) — so a partial-DB failure of *those* reads healthy. In `run.ts`, reconcile / email / ping are each
 isolated so one failure can't crash the api process or block the dead-man's-switch
 ping.
 
@@ -67,7 +69,7 @@ ping.
 | File | Purpose |
 |---|---|
 | `report.ts` | **Pure** classifier — `buildHealthReport()`, `shouldAlert()`, incl. `classifyZaloPayment`, `classifyPrescriptionInflow`, `classifyCrawlerCrashLoop`, `classifyVietmisLogin`, `classifyDiskUsage`. Unit-tested like `scheduler/liveness.ts`. |
-| `probes.ts` | Impure collectors — concurrent HTTP probes + 24h SQL (`patient_workflow_events` incl. payment-coded failures, `scheduler_run_log`) + token expiry + new-prescription inflow (`getPrescriptionLastInsertMs`), crawler crash-loop (`getCrawlerConsecutiveFailures`), vietmis-login streak (`getVietmisLoginStatus`), disk usage via `statfs` (`getDiskUsagePercent`). Defensive: a dead dependency degrades to down/null, never throws. |
+| `probes.ts` | Impure collectors — concurrent HTTP probes + 24h SQL (`patient_workflow_events` incl. payment-coded failures, `scheduler_run_log`) + token expiry + new-prescription inflow (`getPrescriptionLastInsertMs`), crawler crash-loop (`getCrawlerConsecutiveFailures`), vietmis-login streak (`getVietmisLoginStatus`), disk usage via `statfs` (`getDiskUsagePercent`). Defensive: never throws; a collector failure degrades to a `null` sentinel — the six failure-signal collectors classify that `down` (fail-loud), freshness/positive-signal ones `ok`/`warn` (no-history). |
 | `metrics.ts` | **Phase E monitor** — `ensureMetricViews()` (self-creates the four SQL views, mirrors `ensureAlertStateTable`), typed collectors, and `getBusinessSnapshot()` (cached ~5 min). Impure DB side of the business digest + `/health/report` `business` section. |
 | `alert-state.ts` | Dedup + recovery — pure `decideAlerts()`, DB `reconcileAlerts()`, `ensureAlertStateTable()`. |
 | `render.ts` | Pure `renderAlertEmail()` → `{subject, text, html}`; deduped alert set + a Recovered section. Also **`renderBusinessDigest()`** — the separate daily-digest email (pure, unit-tested). |

@@ -18,7 +18,7 @@ Any service that needs to send a Zalo message or look up a contact imports from 
 
 | File | Purpose |
 |---|---|
-| `auth.ts` | OA access token management — cached reads, file-based storage, auto-refresh |
+| `auth.ts` | OA access token management — cached reads + file-based storage. `getAccessToken()` is a **pure reader** (never refreshes); `refreshTokens()` (scheduler-only, every 4 h + boot) is the **sole** writer/rotator |
 | `client.ts` | Centralized HTTP client for all Zalo API surfaces — OA (`callOaApi`), ZBS (`callZbsApi`), OAuth; single auth-retry on token errors |
 | `send.ts` | Send text messages (OA API) and ZBS template messages (ZBS API) |
 | `contacts.ts` | Look up a Zalo user ID by phone number; link contact to client |
@@ -39,7 +39,9 @@ Tests live in `backend/tests/zalo/` (vitest project `zalo`: `auth`, `lookup`,
 ```typescript
 getAccessToken(): Promise<string>
 // → returns valid OA access token from in-memory cache or .secrets/zalo-tokens.json
-// → auto-refreshes if <1h from expiry
+// → PURE READER — never triggers OAuth refresh. Cache-first; re-reads the token file
+//   if the cache is missing/expired; throws if the FILE itself is past expiry (the
+//   scheduler's refresh is down → an operator is paged). refreshTokens() is the only writer.
 
 refreshTokens(): Promise<void>
 // → exchanges refresh_token for new pair via Zalo OAuth API

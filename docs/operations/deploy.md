@@ -437,7 +437,7 @@ Reverting code does not un-write rows. Go to [backup-restore.md](backup-restore.
 - the bad deploy **wrote bad data** (corrupt upserts, wrong workflow events);
 - a schema change was applied that the reverted code can't run against and no reverse SQL
   exists (see [Schema changes](#schema-changes));
-- the host itself wedged mid-deploy (the VM has OOM-wedged during an auto-deploy before —
+- the host itself wedged mid-deploy (the host has OOM-wedged during an auto-deploy before —
   must-fix M2) and the DB is suspect.
 
 ### The merge gate

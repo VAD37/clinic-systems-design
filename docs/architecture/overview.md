@@ -129,13 +129,17 @@ flowchart TD
     R -->|"miss/down → read pool (5 conn)"| PG[("Postgres clinic_config")]
     API -->|"POST /api/v1/appointments<br/>MiniAppAppointmentRequest → softZaloIdentify<br/>(never 401 — unverified:/anon: ids) → validate"| INS["MiniAppAppointmentInsert<br/>write pool (3 conn), VN-day upsert +<br/>confirmation_id CTE"]
     INS --> APPT[("miniapp_appointments")]
-    API -->|"fire-and-forget after 201 (audit REQ-1)"| FF["sendScheduleConfirm (ZaloRecipient, ZNS 565519)<br/>+ notifyAdminsOfNewSchedule (OA CS message)"]
+    API -->|"same-txn enqueue, 201 after COMMIT"| FF["outbox_messages rows:<br/>scheduleConfirm (ZBS) + admin_notify"]
+    FF --> W["services/delivery/worker.ts (drains outbox, retry/backoff/dead-letter)"]
     FF --> Z["Zalo APIs"]
 ```
 
 Notes: `/appointments` soft-auth and the Sheet dual-write's partial-success masking are
 deliberate, documented trade-offs — [../operations/troubleshooting.md](../operations/troubleshooting.md).
-Confirmation + admin notify can fail after the 201 with only a log line (audit REQ-1).
+Confirmation + admin-notify are **enqueued to `outbox_messages` in the same transaction** as
+the appointment row; the `201` returns only after COMMIT and the delivery worker sends with
+retry/backoff/dead-letter — no post-201 fire-and-forget send that a crash can lose (F2; the
+earlier audit REQ-1 reliability gap is closed).
 
 ## Invariants (load-bearing — do not "fix" casually)
 

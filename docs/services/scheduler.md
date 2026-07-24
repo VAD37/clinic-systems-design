@@ -67,7 +67,7 @@ access token expires within ~25 h.
 |---|---|---|---|
 | `cron-daily-maintenance` | `0 19 * * *` (02:00 VN) | `daily-maintenance.ts` — 6-phase sweep incl. `runIntegrityCheck` | ~17 min |
 | `cron-medicines-sync` | `0 21 * * *` (04:00 VN) | `crawler/medicines.ts` | ~1.3 min |
-| `cron-incremental-prescription-refresh` | `setInterval` 5 min | `incremental-prescription-refresh.ts` (drain → activity check → scan ≤ 10 pages/≤ 50 patients → create `prescription_delivery`, handler enqueues to outbox) | ~35 s |
+| `cron-incremental-prescription-refresh` | `setInterval` 5 min | `incremental-prescription-refresh.ts` (drain → activity check → scan ≤ 100 pages/≤ 50 patients → create `prescription_delivery`, handler enqueues to outbox) | ~35 s |
 | `cron-reminder-check` | `*/5 * * * *` | `workflows/run-workflow.ts:runPendingReturnReminders` (enqueues to outbox) | seconds |
 | `cron-post-exam-check` | `*/5 * * * *` | `workflows/run-workflow.ts:runPendingPostCheckups` (enqueues to outbox) | seconds |
 | `cron-zalo-token-refresh` | `0 */4 * * *` + boot | `shared/zalo/auth.ts:refreshTokens` | seconds |
