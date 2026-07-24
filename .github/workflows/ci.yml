@@ -75,7 +75,12 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Tests
-        run: npx vitest run --project=unit --project=zalo --project=integration --project=workflows
+        # Cloud gate = unit + integration + workflows. Excluded on purpose:
+        #   - zalo:    hits the live Zalo OA API — needs the scheduler-written
+        #              .secrets/zalo-tokens.json and is geo-blocked outside VN.
+        #   - crawler: needs Playwright + MinIO + vietmis creds.
+        # Both need secrets/creds → run locally or in a future nightly job.
+        run: npx vitest run --project=unit --project=integration --project=workflows
 
   deploy:
     name: Deploy to prod (Pi)
