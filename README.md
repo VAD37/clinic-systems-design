@@ -11,17 +11,16 @@ through a NocoDB spreadsheet UI; patients book through a Zalo mini app.
 ## Why this exists (read me first)
 
 > *This is a **learning project**. Backend + frontend maintenance for a small clinic,
-> deliberately built to **follow DDD** and take inspiration from a **distributed-systems
-> scaling** playbook. It is **overkill for a clinic with only ~10 patients a day** — on
+> deliberately built around **domain-oriented service boundaries** and a
+> **distributed-systems patterns** playbook (transactional outbox, reconciler, single-writer
+> invariants, idempotency). It is **overkill for a clinic with only ~10 patients a day** — on
 > purpose.*
 
-The clinic's real load is tiny. A cron job and a Google Sheet would run it. Instead this
-repo treats a small, real, production problem as a sandbox for the patterns you'd reach
-for at 1000× the scale:
+The clinic's real load is tiny. A cron job and a quick TS script would run it. Instead this repo treats a small, real, production problem as a sandbox for the patterns you'd reach for at 1000× the scale:
 
 | Pattern | Where it lives | Why it's "too much" here |
 |---|---|---|
-| **Domain-driven service boundaries** | `backend/src/services/*` — pure crawler, pure db-sync, a single bridge, workflow state machine, Zalo client (see [boundary rules](AGENTS.md)) | Enforced as convention, compiler can't; overkill for one developer |
+| **Domain-oriented service boundaries** | `backend/src/services/*` — pure crawler, pure db-sync, a single bridge, workflow state machine, Zalo client (see [boundary rules](AGENTS.md)) | Enforced as convention, compiler can't; overkill for one developer |
 | **Transactional outbox + durable delivery worker** | `services/delivery`, `outbox_messages` | Guarantees exactly-one message per stage across crashes — for ~10 msgs/day |
 | **Reconciler / watermark** re-derives missing work from DB state | `services/delivery/reconciler.ts` | Self-heals a pipeline that rarely breaks |
 | **Layered watchdogs** (wall-clock guard → in-mem lock → stale-recovery → liveness → autoheal → external dead-man's-switch) | [`architecture/overview.md`](docs/architecture/overview.md) § Watchdog layers | Five layers to restart a single-host container |
