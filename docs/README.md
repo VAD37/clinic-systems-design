@@ -29,6 +29,7 @@ but not re-checked during the 2026-07-21 cleanup.
 | `operations/data-retention.md` | Where patient data lives + current retention facts + operator decision list (no invented policy) | CURRENT | 2026-07-21 |
 | `operations/troubleshooting.md` | Known prod gotchas + deliberate trust trade-offs ("is this a bug?" FAQ) | CURRENT | 2026-07-21 |
 | `operations/dev-stack.md` | LAN-only dev/debug Docker stack (`docker-compose.dev.yml`): reuses the `dev` image target, `BUILD_MODE=debug`, `clinic_dev` DB, no cloudflared/traefik, notifications off + rerouted | CURRENT | 2026-07-22 |
+| `operations/commands.md` | Every make target, npm script, test + type-check command (kept out of CLAUDE.md on purpose) | CURRENT | 2026-07-24 |
 
 ## architecture/ — current-state architecture
 
@@ -78,6 +79,8 @@ but not re-checked during the 2026-07-21 cleanup.
 | `dev/audit.md` | File:line defect register from the 2026-07 review (OBS/DEL/DATA/ERR/CRAWL) | CURRENT | per-ID verification pending |
 | `dev/system-design-review.md` | Narrative staff-level reliability review (point-in-time) | HISTORICAL | — |
 | `dev/migration-do.md` | One-time GCP→(DO)→clinic-0 migration runbook + actual-outcome record | HISTORICAL | 2026-07-21 |
+| `dev/data-anonymization.md` | Public-vs-private data policy + canonical anonymous placeholders (read before adding fixtures/seed/ops data) | CURRENT | 2026-07-24 |
+| `dev/TODO.md` | Short open-items list for future agents | CURRENT | 2026-07-24 |
 
 (`dev/architecture.md` — the old fictional architecture doc — was **deleted** 2026-07-21;
 its replacement is `architecture/overview.md`.)

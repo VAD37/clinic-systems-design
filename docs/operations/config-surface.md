@@ -112,14 +112,14 @@ To force an immediate re-read: `docker exec clinic_redis redis-cli DEL clinic:co
 | Business digest cron | `0 0 * * *` UTC (07:00 VN) | `index-api.ts:701` |
 | Crawler wall-clock timeouts | incremental 10 min · medicines 30 min · daily 5 h · browser-close 30 s | `scheduler.ts:60-64` |
 | Startup-recovery stale thresholds | incremental 30 min · daily 25 h · token refresh 5 h | `scheduler.ts:117-122` |
-| Liveness wedge window | 45 min | `index-scheduler.ts:48` (`REFRESH_STALE_MS`) |
-| Hygiene-restart hour / min-uptime | 00:00 VN / 12 h | `index-scheduler.ts:49-50` |
-| `/health/zalo-token` alert threshold | 2 h | `index-scheduler.ts:26` |
+| Liveness wedge window | 45 min | `index-scheduler.ts:53` (`REFRESH_STALE_MS`) |
+| Hygiene-restart hour / min-uptime | 00:00 VN / 12 h | `index-scheduler.ts:54-55` |
+| `/health/zalo-token` alert threshold | 2 h | `index-scheduler.ts:31` |
 | Health thresholds (`DEFAULT_THRESHOLDS`) | crawler stale 45 min · zalo min-volume 3 · fail-rate 50 % · token-refresh stale 9 h · notify silence 2 d (env-tunable) · token down 3 h / warn 6 h · max uptime 26 h | `report.ts:96-111` |
-| Clinic-config cache | key `clinic:config:v2`, TTL 300 s | `index-api.ts:107-108` |
+| Clinic-config cache | key `clinic:config:v2`, TTL 300 s | `index-api.ts:172-173` |
 | Rate limits | appointments 5/15 min/IP · profile 60/15 min/IP · per-UID 5 bookings/day | `index-api.ts:164-180,341` |
 | Workflow timing | stale-prescription skip 24 h · no-exam-date fallback +7 d · reminder = exam−1 d · post-checkup = exam+3 d · drain limit 1000 | `handle-prescription-delivery.ts:43,48`, `handle-return-reminder.ts:128`, `run-workflow.ts:39` |
-| Incremental-refresh scan caps | 10 pages · 50 patients per tick | `incremental-prescription-refresh.ts:28-31` |
+| Incremental-refresh scan caps | 100 pages · 50 patients per tick (deep-backlog budget) | `incremental-prescription-refresh.ts:58-60` |
 | ZBS template IDs | examConfirm 611469 · postCheckup 611468 · scheduleConfirm 611467 · appointmentReminder unregistered | `shared/zalo/templates.ts` |
 | Autoheal cadence | poll 30 s · start-period 300 s | `docker-compose.prod.yml` (autoheal env) |
 | Scheduler container mem/heap | `mem_limit 1280m` · V8 heap 384 m | `docker-compose.prod.yml` (backend-scheduler) |

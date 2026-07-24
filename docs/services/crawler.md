@@ -176,7 +176,7 @@ Actions without an npm shortcut (e.g. `integrity-check`) run directly:
 
 - **`cron-incremental-prescription-refresh` (every 5 min)** is the production consumer of
   this service: `services/scheduler/incremental-prescription-refresh.ts` calls
-  `syncOnePatient` / `syncOnePrescription` from `single.ts`.
+  `writeOnePatientProfile` / `writeOnePrescription` / `syncPatientFiles` from `crawler/single.ts`.
 - `cron-daily-maintenance` (02:00 VN) and `cron-medicines-sync` (04:00 VN) consume
   `integrity-check.ts` / `medicines.ts`.
 - **HTTP ingestion path (wired):** the browser-free `services/vietmis-http/` client

@@ -101,6 +101,16 @@ async function ensureReaderUser(pool: import("pg").Pool): Promise<void> {
   // no sequence grant. Also re-applied on scheduler boot (grantAlertStateSink) because
   // make prod-deploy skips db:init. Same least-privilege pattern as ops_log above.
   await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON alert_state TO clinic_api`);
+  // Booking producer path: backend-api (running as clinic_api) enqueues the mini-app
+  // booking's scheduleConfirm + admin_notify rows into outbox_messages IN THE SAME
+  // TRANSACTION as the miniapp_appointments upsert (Invariant 7 — shared/db/booking.ts
+  // insertAppointmentWithConfirms, driven by index-api.ts POST /api/v1/appointments).
+  // Without this grant the whole booking transaction aborts on the outbox INSERT and
+  // every mini-app booking returns 500. clinic_api only PRODUCES here (INSERT ... ON
+  // CONFLICT (dedup_key) DO NOTHING — no UPDATE privilege needed); the scheduler, which
+  // owns the table, claims/updates/reaps rows. outbox_messages is created by schema.sql
+  // section 8c during step 1 above, so this GRANT always resolves on a fresh db:init.
+  await pool.query(`GRANT INSERT ON outbox_messages TO clinic_api`);
   // Sequence access — required for INSERT on tables with serial/auto-increment columns
   await pool.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO clinic_api`);
   await pool.query(
