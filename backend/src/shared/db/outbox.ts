@@ -116,6 +116,30 @@ export async function ensureOutboxTable(): Promise<void> {
 }
 
 /**
+ * Owner-side, boot-time heal of the outbox_messages INSERT grant for backend-api
+ * (clinic_api). The TABLE self-heals every boot (ensureOutboxTable), but the GRANT only
+ * landed during db:init — and `make prod-deploy` restarts WITHOUT db:init. So a DB whose
+ * clinic_api role predates the grant never gets it, and the mini-app booking's producer
+ * INSERT into outbox_messages (Invariant 7, same txn as the appointment upsert) is denied
+ * → the whole booking transaction aborts → every booking returns 500. Mirror
+ * grantOpsLogSink / grantAlertStateSink: the scheduler (DB OWNER, clinic_user) re-applies
+ * the idempotent grant on every boot so a redeploy alone heals it.
+ *
+ * clinic_api only PRODUCES here (INSERT ... ON CONFLICT (dedup_key) DO NOTHING — the
+ * scheduler owns claim/update/reap), so INSERT is the only privilege needed. MUST be
+ * called ONLY from the owner container (index-scheduler) — clinic_api can't GRANT. No-op
+ * when the clinic_api role is absent (dev without DB_API_PASSWORD). MAY throw — the caller
+ * wraps it in a boot try/catch.
+ */
+export async function grantOutboxSink(): Promise<void> {
+  const role = await query<{ ok: number }>(
+    `SELECT 1 AS ok FROM pg_catalog.pg_roles WHERE rolname = 'clinic_api'`,
+  );
+  if ((role.rowCount ?? 0) === 0) return; // no clinic_api role (dev) — nothing to grant
+  await query(`GRANT INSERT ON outbox_messages TO clinic_api`);
+}
+
+/**
  * INSERT ... ON CONFLICT (dedup_key) DO NOTHING. Returns the new row id, or null if
  * the dedup_key already existed (re-enqueue is a no-op). `exec` lets the caller run
  * it inside their own transaction (Invariant 7); defaults to the shared pool.

@@ -9,7 +9,7 @@ import { logger, setDbLogger } from "./shared/logger";
 import { ensureOpsLogTable, grantOpsLogSink, insertOpsLog } from "./shared/db/ops-log";
 import { ensureMetricViews } from "./services/healthcheck/metrics";
 import { ensureAlertStateTable, grantAlertStateSink } from "./services/healthcheck/alert-state";
-import { ensureOutboxTable } from "./shared/db/outbox";
+import { ensureOutboxTable, grantOutboxSink } from "./shared/db/outbox";
 import { ensureReconcileWatermarkTable } from "./shared/db/workflow-state";
 import { ensureZaloMessagesDedupKey } from "./shared/zalo/send";
 
@@ -138,9 +138,13 @@ app.listen(port, () => {
   // Non-fatal: a failure here just degrades outbox delivery, not the whole boot.
   try {
     await ensureOutboxTable();
-    logger.info("scheduler", "outbox_messages table ensured");
+    // Re-apply clinic_api's INSERT grant every boot: make prod-deploy skips db:init, so a
+    // DB whose clinic_api role predates the grant would 500 every mini-app booking (the
+    // producer INSERT is denied). Idempotent; no-op in dev (no clinic_api role).
+    await grantOutboxSink();
+    logger.info("scheduler", "outbox_messages table + clinic_api grant ensured");
   } catch (err) {
-    logger.warn("scheduler", "ensureOutboxTable failed — outbox delivery degraded", { err: String(err) });
+    logger.warn("scheduler", "ensureOutboxTable/grant failed — outbox delivery degraded", { err: String(err) });
   }
 
   // Startup init — self-create the workflow_state table holding the reconcile_watermark
