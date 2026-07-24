@@ -31,9 +31,13 @@ const TEST_PRESC_CODE   = "DT990101001";
 const TEST_PRESC_CODE2  = "DT990101002";
 const TEST_PHONE        = "+84900000000";
 
-const BASELINE_DATE  = new Date("2026-06-01T00:00:00Z");
-const OLD_SYNC_DATE  = new Date("2025-01-01T00:00:00Z");
-const NEXT_EXAM_DATE = new Date("2026-06-08T00:00:00Z"); // June 8
+// Dates are RELATIVE to now. Hardcoded calendar dates rotted this test: once the
+// fixed 2026-06 dates fell behind the run date, the prescription read as >24h old
+// (stale guard) with a past revisit, so the handler correctly skipped the whole
+// cycle and enqueued nothing — failing every outbox assertion. Keep it fresh.
+const BASELINE_DATE  = new Date();                            // prescription created "now" → not stale
+const OLD_SYNC_DATE  = new Date("2025-01-01T00:00:00Z");      // last_synced far past — irrelevant to staleness
+const NEXT_EXAM_DATE = new Date(Date.now() + 7 * 86_400_000); // revisit 7 days out → upcoming
 const NEXT_EXAM_ISO  = NEXT_EXAM_DATE.toISOString();
 
 // ── Seed / cleanup ────────────────────────────────────────────────────────────
@@ -66,8 +70,8 @@ async function seed(): Promise<void> {
     [
       TEST_PRESC_CODE2,
       TEST_PATIENT_CODE,
-      new Date("2026-06-22T00:00:00Z"),
-      new Date("2026-06-08T00:00:00Z"),
+      new Date(Date.now() + 21 * 86_400_000), // next_exam_date_at — further out than presc1
+      new Date(),                             // created_at — fresh
       OLD_SYNC_DATE,
     ],
   );

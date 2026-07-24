@@ -72,8 +72,13 @@ describe("sanitizeName", () => {
 });
 
 describe("parseViDateToUnix", () => {
-  const jan15_2024_0830 = Math.floor(new Date(2024, 0, 15, 8, 30, 0, 0).getTime() / 1000);
-  const jan15_2024_0000 = Math.floor(new Date(2024, 0, 15, 0, 0, 0, 0).getTime() / 1000);
+  // parseViDate converts VN wall-time (UTC+7) to a fixed UTC instant, so the
+  // expected value must be TZ-independent. The old `new Date(2024,0,15,8,30)`
+  // used the process-local TZ — it only matched on a VN-set machine and drifted
+  // 7h in UTC CI. Express the expected instant explicitly in UTC (VN 08:30 =
+  // 01:30 UTC; VN 00:00 = previous day 17:00 UTC).
+  const jan15_2024_0830 = Math.floor(Date.UTC(2024, 0, 15, 8 - 7, 30, 0, 0) / 1000);
+  const jan15_2024_0000 = Math.floor(Date.UTC(2024, 0, 15, 0 - 7, 0, 0, 0) / 1000);
 
   test("DD/MM/YYYY HH:mm", () => expect(parseViDateToUnix("15/01/2024 08:30")).toBe(jan15_2024_0830));
   test("DD/MM/YYYY without time", () => expect(parseViDateToUnix("15/01/2024")).toBe(jan15_2024_0000));

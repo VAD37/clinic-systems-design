@@ -25,6 +25,10 @@ export default defineConfig({
         test: {
           name: "integration",
           include: ["tests/integration/**/*.test.ts"],
+          // The workflows subdir is owned by the `workflows` project above. Excluding
+          // it here stops those files running in BOTH projects, which raced on the
+          // shared clinic_test DB (identical fixtures + outbox dedup_keys).
+          exclude: ["**/node_modules/**", "**/dist/**", "tests/integration/workflows/**"],
           globalSetup: ["tests/setup/setup-db.ts"],
           sequence: { concurrent: false },
           fileParallelism: false,
