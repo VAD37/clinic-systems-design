@@ -215,4 +215,4 @@ FAQ live in [`docs/operations/troubleshooting.md`](docs/operations/troubleshooti
 the tracked [`docs/dev/must-fix.md`](docs/dev/must-fix.md) register. This repo scrubs real
 patient/operator data per [`docs/dev/data-anonymization.md`](docs/dev/data-anonymization.md).
 
-**Clinic:** 907/9 Trần Hưng Đạo, Phường Chợ Quán, TP.HCM · 0968945045 · https://zalo.me/0968945045
+**Clinic:** 907/9 Trần Hưng Đạo, Phường Chợ Quán, TP.HCM · 0968945045 · https://zalo.me/1341741548753187671
