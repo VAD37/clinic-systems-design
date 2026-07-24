@@ -242,10 +242,28 @@ export async function markEventForRetry(
   );
 }
 
-export async function markEventSkipped(eventId: string): Promise<void> {
+/**
+ * Mark an event 'skipped' (terminal, no message sent). Optional `reason` is merged
+ * into payload.skip_reason so a no-fault skip (notifications off, no recipient on
+ * file) stays queryable without polluting the failure counters. Skipped events are
+ * counted as neither delivered nor failed by the healthcheck, and are NOT re-driven
+ * by the reconciler — unlike 'failed'.
+ */
+export async function markEventSkipped(eventId: string, reason?: string): Promise<void> {
+  if (reason === undefined) {
+    await query(
+      "UPDATE patient_workflow_events SET status = 'skipped', executed_at = NOW() WHERE id = $1",
+      [eventId],
+    );
+    return;
+  }
   await query(
-    "UPDATE patient_workflow_events SET status = 'skipped', executed_at = NOW() WHERE id = $1",
-    [eventId],
+    `UPDATE patient_workflow_events
+        SET status      = 'skipped',
+            payload     = COALESCE(payload, '{}') || $2::jsonb,
+            executed_at = NOW()
+      WHERE id = $1`,
+    [eventId, JSON.stringify({ skip_reason: reason })],
   );
 }
 

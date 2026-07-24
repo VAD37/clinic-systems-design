@@ -88,14 +88,18 @@ export async function handleReturnReminder(
       return;
     }
 
-    // ── Recipient — no phone AND no zaloId is a terminal fail (as today) ──────
+    // ── Recipient — no phone AND no zaloId: no-fault SKIP, not a fail. The patient
+    //    just has no contact on file — nobody's fault. Marking it 'skipped' (not
+    //    'failed') keeps it out of the zalo-delivery fail-rate alert, stops the
+    //    reconciler from re-driving it forever (still no phone next time), and logs
+    //    at INFO instead of WARN (no ops_log severity noise). ──────────────────────
     const recipient = {
       phone:  event.client_phone_normalized,
       zaloId: event.client_zalo_contact_id,
     };
     if (!recipient.phone && !recipient.zaloId) {
-      logger.warn(SVC, `${event.id} failed: no recipient (phone/zaloId) for patient_id=${event.patient_id}`);
-      await markEventFailed(event.id, "no recipient (phone/zaloId)");
+      logger.info(SVC, `${event.id} skipped: no recipient (phone/zaloId) on file for patient_id=${event.patient_id}`);
+      await markEventSkipped(event.id, "no recipient (phone/zaloId)");
       return;
     }
 

@@ -167,7 +167,7 @@ describe("handlePrescriptionDelivery — producer is debug-agnostic (R1)", () =>
     expect(spec.payload.recipient.zaloId).toBeNull();              // real uid was null; override ignored
   });
 
-  test("no real recipient → terminal fail before any enqueue (override never resurrects it)", async () => {
+  test("no real recipient → no-fault skip before any enqueue (override never resurrects it)", async () => {
     debugState.notifyOverridePhone = "0900000000";
 
     await handlePrescriptionDelivery(makeEvent({

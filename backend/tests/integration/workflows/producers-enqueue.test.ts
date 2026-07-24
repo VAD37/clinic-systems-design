@@ -186,7 +186,7 @@ describe("producers-enqueue (F3)", () => {
     expect(evStatus.rows[0]!.status).toBe("skipped");
   });
 
-  test("no recipient → event 'failed', NO outbox row", async () => {
+  test("no recipient → event 'skipped' (no-fault), NO outbox row", async () => {
     const ev = await createAndFetchDelivery(PATIENT_CODE_NR, CLIENT_ID_NR, PRESC_CODE_NR);
 
     await handlePrescriptionDelivery(ev);
@@ -201,7 +201,7 @@ describe("producers-enqueue (F3)", () => {
       "SELECT status FROM patient_workflow_events WHERE id = $1",
       [ev.id],
     );
-    expect(evStatus.rows[0]!.status).toBe("failed");
+    expect(evStatus.rows[0]!.status).toBe("skipped");
   });
 
   test("re-running the handler is idempotent — exactly one outbox row (dedup_key)", async () => {
